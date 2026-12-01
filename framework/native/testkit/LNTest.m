@@ -130,6 +130,7 @@ static BOOL LNScrollUntil(XCUIApplication *app, XCUIElement *element, NSDate *_N
     CGRect scroller = CGRectNull;
     int searched = 0;
     BOOL turned = NO;
+    int turns = 0;
     CGFloat last = NAN;
     for (int step = 0; step < 24; step++) {
         BOOL exists = element.exists;
@@ -139,7 +140,10 @@ static BOOL LNScrollUntil(XCUIApplication *app, XCUIElement *element, NSDate *_N
         BOOL down;
         if (exists && !CGRectIsNull(scroller)) {
             CGFloat y = CGRectGetMidY(element.frame);
-            if (!isnan(last) && fabs(y - last) < 1.0) turned = !turned;
+            if (!isnan(last) && fabs(y - last) < 1.0) {
+                if (++turns >= 2) return NO;
+                turned = !turned;
+            }
             last = y;
             down = (y > CGRectGetMidY(scroller)) != turned;
         } else {
@@ -231,12 +235,19 @@ static void LNReplaceText(XCUIApplication *app, XCUIElement *field, NSString *te
     if (text.length) [field typeText:text];
     else [field typeKey:XCUIKeyboardKeyDelete modifierFlags:XCUIKeyModifierNone];
 #else
-    [[field coordinateWithNormalizedOffset:CGVectorMake(0.95, 0.5)] tap];
+    [field tap];
     NSString *current = [field.value isKindOfClass:NSString.class] ? field.value : @"";
     if (current.length && ![current isEqualToString:field.placeholderValue]) {
         NSMutableString *delete = [NSMutableString string];
         for (NSUInteger i = 0; i < current.length; i++) [delete appendString:XCUIKeyboardKeyDelete];
         [field typeText:delete];
+        NSString *remaining = [field.value isKindOfClass:NSString.class] ? field.value : @"";
+        if (remaining.length && ![remaining isEqualToString:field.placeholderValue] && field.hittable) {
+            [[field coordinateWithNormalizedOffset:CGVectorMake(0.95, 0.5)] tap];
+            NSMutableString *remDelete = [NSMutableString string];
+            for (NSUInteger i = 0; i < remaining.length; i++) [remDelete appendString:XCUIKeyboardKeyDelete];
+            [field typeText:remDelete];
+        }
     }
     if (text.length) [field typeText:text];
     XCUIElement *done = LNElement(app, @"keyboardDone");
@@ -266,8 +277,7 @@ NSString *_Nullable LNSwipeAction(XCUIApplication *app, XCUIElement *element, NS
     XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(width * (trailing ? 0.40 : 0.60), y)];
     [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:XCUIGestureVelocitySlow thenHoldForDuration:0.2];
     XCUIElement *action = app.buttons[title].firstMatch;
-    if (![action waitForExistenceWithTimeout:5] ||
-        !LNPoll(2, 0.2, ^BOOL{ return action.exists && action.hittable; })) {
+    if (!LNPoll(5, 0.2, ^BOOL{ return action.exists && action.hittable; })) {
         return [NSString stringWithFormat:@"%@: swiped, and no action named %@ appeared", name, title];
     }
     [action tap];

@@ -379,6 +379,7 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
     BOOL known = YES;
     int searched = 0;
     BOOL turned = NO;
+    int turns = 0;
     CGFloat last = NAN;
     for (int step = 0; step < 24; step++) {
         if (![self look]) return nil;
@@ -398,7 +399,10 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
                     around = CGRectIntersection(a.frame, self.root.frame);
             }
             CGFloat y = CGRectGetMidY(h.node.frame);
-            if (!isnan(last) && fabs(y - last) < 1.0) turned = !turned;
+            if (!isnan(last) && fabs(y - last) < 1.0) {
+                if (++turns >= 2) return nil;
+                turned = !turned;
+            }
             last = y;
             down = (y > CGRectGetMidY(around)) != turned;
         } else {
@@ -506,15 +510,26 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
 #else
     LNHit *field = [self focus:find name:name at:point why:why];
     if (!field) return NO;
-    CGRect frame = field.node.frame;
-    if (CGRectGetWidth(frame) > 16.0) {
-        [self touch:CGPointMake(CGRectGetMaxX(frame) - 8.0, CGRectGetMidY(frame))];
-    }
     NSString *current = [field.node.value isKindOfClass:NSString.class] ? field.node.value : @"";
     if (current.length && ![current isEqualToString:field.node.placeholderValue]) {
         NSMutableString *delete = [NSMutableString string];
         for (NSUInteger i = 0; i < current.length; i++) [delete appendString:XCUIKeyboardKeyDelete];
         [self event:^{ [self.app typeText:delete]; }];
+        if ([self look]) {
+            BOOL known = YES;
+            LNHit *again = [self find:find name:name known:&known];
+            NSString *remaining = (again && [again.node.value isKindOfClass:NSString.class]) ? again.node.value : @"";
+            if (remaining.length && ![remaining isEqualToString:again.node.placeholderValue]) {
+                CGRect f = again.node.frame;
+                CGPoint endPoint = CGPointMake(CGRectGetMaxX(f) - 8.0, CGRectGetMidY(f));
+                if (CGRectGetWidth(f) > 16.0 && CGRectContainsPoint(self.root.frame, endPoint) && ![self coverOf:again at:endPoint]) {
+                    [self touch:endPoint];
+                    NSMutableString *remDelete = [NSMutableString string];
+                    for (NSUInteger i = 0; i < remaining.length; i++) [remDelete appendString:XCUIKeyboardKeyDelete];
+                    [self event:^{ [self.app typeText:remDelete]; }];
+                }
+            }
+        }
     }
     if (text.length) [self event:^{ [self.app typeText:text]; }];
     // the keyboard closed: the shell's Done bar, else return
