@@ -131,9 +131,13 @@ def decodeGet (field : String) (j : Json) : Result (Option String) := do
     if (← optString j field).isSome then throw (malformed s!"`{field}` with errSecItemNotFound")
     return none
   unless status == 0 do throw (statusError status)
-  match ← optString j field with
-  | some s => pure (some s)
-  | none => if field == "value" then throw (failed "notText" "the item is not UTF-8 text") else throw (malformed s!"no `{field}` with status 0")
+  match j.getObjVal? field with
+  | .ok (.str s) => pure (some s)
+  | .ok .null =>
+    if field == "value" then throw (failed "notText" "the item is not UTF-8 text")
+    else throw (malformed s!"`{field}` is null with status 0")
+  | .ok _ => throw (malformed s!"`{field}` is not a string")
+  | .error _ => throw (malformed s!"no `{field}` with status 0")
 
 /-- `context` is a kept authentication's id (`Auth.authenticate reason (keep := …)`), for an item behind the
 person's presence; sent only when given. -/

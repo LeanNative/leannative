@@ -234,13 +234,17 @@ jobs:
         run: |
           set -euo pipefail
           if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.1.2/elan-init.sh \
-              | sh -s -- -y --default-toolchain none --no-modify-path
+            ELAN_INIT="$(mktemp)"
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
+            printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
+            sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
+            rm -f "$ELAN_INIT"
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          ELAN="$(command -v elan || echo "$HOME/.elan/bin/elan")"
           for p in $LEAN_PACKAGES; do
             t=$(cat "$p/lean-toolchain")
-            "$HOME/.elan/bin/elan" toolchain list | awk '{print $1}' | grep -qxF "$t" || "$HOME/.elan/bin/elan" toolchain install "$t"
+            "$ELAN" toolchain list | awk '{print $1}' | grep -qxF "$t" || "$ELAN" toolchain install "$t"
           done
           echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/release" >> "$GITHUB_ENV"
       - name: lake build, and the release tool
@@ -280,7 +284,7 @@ jobs:
           # The key lets xcodebuild use Apple's cloud-managed distribution certificate: no disposable
           # distribution certificate is made (they outlive the runner and use up the account's limit).
           (umask 077 && mkdir -p "$SIGNING" && printf '%s\n' "$ASC_PRIVATE_KEY" > "$SIGNING/AuthKey.p8")
-          KC="$RUNNER_TEMP/leannative-release.keychain-db"
+          KC="$SIGNING/leannative-release.keychain-db"
           KCPW="$(uuidgen)"
           security create-keychain -p "$KCPW" "$KC"
           security set-keychain-settings -lut 21600 "$KC"
@@ -364,7 +368,7 @@ jobs:
       - name: Remove the key and the certificate
         if: always()
         run: |
-          security delete-keychain "$RUNNER_TEMP/leannative-release.keychain-db" 2>/dev/null || true
+          security delete-keychain "$SIGNING/leannative-release.keychain-db" 2>/dev/null || true
           # the user's search list as it was before the job (a person's own Mac keeps its keychains)
           KEEP="$RUNNER_TEMP/leannative-keychains"
           if [ -s "$KEEP" ]; then

@@ -75,7 +75,9 @@ def backgroundTasksClass : List Stmt := [
                 .pp "#else",
                 .l "case BGTaskSchedulerErrorCodeNotPermitted: name = @\"notPermitted\"; break;",
                 .pp "#endif",
+                .pp "#if LN_CONTINUED_TASKS",
                 .l "case BGTaskSchedulerErrorCodeImmediateRunIneligible: name = @\"immediateRunIneligible\"; break;",
+                .pp "#endif",
                 .l "default: break;"]],
         .l "return @{@\"ok\": @NO, @\"error\": name, @\"code\": @(error.code), @\"detail\": error.localizedDescription ?: @\"\"};"],
     .blank,
@@ -87,7 +89,9 @@ def backgroundTasksClass : List Stmt := [
         .l "NSMutableDictionary<NSString *, BGTask *> *_running;",
         .l "NSMutableDictionary<NSString *, NSNumber *> *_tags;",
         .l "// the last launch's tag; the first is 1",
-        .l "unsigned long long _serial;"],
+        .l "unsigned long long _serial;",
+        .l "// serial queue for submitting task requests off main without racing cancel+submit",
+        .l "dispatch_queue_t _submitQueue;"],
     .blank,
     b "+ (instancetype)shared {" [
         .l "static LNBackgroundTasks *shared;",
@@ -100,7 +104,8 @@ def backgroundTasksClass : List Stmt := [
             .l "_registered = [NSMutableSet set];",
             .l "_continuedPrefixes = [NSMutableArray array];",
             .l "_running = [NSMutableDictionary dictionary];",
-            .l "_tags = [NSMutableDictionary dictionary];"],
+            .l "_tags = [NSMutableDictionary dictionary];",
+            .l "_submitQueue = dispatch_queue_create(\"ai.leannative.bgtask.submit\", DISPATCH_QUEUE_SERIAL);"],
         .l "return self;"],
     .blank,
     .l "/// Once, before launch ends: iOS kills an app that registers an identifier twice, and raises for one",
@@ -173,17 +178,18 @@ def backgroundTasksClass : List Stmt := [
         .l "if (after) request.earliestBeginDate = [NSDate dateWithTimeIntervalSinceNow:after.doubleValue];",
         .l "BGTaskScheduler *scheduler = BGTaskScheduler.sharedScheduler;",
         .l "// one request per identifier: a new one replaces the last",
-        .l "[scheduler cancelTaskRequestWithIdentifier:identifier];",
         .l "// the completion form is in the iOS 27 SDK only; an older SDK (CI's Xcode 26) builds the error form alone",
         .pp "#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000",
         .blk [("if (@available(iOS 27.0, *)) {", [
               .l "// the completion form reports every refusal; Apple asks for it off the main thread",
-              b "dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{" [
+              b "dispatch_async(_submitQueue, ^{" [
+                  .l "[scheduler cancelTaskRequestWithIdentifier:identifier];",
                   b "[scheduler submitTaskRequest:request completionHandler:^(NSError *error) {" [
                       .l "NSDictionary *result = LNSubmitted(error);",
                       .l "dispatch_async(dispatch_get_main_queue(), ^{ answer(result); });"] "}];"] "});"])] "} else",
         .pp "#endif",
         .blk [("{", [
+              .l "[scheduler cancelTaskRequestWithIdentifier:identifier];",
               .l "NSError *error = nil;",
               .pp "#pragma clang diagnostic push",
               .pp "#pragma clang diagnostic ignored \"-Wdeprecated-declarations\"",
@@ -245,7 +251,12 @@ def backgroundTasksClass : List Stmt := [
             .l "NSNumber *completed = LNArgNumber(args, @\"completed\");",
             .l "if (total) task.progress.totalUnitCount = MAX(total.longLongValue, 1);",
             .l "// never the whole of it: a finished progress is the task's end, which is `bgtask.complete`'s to say",
-            .l "if (completed) task.progress.completedUnitCount = MIN(MAX(completed.longLongValue, 0), MAX(task.progress.totalUnitCount - 1, 0));",
+            b "if (completed) {" [
+                b "if (task.progress.totalUnitCount <= 1 && completed.longLongValue >= 1) {" [
+                    .l "task.progress.totalUnitCount = 2;",
+                    .l "task.progress.completedUnitCount = 1;"] "} else {",
+                b "" [
+                    .l "task.progress.completedUnitCount = MIN(MAX(completed.longLongValue, 0), MAX(task.progress.totalUnitCount - 1, 0));"] "}"],
             .l "NSString *title = LNArgString(args, @\"title\");",
             .l "NSString *subtitle = LNArgString(args, @\"subtitle\");",
             .l "if (title.length || subtitle.length) [task updateTitle:(title.length ? title : task.title) subtitle:(subtitle ?: task.subtitle)];",

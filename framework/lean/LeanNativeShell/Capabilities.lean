@@ -75,6 +75,7 @@ def capabilities : List Capability :=
   { name := "keychain.get", args := "`key`, `service`?, `synchronizable`?, `hex`?, `context`?",
     result := "`{\"value\":…,\"status\":…}` or `{\"value\":null,\"status\":…}` (`service` defaults to the bundle id; `status` is the `OSStatus`: `-25300` for no such item); with `hex`, `{\"hex\":…|null,\"status\":…}`: the raw bytes. It never asks the person and never holds the main thread for them: an item behind the person's presence (`keychain.add` with `access`, `keychain.protect`) is read under the kept authentication `context` names (`auth` with `keep`), and with none, or one that has ended or never was, answers `-25308` (`errSecInteractionNotAllowed`)",
     body := [
+      .l "if (LNArgString(args, @\"key\").length == 0) { answer(@{([LNArgNumber(args, @\"hex\") boolValue] ? @\"hex\" : @\"value\"): NSNull.null, @\"status\": @(errSecParam)}); return; }",
       .l "NSMutableDictionary *query = [self base:args];",
       .l "query[(__bridge id)kSecReturnData] = @YES;",
       .l "// never a prompt: the kept authentication the request names, else a context that allows no interaction",
@@ -91,6 +92,7 @@ def capabilities : List Capability :=
   { name := "keychain.add", args := "`key`, `value` or `hex`, `service`?, `synchronizable`?, `access`? (`userPresence`)",
     result := "`{\"ok\":…,\"status\":…,\"exists\":…}`: creates the item only if there is none (one `SecItemAdd`; `-25299`, `errSecDuplicateItem`, with `exists` when there is, and the item is untouched); protection as `keychain.set`. With `access`: `userPresence` the item is behind the person's presence instead: an access control (`SecAccessControlCreateWithFlags`, `kSecAccessControlUserPresence` over `WhenUnlockedThisDeviceOnly`) in place of the protection class, so the Keychain gives its value only after Face ID, Touch ID or the passcode, and the answer says `\"access\":\"userPresence\"`; refused with `-50` for a `synchronizable` item or any other `access`. A device without a passcode refuses it (`-25293`, nothing stored); a simulator whose Keychain refuses it so stores the item in the plain class, there only, and says `\"access\":\"unlocked\"`",
     body := [
+      .l "if (LNArgString(args, @\"key\").length == 0) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam), @\"exists\": @NO}); return; }",
       .l "NSString *hex = LNArgString(args, @\"hex\");",
       .l "NSData *data = hex ? LNDataOf(hex) : [(LNArgString(args, @\"value\") ?: @\"\") dataUsingEncoding:NSUTF8StringEncoding];",
       .l "if (!data) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam), @\"exists\": @NO}); return; }",
@@ -129,6 +131,7 @@ def capabilities : List Capability :=
   { name := "keychain.set", args := "`key`, `value` or `hex`, `service`?, `synchronizable`?",
     result := "`{\"ok\":…,\"status\":…}` (the `OSStatus`; `-50` for bad hex): the item's value is replaced in place (`SecItemUpdate`; `SecItemAdd` when there is no item), so a write that fails leaves the old value; this device only, while unlocked; with `synchronizable`, iCloud Keychain (`kSecAttrSynchronizable`), while unlocked. It neither makes nor rewrites an item behind the person's presence: with `access` it answers `-50`, and over such an item `-25308`, the item as it was: its attributes are looked at first, and the update runs under no interaction besides (`keychain.add` makes one, `keychain.protect` upgrades one)",
     body := [
+      .l "if (LNArgString(args, @\"key\").length == 0) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam)}); return; }",
       .l "NSString *hex = LNArgString(args, @\"hex\");",
       .l "NSData *data = hex ? LNDataOf(hex) : [(LNArgString(args, @\"value\") ?: @\"\") dataUsingEncoding:NSUTF8StringEncoding];",
       .l "if (!data) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam)}); return; }",
@@ -158,6 +161,7 @@ def capabilities : List Capability :=
       .l "answer(@{@\"ok\": @((BOOL)(status == errSecSuccess)), @\"status\": @(status)});"] },
   { name := "keychain.delete", args := "`key`, `service`?, `synchronizable`?", result := "`{\"ok\":…,\"status\":…}`",
     body := [
+      .l "if (LNArgString(args, @\"key\").length == 0) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam)}); return; }",
       .l "OSStatus status = SecItemDelete((__bridge CFDictionaryRef)[self base:args]);",
       .l "answer(@{@\"ok\": @((BOOL)(status == errSecSuccess || status == errSecItemNotFound)), @\"status\": @(status)});"] },
   { name := "keychain.clear", args := "`service`, `synchronizable`?", result := "`{\"ok\":…,\"status\":…}` deletes every item of that service (a test namespace's reset); with `synchronizable`, its iCloud Keychain items instead",
@@ -172,6 +176,7 @@ def capabilities : List Capability :=
   { name := "keychain.protect", args := "`key`, `service`?, `access`? (`userPresence`, the only one)",
     result := "`{\"ok\":…,\"status\":…,\"changed\":…}`: puts an item that is there behind the person's presence, in place: its attributes are read (never its value), and unless it is so already one `SecItemUpdate` gives it the access control of `keychain.add` with `access`. It never deletes the item and never adds it again; a refusal leaves it as it was and answers the status (`-25300` for no such item, `-50` for a `synchronizable` one). `changed` is false for an item already behind it. With `ok`, `\"access\":\"userPresence\"`; a simulator whose Keychain refuses the access control for want of a passcode leaves the item as it is and answers `\"changed\":false,\"access\":\"unlocked\"`",
     body := [
+      .l "if (LNArgString(args, @\"key\").length == 0) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam), @\"changed\": @NO}); return; }",
       .l "// an access control is one device's: an item that syncs cannot have one; and the person's presence is the only one",
       .l "if ((args[@\"access\"] && [self access:args] != 1) || [self synchronizable:args]) { answer(@{@\"ok\": @NO, @\"status\": @(errSecParam), @\"changed\": @NO}); return; }",
       .l "OSStatus status = errSecSuccess;",
@@ -198,6 +203,7 @@ def capabilities : List Capability :=
   { name := "keychain.attributes", args := "`key`, `service`?, `synchronizable`?",
     result := "`{\"status\":…,\"accessible\":…|null,\"userPresence\":bool,\"synchronizable\":bool}`: what protects the item, never its value (`kSecReturnAttributes`), so nobody is asked: `accessible` is its protection class (`whenUnlocked`, `whenUnlockedThisDeviceOnly`, `afterFirstUnlock`, `afterFirstUnlockThisDeviceOnly`, `whenPasscodeSetThisDeviceOnly`, another as the system names it, or null when the system does not say), `userPresence` whether it is behind the person's presence (the marker `keychain.add` and `keychain.protect` write with the access control, which cannot itself be read back); `status` is `-25300` for no such item, the rest then null and false",
     body := [
+      .l "if (LNArgString(args, @\"key\").length == 0) { answer(@{@\"status\": @(errSecParam), @\"accessible\": NSNull.null, @\"userPresence\": @NO, @\"synchronizable\": @NO}); return; }",
       .l "OSStatus status = errSecSuccess;",
       .l "NSDictionary *attributes = [self attributes:args status:&status];",
       .l "// an item behind an access control, on a device: the Keychain holds its attributes back too, and that is what",
@@ -311,10 +317,12 @@ def capabilities : List Capability :=
       .l "NSURLSession *session = [LNHTTPFetch session:args[@\"socks\"]];",
       .l "if (!session) { answer(@{@\"error\": @\"bad-proxy\"}); return; }",
       .l "NSInteger maxBytes = LNArgNumber(args, @\"maxBytes\") ? [LNArgNumber(args, @\"maxBytes\") integerValue] : 1000000;",
+      .l "if (maxBytes < 0) { answer(@{@\"error\": @\"bad-size\"}); return; }",
       .l "NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];",
       .l "BOOL proxied = args[@\"socks\"] && args[@\"socks\"] != NSNull.null;",
       .l "request.timeoutInterval = LNArgNumber(args, @\"timeout\") ? [LNArgNumber(args, @\"timeout\") doubleValue] : (proxied ? 90 : 30);",
       .l "NSString *accept = LNArgString(args, @\"accept\");",
+      .l "if (accept && [accept rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) { answer(@{@\"error\": @\"bad-headers\"}); return; }",
       .l "if (accept) [request setValue:accept forHTTPHeaderField:@\"Accept\"];",
       .l "[LNHTTPFetch fetch:request session:session maxBytes:maxBytes answer:answer];"] },
   { name := "http.request", args := "`url`, `method` (GET, POST, PUT, PATCH, DELETE), `headers`? (string values), `body`? (hex, at most 1 MiB), `maxBytes`?, `timeout`? (s), `socks`?",
@@ -334,8 +342,8 @@ def capabilities : List Capability :=
       .l "BOOL proxied = args[@\"socks\"] && args[@\"socks\"] != NSNull.null;",
       .l "request.timeoutInterval = LNArgNumber(args, @\"timeout\") ? [LNArgNumber(args, @\"timeout\") doubleValue] : (proxied ? 90 : 30);",
       .l "id headers = args[@\"headers\"];",
-      .l "if (headers && ![headers isKindOfClass:NSDictionary.class]) { answer(@{@\"error\": @\"bad-headers\"}); return; }",
-      b "for (id key in (NSDictionary *)(headers ?: @{})) {" [
+      .l "if (headers && headers != NSNull.null && ![headers isKindOfClass:NSDictionary.class]) { answer(@{@\"error\": @\"bad-headers\"}); return; }",
+      b "for (id key in (NSDictionary *)((headers && headers != NSNull.null) ? headers : @{})) {" [
           .l "id value = headers[key];",
           .l "if (![key isKindOfClass:NSString.class] || ![value isKindOfClass:NSString.class] || [key rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound || [value rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) { answer(@{@\"error\": @\"bad-headers\"}); return; }",
           .l "[request setValue:value forHTTPHeaderField:key];"],
@@ -358,9 +366,9 @@ def capabilities : List Capability :=
   { name := "open", args := "`url`", result := "`{\"ok\":…}` opens the URL outside the app",
     body := [
       .l "NSURL *url = [NSURL URLWithString:LNArgString(args, @\"url\") ?: @\"\"];",
-      .blk [("if (url) {", [
-            .l "[UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];",
-            .l "answer(@{@\"ok\": @YES});"]), ("} else {", [
+      .blk [("if (url && url.scheme.length > 0) {", [
+            b "[UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL ok) {" [
+                .l "dispatch_async(dispatch_get_main_queue(), ^{ answer(@{@\"ok\": @(ok)}); });"] "}];"]), ("} else {", [
             .l "answer(@{@\"ok\": @NO});"])] "}"] },
   { name := "ble.state", args := "—",
     result := "`{\"state\":…}`: `poweredOn`, `poweredOff`, `unauthorized`, `unsupported`, `resetting` or `unknown`",
@@ -504,7 +512,7 @@ def capsBefore : List Stmt := [
         .l "config.HTTPCookieStorage = nil;",
         .l "config.URLCache = nil;",
         .l "config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;",
-        .l "config.timeoutIntervalForResource = 120;",
+        .l "config.timeoutIntervalForResource = 600;",
         .l "return config;"],
     .blank,
     .l "/// The session for a request: the shared one when `socks` is absent, else the one for that proxy",
@@ -512,10 +520,12 @@ def capsBefore : List Stmt := [
     b "+ (nullable NSURLSession *)session:(nullable id)socks {" [
         .l "static NSURLSession *direct;",
         .l "static NSMutableDictionary<NSString *, NSURLSession *> *proxied;",
+        .l "static NSMutableArray<NSString *> *proxiedOrder;",
         .l "static dispatch_once_t once;",
         b "dispatch_once(&once, ^{" [
             .l "direct = [NSURLSession sessionWithConfiguration:[self configuration] delegate:[LNHTTPFetch new] delegateQueue:nil];",
-            .l "proxied = [NSMutableDictionary dictionary];"] "});",
+            .l "proxied = [NSMutableDictionary dictionary];",
+            .l "proxiedOrder = [NSMutableArray array];"] "});",
         .l "if (!socks || socks == NSNull.null) return direct;",
         .l "if (![socks isKindOfClass:NSDictionary.class]) return nil;",
         .l "NSString *host = LNArgString(socks, @\"host\");",
@@ -525,6 +535,12 @@ def capsBefore : List Stmt := [
         b "@synchronized (proxied) {" [
             .l "NSURLSession *session = proxied[key];",
             .l "if (session) return session;",
+            b "if (proxiedOrder.count >= 16) {" [
+                .l "NSString *evict = proxiedOrder.firstObject;",
+                .l "[proxiedOrder removeObjectAtIndex:0];",
+                .l "NSURLSession *old = proxied[evict];",
+                .l "[proxied removeObjectForKey:evict];",
+                .l "[old finishTasksAndInvalidate];"],
             .l "NSURLSessionConfiguration *config = [self configuration];",
             .l "// a SOCKS5 proxy with the hostname sent to it (the proxy resolves it), and no direct fallback",
             .l "nw_endpoint_t endpoint = nw_endpoint_create_host(host.UTF8String, [NSString stringWithFormat:@\"%ld\", (long)port.integerValue].UTF8String);",
@@ -533,9 +549,10 @@ def capsBefore : List Stmt := [
             .l "config.proxyConfigurations = @[proxy];",
             .l "// a proxy (Tor, say) is slower than a direct connection",
             .l "config.timeoutIntervalForRequest = 90;",
-            .l "config.timeoutIntervalForResource = 180;",
+            .l "config.timeoutIntervalForResource = 600;",
             .l "session = [NSURLSession sessionWithConfiguration:config delegate:[LNHTTPFetch new] delegateQueue:nil];",
             .l "proxied[key] = session;",
+            .l "[proxiedOrder addObject:key];",
             .l "return session;"]],
     .blank,
     .l "/// Runs `request` on `session` (one of `session:`'s) and answers on the main queue: `{status, body}`, or",
@@ -925,12 +942,13 @@ def bluetoothClass : List Stmt := [
     .l "/// Runs `then` once the central knows its state (made on first use), or after 5 s.",
     b "- (void)ready:(void (^)(void))then {" [
         .l "if (!_central) _central = [[CBCentralManager alloc] initWithDelegate:self queue:nil];",
-        .l "if (_central.state != CBManagerStateUnknown && _central.state != CBManagerStateResetting) { then(); return; }",
-        .l "[_whenReady addObject:then];",
+        .l "void (^block)(void) = [then copy];",
+        .l "if (_central.state != CBManagerStateUnknown && _central.state != CBManagerStateResetting) { block(); return; }",
+        .l "[_whenReady addObject:block];",
         b "dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{" [
-            .l "if (![self->_whenReady containsObject:then]) return;",
-            .l "[self->_whenReady removeObject:then];",
-            .l "then();"] "});"],
+            .l "if (![self->_whenReady containsObject:block]) return;",
+            .l "[self->_whenReady removeObject:block];",
+            .l "block();"] "});"],
     .blank,
     b "- (LNPending *)pending:(LNAnswer)answer timeout:(NSTimeInterval)seconds onTimeout:(void (^)(LNPending *p))expire {" [
         .l "LNPending *p = [LNPending new];",
@@ -956,10 +974,17 @@ def bluetoothClass : List Stmt := [
         .l "        if ([c.UUID isEqual:uuid]) return c;",
         .l "return nil;"],
     .blank,
+    b "static CBUUID *_Nullable LNSafeUUID(id s) {" [
+        .l "if (![s isKindOfClass:NSString.class]) return nil;",
+        .blk [("@try {", [
+              .l "return [CBUUID UUIDWithString:s];"]),
+             ("} @catch (NSException *e) {", [
+              .l "return nil;"])] "}"],
+    .blank,
     b "static NSArray<CBUUID *> *ELUUIDs(id list) {" [
         .l "NSMutableArray *out = [NSMutableArray array];",
         .l "if ([list isKindOfClass:NSArray.class])",
-        .l "    for (id s in list) if ([s isKindOfClass:NSString.class]) [out addObject:[CBUUID UUIDWithString:s]];",
+        .l "    for (id s in list) { CBUUID *u = LNSafeUUID(s); if (u) [out addObject:u]; }",
         .l "return out;"],
     .blank,
     b "static NSTimeInterval LNSeconds(NSDictionary *args, NSString *k, NSTimeInterval dflt) {" [
@@ -994,12 +1019,13 @@ def bluetoothClass : List Stmt := [
     b "- (void)connect:(NSDictionary *)args answer:(LNAnswer)answer {" [
         .l "NSArray<CBUUID *> *services = ELUUIDs(args[@\"services\"]);",
         .l "if (services.count == 0) { answer(@{@\"ok\": @NO, @\"error\": @\"no-services\"}); return; }",
-        .l "if (_connect) { answer(@{@\"ok\": @NO, @\"error\": @\"busy\"}); return; }",
+        .l "if (_scan || _connect) { answer(@{@\"ok\": @NO, @\"error\": @\"busy\"}); return; }",
         .l "NSTimeInterval timeout = LNSeconds(args, @\"timeout\", 45);",
         b "[self ready:^{" [
             b "if (self->_central.state != CBManagerStatePoweredOn) {" [
                 .l "answer(@{@\"ok\": @NO, @\"error\": LNStateName(self->_central.state)});",
                 .l "return;"],
+            .l "if (self->_scan || self->_connect) { answer(@{@\"ok\": @NO, @\"error\": @\"busy\"}); return; }",
             .l "self->_connectServices = services;",
             b "self->_connect = [self pending:answer timeout:timeout onTimeout:^(LNPending *p) {" [
                 .l "[self->_central stopScan];",
@@ -1024,7 +1050,7 @@ def bluetoothClass : List Stmt := [
     .blank,
     b "- (void)subscribe:(NSDictionary *)args answer:(LNAnswer)answer {" [
         .l "CBPeripheral *peripheral = _peripherals[args[@\"id\"] ?: @\"\"];",
-        .l "CBUUID *uuid = [args[@\"characteristic\"] isKindOfClass:NSString.class] ? [CBUUID UUIDWithString:args[@\"characteristic\"]] : nil;",
+        .l "CBUUID *uuid = LNSafeUUID(args[@\"characteristic\"]);",
         .l "CBCharacteristic *c = uuid ? [self characteristic:uuid of:peripheral] : nil;",
         .l "if (!c) { answer(@{@\"ok\": @NO, @\"error\": peripheral ? @\"no-characteristic\" : @\"disconnected\"}); return; }",
         .l "NSString *key = [self key:args[@\"id\"] characteristic:uuid];",
@@ -1037,7 +1063,7 @@ def bluetoothClass : List Stmt := [
     .blank,
     b "- (void)write:(NSDictionary *)args answer:(LNAnswer)answer {" [
         .l "CBPeripheral *peripheral = _peripherals[args[@\"id\"] ?: @\"\"];",
-        .l "CBUUID *uuid = [args[@\"characteristic\"] isKindOfClass:NSString.class] ? [CBUUID UUIDWithString:args[@\"characteristic\"]] : nil;",
+        .l "CBUUID *uuid = LNSafeUUID(args[@\"characteristic\"]);",
         .l "CBCharacteristic *c = uuid ? [self characteristic:uuid of:peripheral] : nil;",
         .l "NSData *data = [args[@\"hex\"] isKindOfClass:NSString.class] ? LNDataOf(args[@\"hex\"]) : nil;",
         .l "if (!c) { answer(@{@\"ok\": @NO, @\"error\": peripheral ? @\"no-characteristic\" : @\"disconnected\"}); return; }",
@@ -1057,7 +1083,7 @@ def bluetoothClass : List Stmt := [
         .l "[peripheral writeValue:data forCharacteristic:c type:CBCharacteristicWriteWithResponse];"],
     .blank,
     b "- (void)read:(NSDictionary *)args answer:(LNAnswer)answer {" [
-        .l "CBUUID *uuid = [args[@\"characteristic\"] isKindOfClass:NSString.class] ? [CBUUID UUIDWithString:args[@\"characteristic\"]] : nil;",
+        .l "CBUUID *uuid = LNSafeUUID(args[@\"characteristic\"]);",
         .l "if (!uuid) { answer(@{@\"error\": @\"no-characteristic\"}); return; }",
         .l "NSString *key = [self key:args[@\"id\"] ?: @\"\" characteristic:uuid];",
         .l "NSMutableArray<NSString *> *queued = _values[key];",

@@ -53,17 +53,22 @@ elab "#assert_all_axioms" nss:ident+ : command => do
   let env ← getEnv
   -- `SMap.fold` visits both stages of the constant map (imported constants and this file's);
   -- a private name is judged by its user name
-  let thms : Array Name := env.constants.fold (init := #[]) fun acc n ci =>
-    match ci with
-    | .thmInfo _ => if roots.contains (privateToUserName n).getRoot then acc.push n else acc
-    | _ => acc
-  let thms := thms.qsort Name.lt
+  let mut thms : Array Name := #[]
+  for (n, ci) in env.constants.toList do
+    if roots.contains (privateToUserName n).getRoot then
+      match ci with
+      | .thmInfo _ => thms := thms.push n
+      | .defnInfo v =>
+        if ← liftCoreM (Meta.MetaM.run' (Meta.isProp v.type)) then
+          thms := thms.push n
+      | _ => pure ()
+  let sorted := thms.qsort Name.lt
   let mut offenders : Array String := #[]
-  for n in thms do
+  for n in sorted do
     let axs ← liftCoreM <| collectAxioms n
     for a in axs do
       unless LeanNative.Gate.allowedAxioms.contains a do offenders := offenders.push s!"{n} depends on {a}"
   let where_ := ", ".intercalate (roots.toList.map toString)
   unless offenders.isEmpty do
     throwError "disallowed axiom in {offenders.size} theorem(s) under {where_}: {offenders.toList}"
-  logInfo m!"all theorems OK: {thms.size} checked under {where_}"
+  logInfo m!"all theorems OK: {sorted.size} checked under {where_}"

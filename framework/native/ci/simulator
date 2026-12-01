@@ -75,6 +75,17 @@ for runtime, devices in data["devices"].items():
             sys.exit()
 sys.exit("no simulator " + sys.argv[1])' "${2:?simulator record <udid>}"
     ;;
+  udid)
+    xcrun simctl list -j | /usr/bin/python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+for _, devices in data["devices"].items():
+    for d in devices:
+        if sys.argv[1] in (d["udid"], d["name"]):
+            print(d["udid"])
+            sys.exit()
+sys.exit("no simulator " + sys.argv[1])' "${2:?simulator udid <udid|name>}"
+    ;;
   keyboard)
     udid="${2:?simulator keyboard <udid>}"
     for key in KeyboardAutocorrection KeyboardPrediction KeyboardContinuousPathEnabled; do
@@ -82,5 +93,5 @@ sys.exit("no simulator " + sys.argv[1])' "${2:?simulator record <udid>}"
     done
     xcrun simctl spawn "$udid" defaults write com.apple.Preferences DidShowContinuousPathIntroduction -bool YES
     ;;
-  *) echo "usage: $CI/simulator pick | create <name> | record <udid> | keyboard <udid>" >&2; exit 2 ;;
+  *) echo "usage: $CI/simulator pick | create <name> | record <udid> | udid <udid|name> | keyboard <udid>" >&2; exit 2 ;;
 esac

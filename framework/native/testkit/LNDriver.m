@@ -379,10 +379,12 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
     BOOL known = YES;
     int searched = 0;
     BOOL turned = NO;
+    int turns = 0;
     CGFloat last = NAN;
     for (int step = 0; step < 24; step++) {
         if (![self look]) return nil;
         LNHit *h = [self find:find name:name known:&known];
+        if (!known) return nil;
         CGPoint p;
         if (h && [self hitPointOf:h point:&p]) return h;
         if (deadline.timeIntervalSinceNow <= 0) return nil;
@@ -397,7 +399,10 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
                     around = CGRectIntersection(a.frame, self.root.frame);
             }
             CGFloat y = CGRectGetMidY(h.node.frame);
-            if (y == last) turned = !turned;
+            if (!isnan(last) && fabs(y - last) < 1.0) {
+                if (++turns >= 2) return nil;
+                turned = !turned;
+            }
             last = y;
             down = (y > CGRectGetMidY(around)) != turned;
         } else {
@@ -510,6 +515,21 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
         NSMutableString *delete = [NSMutableString string];
         for (NSUInteger i = 0; i < current.length; i++) [delete appendString:XCUIKeyboardKeyDelete];
         [self event:^{ [self.app typeText:delete]; }];
+        if ([self look]) {
+            BOOL known = YES;
+            LNHit *again = [self find:find name:name known:&known];
+            NSString *remaining = (again && [again.node.value isKindOfClass:NSString.class]) ? again.node.value : @"";
+            if (remaining.length && ![remaining isEqualToString:again.node.placeholderValue]) {
+                CGRect f = again.node.frame;
+                CGPoint endPoint = CGPointMake(CGRectGetMaxX(f) - 8.0, CGRectGetMidY(f));
+                if (CGRectGetWidth(f) > 16.0 && CGRectContainsPoint(self.root.frame, endPoint) && ![self coverOf:again at:endPoint]) {
+                    [self touch:endPoint];
+                    NSMutableString *remDelete = [NSMutableString string];
+                    for (NSUInteger i = 0; i < remaining.length; i++) [remDelete appendString:XCUIKeyboardKeyDelete];
+                    [self event:^{ [self.app typeText:remDelete]; }];
+                }
+            }
+        }
     }
     if (text.length) [self event:^{ [self.app typeText:text]; }];
     // the keyboard closed: the shell's Done bar, else return
@@ -586,9 +606,11 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
     if ([op isEqualToString:@"gone"]) {
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:MAX(0, timeout)];
         while (YES) {
-            LNHit *h = [self look] ? [self find:find name:&name known:&known] : nil;
-            if (!known) return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"%@: no such element (%@)", op, name]};
-            if (!h) return @{@"ok": @YES, @"gone": @YES};
+            if ([self look]) {
+                LNHit *h = [self find:find name:&name known:&known];
+                if (!known) return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"%@: no such element (%@)", op, name]};
+                if (!h) return @{@"ok": @YES, @"gone": @YES};
+            }
             if (deadline.timeIntervalSinceNow <= 0) return @{@"ok": @YES, @"gone": @NO};
             LNSleep(LNPollInterval);
         }
@@ -662,8 +684,17 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
     if (!port.length) {
         XCTSkip(@"no journey host (LEANNATIVE_DRIVER_PORT): this app's journeys run through framework/native/ci/ui-tests");
     }
+    NSInteger portNum = port.integerValue;
+    if (portNum <= 0 || portNum > 65535) {
+        XCTFail(@"invalid journey host port: %@", port);
+        return;
+    }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in host = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port.integerValue)};
+    if (fd >= 0) {
+        int yes = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+    }
+    struct sockaddr_in host = {.sin_family = AF_INET, .sin_port = htons((uint16_t)portNum)};
     host.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (fd < 0 || connect(fd, (struct sockaddr *)&host, sizeof host) != 0) {
         XCTFail(@"cannot reach the journey host on 127.0.0.1:%@ (errno %d)", port, errno);
@@ -671,6 +702,11 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
         return;
     }
     FILE *in = fdopen(dup(fd), "r");
+    if (!in) {
+        XCTFail(@"cannot open journey host stream on 127.0.0.1:%@ (errno %d)", port, errno);
+        close(fd);
+        return;
+    }
     char *line = NULL;
     size_t capacity = 0;
     BOOL ended = NO;

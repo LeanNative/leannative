@@ -35,9 +35,7 @@ def errorKind (name : String) : Kind := if name == "missingEntitlement" then .un
 
 def withErrors (decode : Json → Result α) (j : Json) : Result α := do
   if let some name ← optString j "error" then
-    -- `ok: false` with an error is an answer of its own (`complete`'s `notPending`), read by the decoder
-    if (j.getObjVal? "ok").toOption != some (Json.bool false) then
-      throw { kind := errorKind name, name, code := ← optInt j "code", detail := (← optString j "detail").getD "" }
+    throw { kind := errorKind name, name, code := ← optInt j "code", detail := (← optString j "detail").getD "" }
   decode j
 
 /-- Which of Apple's gateways a token is for. -/
@@ -114,7 +112,10 @@ def Outcome.name : Outcome → String
 /-- iOS told the app has done with the notice `tag`: `true`, or `false` when it was answered already. -/
 def complete (tag : Nat) (result : Outcome := .noData) : Request Bool :=
   { capability := "push.complete", args := Json.mkObj [("tag", toJson tag), ("result", Json.str result.name)]
-    decode := withErrors fun j => reqBool j "ok" }
+    decode := fun j => do
+      if (← optBool j "ok") == some false && (← optString j "error") == some "notPending" then
+        return false
+      withErrors (fun j => reqBool j "ok") j }
 
 /-- What the shell says of a notice (`App.system`). -/
 inductive Event where

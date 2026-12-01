@@ -75,7 +75,7 @@ def verifyApp (app : System.FilePath) (id : Identity) (distribution : Bool) : IO
   check (entStr "com.apple.developer.team-identifier" == id.teamId)
     s!"signing team {entStr "com.apple.developer.team-identifier"}, not {id.teamId}"
   let debuggable := boolOf? (ent.getObjValD "get-task-allow")
-  let release := distribution || debuggable != some true
+  let release := distribution || debuggable == some false
   if let some container := id.icloudContainer then
     check ((arrOf (ent.getObjValD "com.apple.developer.icloud-container-identifiers")).map strOf == #[container])
       s!"the iCloud container is not {container}"
@@ -100,11 +100,36 @@ def verifyApp (app : System.FilePath) (id : Identity) (distribution : Bool) : IO
     if release then check (strOf aps == "production") s!"distribution requires the production push gateway, not aps-environment {aps.compress}"
     else check (["development", "production"].contains (strOf aps)) s!"unexpected archive aps-environment {aps.compress}"
   let binary := app / infoStr "CFBundleExecutable"
-  let archs := ((← run "lipo" #["-archs", binary.toString]).stdout.splitOn " ").map trim |>.filter (· != "")
-  check (archs == ["arm64"]) s!"the app must contain only the arm64 executable, not {archs}"
-  let declared := (arrOf (info.getObjValD swiftSourcesKey)).toList.map strOf
-  let linked := swiftLibraries (← run "otool" #["-L", binary.toString]).stdout
+  let mut binaries : List System.FilePath := [binary]
   let frameworks := app / "Frameworks"
+  if ← frameworks.pathExists then
+    for entry in (← frameworks.readDir) do
+      if entry.fileName.endsWith ".dylib" then
+        binaries := binaries ++ [entry.path]
+      else if entry.fileName.endsWith ".framework" then
+        let fwPlist := entry.path / "Info.plist"
+        let exeName ← if ← fwPlist.pathExists then
+            pure (strOf ((← plistJson fwPlist).getObjValD "CFBundleExecutable"))
+          else
+            pure ""
+        let exeName := if exeName.isEmpty then entry.fileName.dropEnd ".framework".length |>.toString else exeName
+        let fwBin := entry.path / exeName
+        if ← fwBin.pathExists then
+          binaries := binaries ++ [fwBin]
+  let plugins := app / "PlugIns"
+  if ← plugins.pathExists then
+    for entry in (← plugins.readDir) do
+      if entry.fileName.endsWith ".appex" then
+        let p := entry.path / "Info.plist"
+        if ← p.pathExists then
+          let exe := strOf ((← plistJson p).getObjValD "CFBundleExecutable")
+          if !exe.isEmpty then binaries := binaries ++ [entry.path / exe]
+  let mut linked : List String := []
+  for bin in binaries do
+    let archs := ((← run "lipo" #["-archs", bin.toString]).stdout.splitOn " ").map trim |>.filter (· != "")
+    check (archs == ["arm64"]) s!"{bin} must contain only arm64, not {archs}"
+    linked := linked ++ swiftLibraries (← run "otool" #["-L", bin.toString]).stdout
+  let declared := (arrOf (info.getObjValD swiftSourcesKey)).toList.map strOf
   let bundled ← if ← frameworks.pathExists then
       pure ((← frameworks.readDir).toList.map (·.fileName) |>.filter (·.toLower.contains "swift"))
     else pure []

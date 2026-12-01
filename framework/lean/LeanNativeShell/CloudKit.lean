@@ -64,13 +64,16 @@ def cloudKitClass : List Stmt := [
                 .l "const struct segment_command_64 *linkedit = NULL;",
                 .l "const struct linkedit_data_command *signature = NULL;",
                 .l "const uint8_t *cursor = (const uint8_t *)(header + 1);",
+                .l "const uint8_t *cmdsEnd = cursor + header->sizeofcmds;",
                 b "for (uint32_t i = 0; i < header->ncmds; i++) {" [
+                    .l "if (cursor + sizeof(struct load_command) > cmdsEnd) break;",
                     .l "const struct load_command *lc = (const struct load_command *)cursor;",
-                    .l "if (lc->cmd == LC_SEGMENT_64 && strncmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT, 16) == 0)",
+                    .l "if (lc->cmdsize < sizeof(struct load_command) || cursor + lc->cmdsize > cmdsEnd) break;",
+                    .l "if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64) && strncmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT, 16) == 0)",
                     .l "    linkedit = (const struct segment_command_64 *)lc;",
-                    .l "if (lc->cmd == LC_CODE_SIGNATURE) signature = (const struct linkedit_data_command *)lc;",
+                    .l "if (lc->cmd == LC_CODE_SIGNATURE && lc->cmdsize >= sizeof(struct linkedit_data_command)) signature = (const struct linkedit_data_command *)lc;",
                     .l "cursor += lc->cmdsize;"],
-                b "if (linkedit && signature && signature->dataoff >= linkedit->fileoff && (uint64_t)signature->dataoff + signature->datasize <= linkedit->fileoff + linkedit->filesize) {" [
+                b "if (linkedit && signature && signature->dataoff >= linkedit->fileoff && linkedit->filesize >= (uint64_t)signature->datasize && (uint64_t)signature->dataoff - linkedit->fileoff <= linkedit->filesize - (uint64_t)signature->datasize) {" [
                     .l "const uint8_t *blob = (const uint8_t *)(_dyld_get_image_vmaddr_slide(0) + linkedit->vmaddr + (signature->dataoff - linkedit->fileoff));",
                     .l "uint32_t length = signature->datasize;",
                     .l "// a SuperBlob (0xfade0cc0): magic, length, count, then a (type, offset) per blob",
@@ -259,6 +262,7 @@ def cloudKitClass : List Stmt := [
         .l "if (type.length == 0) { answer(LNBadArgs(@\"a record type\")); return; }",
         .l "NSMutableArray<NSPredicate *> *terms = [NSMutableArray array];",
         .l "id equals = args[@\"equals\"];",
+        .l "if (equals == (id)NSNull.null) equals = nil;",
         .l "if (equals && ![equals isKindOfClass:NSDictionary.class]) { answer(LNBadArgs(@\"equals: an object of fields\")); return; }",
         b "for (NSString *key in (NSDictionary *)equals) {" [
             .l "id value = LNCloudValue(equals[key]);",
@@ -306,7 +310,8 @@ def cloudKitClass : List Stmt := [
     b "- (void)save:(NSDictionary *)args answer:(LNAnswer)answer {" [
         .l "NSString *type = LNArgString(args, @\"type\"), *name = LNArgString(args, @\"name\");",
         .l "if (type.length == 0 || name.length == 0) { answer(LNBadArgs(@\"a record type and name\")); return; }",
-        .l "id fields = args[@\"fields\"] ?: @{};",
+        .l "id fields = args[@\"fields\"];",
+        .l "if (!fields || fields == (id)NSNull.null) fields = @{};",
         .l "if (![fields isKindOfClass:NSDictionary.class]) { answer(LNBadArgs(@\"fields: an object\")); return; }",
         .l "CKRecord *record = nil;",
         .l "// CloudKit raises for a name, type or key it does not allow (a reserved key, say)",
@@ -318,8 +323,10 @@ def cloudKitClass : List Stmt := [
                   .l "record[key] = value;"]]), ("} @catch (NSException *e) {", [
               .l "answer(LNBadArgs(e.reason ?: e.name));",
               .l "return;"])] "}",
-        .l "NSData *bytes = LNArgString(args, @\"asset\") ? LNDataOf(args[@\"asset\"]) : nil;",
-        .l "if (args[@\"asset\"] && !bytes) { answer(LNBadArgs(@\"asset: hex\")); return; }",
+        .l "id rawAsset = args[@\"asset\"];",
+        .l "if (rawAsset == (id)NSNull.null) rawAsset = nil;",
+        .l "NSData *bytes = (rawAsset && [rawAsset isKindOfClass:NSString.class]) ? LNDataOf(rawAsset) : nil;",
+        .l "if (rawAsset && !bytes) { answer(LNBadArgs(@\"asset: hex\")); return; }",
         .l "CKContainer *container = [self container:args answer:answer];",
         .l "if (!container) return;",
         .l "NSURL *directory = nil;",
@@ -334,7 +341,12 @@ def cloudKitClass : List Stmt := [
                 .l "[NSFileManager.defaultManager removeItemAtURL:directory error:nil];",
                 .l "answer(@{@\"error\": @\"assetFile\", @\"detail\": writeError.localizedDescription ?: @\"\"});",
                 .l "return;"],
-            .l "record[LNArgString(args, @\"assetField\") ?: @\"asset\"] = [[CKAsset alloc] initWithFileURL:file];"],
+            .blk [("@try {", [
+                  .l "record[LNArgString(args, @\"assetField\") ?: @\"asset\"] = [[CKAsset alloc] initWithFileURL:file];"]),
+                  ("} @catch (NSException *ex) {", [
+                  .l "[NSFileManager.defaultManager removeItemAtURL:directory error:nil];",
+                  .l "answer(LNBadArgs(ex.reason ?: @\"invalid assetField\"));",
+                  .l "return;"])] "}"],
         .l "CKModifyRecordsOperation *op = [[CKModifyRecordsOperation alloc] initWithRecordsToSave:@[record] recordIDsToDelete:nil];",
         .l "// only the fields given change; a record of that name is made or updated, whatever its server version",
         .l "op.savePolicy = CKRecordSaveChangedKeys;",
@@ -352,10 +364,16 @@ def cloudKitClass : List Stmt := [
     b "- (void)load:(NSDictionary *)args answer:(LNAnswer)answer {" [
         .l "NSString *name = LNArgString(args, @\"name\");",
         .l "if (name.length == 0) { answer(LNBadArgs(@\"a record name\")); return; }",
+        .l "CKRecordID *recordID = nil;",
+        .blk [("@try {", [
+              .l "recordID = [[CKRecordID alloc] initWithRecordName:name];"]),
+              ("} @catch (NSException *ex) {", [
+              .l "answer(LNBadArgs(ex.reason ?: @\"invalid record name\"));",
+              .l "return;"])] "}",
         .l "NSInteger maxBytes = LNArgNumber(args, @\"maxBytes\") ? [LNArgNumber(args, @\"maxBytes\") integerValue] : 32 * 1024 * 1024;",
         .l "NSString *assetField = LNArgString(args, @\"assetField\") ?: @\"asset\";",
         b "[self with:args answer:answer run:^(CKContainer *container, CKDatabase *db) {" [
-            b "[db fetchRecordWithID:[[CKRecordID alloc] initWithRecordName:name] completionHandler:^(CKRecord *record, NSError *error) {" [
+            b "[db fetchRecordWithID:recordID completionHandler:^(CKRecord *record, NSError *error) {" [
                 .l "if (error || !record) { LNOnMain(answer, error ? LNCloudError(error) : @{@\"error\": @\"notFound\"}); return; }",
                 .l "CKAsset *asset = [record[assetField] isKindOfClass:CKAsset.class] ? record[assetField] : nil;",
                 .l "id hex = NSNull.null;",
@@ -427,6 +445,7 @@ def cloudKitClass : List Stmt := [
                             b "if (![fm copyItemAtURL:asset.fileURL toURL:file error:&copyError]) {" [
                                 .l "byName[name] = @{@\"name\": name, @\"error\": @\"assetFile\", @\"detail\": copyError.localizedDescription ?: @\"\"};",
                                 .l "continue;"],
+                            .l "[fm setAttributes:@{NSFileProtectionKey: NSFileProtectionComplete} ofItemAtPath:file.path error:nil];",
                             .l "entry[@\"file\"] = file.path;"],
                         b "else {" [
                             .l "NSData *bytes = [NSData dataWithContentsOfURL:asset.fileURL];",
@@ -444,8 +463,14 @@ def cloudKitClass : List Stmt := [
     b "- (void)remove:(NSDictionary *)args answer:(LNAnswer)answer {" [
         .l "NSString *name = LNArgString(args, @\"name\");",
         .l "if (name.length == 0) { answer(LNBadArgs(@\"a record name\")); return; }",
+        .l "CKRecordID *recordID = nil;",
+        .blk [("@try {", [
+              .l "recordID = [[CKRecordID alloc] initWithRecordName:name];"]),
+              ("} @catch (NSException *ex) {", [
+              .l "answer(LNBadArgs(ex.reason ?: @\"invalid record name\"));",
+              .l "return;"])] "}",
         b "[self with:args answer:answer run:^(CKContainer *container, CKDatabase *db) {" [
-            b "[db deleteRecordWithID:[[CKRecordID alloc] initWithRecordName:name] completionHandler:^(CKRecordID *recordID, NSError *error) {" [
+            b "[db deleteRecordWithID:recordID completionHandler:^(CKRecordID *recordID, NSError *error) {" [
                 .l "// a record that is not there is deleted",
                 .l "BOOL gone = !error || ([error.domain isEqualToString:CKErrorDomain] && error.code == CKErrorUnknownItem);",
                 .l "LNOnMain(answer, gone ? @{@\"ok\": @YES} : LNCloudError(error));"] "}];"] "}];"],

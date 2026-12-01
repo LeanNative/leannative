@@ -93,9 +93,14 @@ def runtime : IO Unit := do
   check "every tag the app has" (t.allMsgs.size == 8 && t.allCmds == #["load", "ask"])
   check "what never came" (Tally.never t.allMsgs t.msgs == #["pane.list", "pane.detail", "host.loaded.error",
     "host.renamed.none", "host.renamed.some"])
-  check "a failed answer: an error, ok false, a status that is not 0" (capFailed (Json.mkObj [("error", "x")]) &&
+  check "a failed answer: an error, ok false, a negative status other than -25300" (capFailed (Json.mkObj [("error", "x")]) &&
     capFailed (Json.mkObj [("ok", false)]) && capFailed (Json.mkObj [("status", (-25308 : Int))]) &&
-    !capFailed (Json.mkObj [("ok", true), ("status", (0 : Int))]) && !capFailed (Json.mkObj [("hex", "00")]))
+    !capFailed (Json.mkObj [("ok", true), ("status", (0 : Int))]) && !capFailed (Json.mkObj [("hex", "00")]) &&
+    !capFailed (Json.mkObj [("status", (200 : Int)), ("body", "")]) &&
+    !capFailed (Json.mkObj [("error", Json.null)]) &&
+    !capFailed (Json.mkObj [("hex", Json.null), ("status", (-25300 : Int))]))
+  let decoratedId := Wire.decorated { mono := true } (.identified "nested-id" (.text "ok" .body))
+  check "Wire.identifiers traverses decorated nodes" (decoratedId.identifiers == #["nested-id"])
   check "a delta is what came since the last read" ((t.sub t).msgs.isEmpty && ((t.add t).msgs.getD "tap" 0 == 2))
   IO.FS.removeDirAll dir
 

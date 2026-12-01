@@ -33,10 +33,11 @@ trap after EXIT
 # shellcheck disable=SC2086
 [ -z "${UI_BEFORE:-}" ] || $UI_BEFORE "$OUT"
 if [ -f "$OUT/test-env" ]; then
-  set -a
-  # shellcheck disable=SC1091
-  . "$OUT/test-env"
-  set +a
+  while IFS='=' read -r key value; do
+    [ -n "$key" ] || continue
+    [[ $key =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "wire-journeys: invalid test-env key: $key" >&2; exit 2; }
+    export "$key=$value"
+  done < "$OUT/test-env"
 fi
 LEANNATIVE_DRIVER=wire "$APP_DIR/.lake/build/bin/$EXE" "$@" "$OUT" 2>&1 | tee "$OUT/journey.log" || status=${PIPESTATUS[0]}
 echo "wire journeys: exit $status"

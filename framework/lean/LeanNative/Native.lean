@@ -106,6 +106,14 @@ initialize registry : IO.Ref (Option Runtime) ← IO.mkRef none
 
 variable {Model Msg Cmd Host : Type}
 
+structure RecorderState where
+  tally : Tally
+  dirty : Bool
+  /-- each pending capability's name, for its answer -/
+  asked : Std.HashMap Nat String
+
+instance : Nonempty RecorderState := ⟨⟨{}, false, {}⟩⟩
+
 /-- The record a run keeps when `LEANNATIVE_COVERAGE` names a file (a journey's headless app is given one):
 every message `update` took and command `perform` was given, by tag (`App.tagging`), every capability asked of the
 shell and whether its answer was a failure, and every element identifier a view showed (`LeanNative.Tally`). The
@@ -114,39 +122,39 @@ between steps (a journey ends its app with a kill) leaves everything it did. Not
 variable. -/
 structure Recorder where
   path : System.FilePath
-  tally : IO.Ref Tally
-  dirty : IO.Ref Bool
-  /-- each pending capability's name, for its answer -/
-  asked : IO.Ref (Std.HashMap Nat String)
+  state : Std.Mutex RecorderState
+  flushLock : Std.Mutex Unit
 
 def Recorder.start? (tagging : Tagging Msg Cmd) (to : Option System.FilePath := none) : IO (Option Recorder) := do
   let some path ← (match to with | some p => pure (some p.toString) | none => IO.getEnv "LEANNATIVE_COVERAGE")
     | return none
   if path.isEmpty then return none
-  return some { path, tally := ← IO.mkRef { allMsgs := tagging.allMsgs, allCmds := tagging.allCmds },
-                dirty := ← IO.mkRef true, asked := ← IO.mkRef {} }
+  let init : RecorderState := { tally := { allMsgs := tagging.allMsgs, allCmds := tagging.allCmds }, dirty := true, asked := {} }
+  return some { path, state := ← Std.Mutex.new init, flushLock := ← Std.Mutex.new () }
 
-def Recorder.note (r : Recorder) (f : Tally → Tally) : IO Unit := do
-  r.tally.modify f
-  r.dirty.set true
+def Recorder.note (r : Recorder) (f : Tally → Tally) : IO Unit :=
+  r.state.atomically (modify fun s => { s with tally := f s.tally, dirty := true })
 
 /-- The record to its file, if it changed: written beside it, then renamed over it. -/
-def Recorder.flush (r : Recorder) : IO Unit := do
-  unless ← r.dirty.get do return
-  r.dirty.set false
-  let tmp := r.path.toString ++ ".tmp"
-  try
-    IO.FS.writeFile tmp ((← r.tally.get).toJson.compress ++ "\n")
-    IO.FS.rename tmp r.path
-  catch e => IO.eprintln s!"LeanNative: the record could not be written: {e}"
+def Recorder.flush (r : Recorder) : IO Unit :=
+  r.flushLock.atomically fun _ => do
+    let snapshot? ← r.state.atomically (modifyGet fun s =>
+      if s.dirty then (some s.tally, { s with dirty := false }) else (none, s))
+    let some tally := snapshot? | return
+    let tmp := r.path.toString ++ ".tmp"
+    try
+      IO.FS.writeFile tmp (tally.toJson.compress ++ "\n")
+      IO.FS.rename tmp r.path
+    catch e => IO.eprintln s!"LeanNative: the record could not be written: {e}"
 
 def capJson (c : CapRequest) : Json :=
   Json.mkObj [("id", toJson c.id), ("name", Json.str c.name), ("args", c.args)]
 
-/-- Build the running app. `session` is touched only by the shell's main thread; `shared` by everyone. `record`:
+/-- Build the running app. `session` is serialized on the shell's main thread; `shared` by everyone. `record`:
 where to keep the record of the run (`Recorder`), else `LEANNATIVE_COVERAGE`, else nowhere. -/
 def runtime [ToJson Cmd] (app : App Model Msg Cmd Host) (record : Option System.FilePath := none) : IO Runtime := do
-  let session ← IO.mkRef (Session.start app.toApp)
+  let _ : Nonempty (Session Model Msg × Bool) := ⟨(Session.start app.toApp, false)⟩
+  let session ← Std.Mutex.new (Session.start app.toApp, false)
   let recorder ← Recorder.start? app.tagging record
   let shared ← Std.Mutex.new ({} : Shared Host)
   let cv ← Std.Condvar.new
@@ -155,9 +163,11 @@ def runtime [ToJson Cmd] (app : App Model Msg Cmd Host) (record : Option System.
     cv.notifyAll
   let request (name : String) (args : Json) (k : Json → IO Unit) : IO Unit := do
     let id ← shared.atomically (modifyGet fun s =>
-      (s.nextCap, { s with caps := s.caps.push ⟨s.nextCap, name, args⟩, waiting := s.waiting.insert s.nextCap k,
-                           nextCap := s.nextCap + 1 }))
-    if let some r := recorder then r.asked.modify (·.insert id name)
+      let id := s.nextCap
+      (id, { s with waiting := s.waiting.insert id k, nextCap := id + 1 }))
+    if let some r := recorder then
+      r.state.atomically (modify fun st => { st with asked := st.asked.insert id name })
+    shared.atomically (modify fun s => { s with caps := s.caps.push ⟨id, name, args⟩ })
     cv.notifyAll
   let effects : Effects Host :=
     { post
@@ -165,7 +175,7 @@ def runtime [ToJson Cmd] (app : App Model Msg Cmd Host) (record : Option System.
       ask := fun name args => do
         let p ← IO.Promise.new
         request name args (fun j => p.resolve j)
-        pure p.result! }
+        pure (p.result?.map (·.getD (Json.mkObj [("error", Json.str "cancelled")]))) }
   -- a command's failure is its own: it is reported, the step's other commands run, the reply is still the view,
   -- and the answers queued behind it are still applied (an exception here used to end the whole drain)
   let runCmds (cs : List Cmd) : IO Unit := cs.forM fun c => do
@@ -187,49 +197,55 @@ def runtime [ToJson Cmd] (app : App Model Msg Cmd Host) (record : Option System.
       rec.flush
     pure (base.setObjVal! "caps" (Json.arr (caps.map capJson))).compress
   let step (i : Input Host) : IO Reply := do
-    let s ← session.get
-    let (s', r, cs) := s.step app.toCmdApp i
-    session.set s'
+    let (sBefore, _s', r, cs) ← session.atomically (modifyGet fun (s, started) =>
+      let (s', r, cs) := s.step app.toCmdApp i
+      ((s, s', r, cs), (s', started)))
     -- the message `update` took: a user event's, as `Session.step` finds it, or a host answer's
     if let (some rec, some tag) := (recorder, app.tagging.msg) then
       let msg? := match i with
-        | .event req => s.accept req
+        | .event req => sBefore.accept req
         | .host h => some (app.host h)
       if let some msg := msg? then rec.note fun t => { t with msgs := Tally.bump t.msgs (tag msg) }
     runCmds cs
     pure r
   pure
     { start := do
-        runCmds app.boot
-        let s ← session.get
+        let (firstBoot, _s) ← session.atomically (modifyGet fun (s, started) =>
+          if started then ((false, s), (s, true)) else ((true, s), (s, true)))
+        if firstBoot then runCmds app.boot
+        let s ← session.atomically (return (← get).1)
         reply (.view s.seq s.lastView.toWire)
       event := fun line => do
         match Json.parse line >>= Request.ofJson? with
-        | .error e => reply (.error (← session.get).seq (.badJson e) none)
+        | .error e =>
+          let s ← session.atomically (return (← get).1)
+          reply (.error s.seq (.badJson e) none)
         | .ok req => reply (← step (.event req))
       system := fun line => do
         match (Json.parse line).toOption.bind app.system with
         | some h => reply (← step (.host h))
-        | none => let s ← session.get; reply (.view s.seq s.lastView.toWire)
+        | none =>
+          let s ← session.atomically (return (← get).1)
+          reply (.view s.seq s.lastView.toWire)
       drain := do
         let hs ← shared.atomically (modifyGet fun s => (s.inbox, { s with inbox := #[] }))
         for h in hs do discard <| step (.host h)
-        let s ← session.get
+        let s ← session.atomically (return (← get).1)
         reply (.view s.seq s.lastView.toWire)
       capResult := fun line => do
-        let j := (Json.parse line).toOption.getD Json.null
-        let id := (j.getObjValAs? Nat "id").toOption.getD 0
+        let .ok j := Json.parse line | return
+        let .ok id := j.getObjValAs? Nat "id" | return
         let result := (j.getObjVal? "result").toOption.getD Json.null
         let k? ← shared.atomically (modifyGet fun s => (s.waiting[id]?, { s with waiting := s.waiting.erase id }))
         if let some rec := recorder then
-          let name? ← rec.asked.modifyGet fun m => (m[id]?, m.erase id)
+          let name? ← rec.state.atomically (modifyGet fun st => (st.asked[id]?, { st with asked := st.asked.erase id }))
           if let some name := name? then
             rec.note fun t => { t with caps := Tally.bump t.caps name,
                                        capFailures := if capFailed result then Tally.bump t.capFailures name else t.capFailures }
             rec.flush
         if let some k := k? then k result
       wait := shared.atomicallyOnce cv (do let s ← get; pure (!s.inbox.isEmpty || !s.caps.isEmpty)) (pure ())
-      current := do let s ← session.get; pure (s.seq, s.lastView.toWire) }
+      current := do let s ← session.atomically (return (← get).1); pure (s.seq, s.lastView.toWire) }
 
 /-- Register the app this binary runs. Call it from an `initialize` block in the app's root module. -/
 def register [ToJson Cmd] (app : App Model Msg Cmd Host) : IO Unit := do

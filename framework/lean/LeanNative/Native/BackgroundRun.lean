@@ -264,6 +264,15 @@ end BackgroundRun
 
 /-! ## The shell's background tasks -/
 
+private structure TasksState where
+  /-- identifier, the launch's serial here, the shell's tag, the run -/
+  runs : List (String × Nat × Option Nat × BackgroundRun) := []
+  /-- the most recent launch serial per identifier -/
+  latest : Std.HashMap String Nat := {}
+  serial : Nat := 0
+
+instance : Nonempty TasksState := ⟨{}⟩
+
 /-- The runs of the shell's background tasks (`bgtask.*`, `LeanNativeShell/BackgroundTasks.lean`), by task
 identifier: launch one per `{"bgtask":{"id","kind","tag"}}` system event and expire it on
 `{"bgtaskExpired":{"id","kind","tag"}}`; each run answers the shell `bgtask.complete` with its outcome's
@@ -271,9 +280,7 @@ identifier: launch one per `{"bgtask":{"id","kind","tag"}}` system event and exp
 which identifiers it handles, their budgets and their work. background-run-test's `tasks` (`make check`)
 runs it against the shell's bookkeeping (`LeanNativeShell.PendingTasks`). -/
 structure BackgroundTasks where
-  /-- identifier, the launch's serial here, the shell's tag, the run -/
-  runs : Std.Mutex (List (String × Nat × Option Nat × BackgroundRun))
-  serial : IO.Ref Nat
+  private state : Std.Mutex TasksState
   deriving Nonempty
 
 namespace BackgroundTasks
@@ -288,7 +295,7 @@ structure Event where
   deriving Repr, BEq, Inhabited
 
 def new : BaseIO BackgroundTasks := do
-  return { runs := ← Std.Mutex.new [], serial := ← IO.mkRef 0 }
+  return { state := ← Std.Mutex.new {} }
 
 /-- Answer the shell that task `id` is over, naming its launch's `tag` when it has one: the shell then
 ignores the answer if a later launch of `id` is pending, rather than ending that one. -/
@@ -306,14 +313,20 @@ could end the successor. Otherwise the run's completion calls `config.completion
 *a replaced run*, *a stale tag*. -/
 def launch (t : BackgroundTasks) (fx : Effects Host) (id : String) (config : BackgroundRun.Config)
     (tag : Option Nat := none) : IO BackgroundRun := do
-  let n ← t.serial.modifyGet fun n => (n, n + 1)
+  let n ← t.state.atomically (modifyGet fun st => (st.serial, { st with serial := st.serial + 1 }))
   let run ← BackgroundRun.new { config with completion := fun o => do
     -- still registered: not superseded by a later launch of `id`
-    let current ← t.runs.atomically (modifyGet fun rs => (rs.any (·.2.1 == n), rs.filter (·.2.1 != n)))
+    let registered ← t.state.atomically (modifyGet fun st =>
+      (st.runs.any (·.2.1 == n), { st with runs := st.runs.filter (·.2.1 != n) }))
     try config.completion o catch _ => pure ()
-    if current then complete fx id o.success tag }
-  let old ← t.runs.atomically (modifyGet fun rs =>
-    (rs.filter (·.1 == id), (id, n, tag, run) :: rs.filter (·.1 != id)))
+    if registered then
+      let canComplete ← match tag with
+        | some _ => pure true
+        | none => t.state.atomically (return (← get).latest[id]? == some n)
+      if canComplete then complete fx id o.success tag }
+  let old ← t.state.atomically (modifyGet fun st =>
+    (st.runs.filter (·.1 == id),
+     { st with runs := (id, n, tag, run) :: st.runs.filter (·.1 != id), latest := st.latest.insert id n }))
   for (_, _, _, r) in old do r.expire
   run.start
   return run
@@ -326,13 +339,13 @@ identifier; a task still pending is completed by the shell a second after its ex
 def expire (t : BackgroundTasks) (id : String) (tag : Option Nat := none) : IO Unit := do
   let named := fun (e : String × Nat × Option Nat × BackgroundRun) =>
     e.1 == id && (match tag, e.2.2.1 with | some a, some b => a == b | _, _ => true)
-  match (← t.runs.atomically get).find? named with
+  match (← t.state.atomically (return (← get).runs)).find? named with
   | some (_, _, _, r) => r.expire
   | none => pure ()
 
 /-- The run registered under `id`, if any. -/
 def find? (t : BackgroundTasks) (id : String) : IO (Option BackgroundRun) := do
-  return ((← t.runs.atomically get).find? (·.1 == id)).map (·.2.2.2)
+  return ((← t.state.atomically (return (← get).runs)).find? (·.1 == id)).map (·.2.2.2)
 
 /-- A `{"bgtask":{"id","kind","tag"}}` or `{"bgtaskExpired":{"id","kind","tag"}}` system event (`kind`
 `other` and `tag` none when missing). background-run-test's `tasks`: *system events*. -/

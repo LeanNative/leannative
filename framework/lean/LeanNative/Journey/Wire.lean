@@ -41,10 +41,16 @@ open Lean LeanNative LeanNative.Native Std.Async
 
 /-! ## The fake shell -/
 
-private def hexDigit (n : Nat) : Char := "0123456789abcdef".toList[n]!
+private def hexDigits : Array Char :=
+  #['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
 
-def hexOf (b : ByteArray) : String :=
-  String.ofList (b.toList.flatMap fun x => [hexDigit (x.toNat / 16), hexDigit (x.toNat % 16)])
+def hexOf (b : ByteArray) : String := Id.run do
+  let mut out := ""
+  for i in [0:b.size] do
+    let x := b.get! i
+    out := out.push hexDigits[(x >>> 4).toNat]!
+    out := out.push hexDigits[(x &&& 15).toNat]!
+  return out
 
 def bytesOfHex? (s : String) : Option ByteArray := do
   let cs := s.toList
@@ -113,33 +119,35 @@ def Fault.defaultAnswer (name : String) : Json :=
                 ("domain", Json.str "NSURLErrorDomain")]
   else Json.mkObj [("error", Json.str "injected"), ("detail", why)]
 
+private structure ShellState where
+  keychain : Array KeychainEntry := #[]
+  clipboard : Option String := none
+  contexts : Array String × Nat := (#[], 0)
+  faults : Array Fault := #[]
+
+private instance : Nonempty ShellState := ⟨{}⟩
+
 /-- The fake shell's state: its files under `dir`, the Keychain kept in `dir/keychain.json` so that it survives a
 relaunch as a device's does, the clipboard, and the authentications kept (`auth` with `keep`), which do not
 survive one. -/
 structure Shell where
   dir : System.FilePath
-  keychain : IO.Ref (Array KeychainEntry)
-  clipboard : IO.Ref (Option String)
-  /-- The ids of the kept authentications that live, and how many were ever kept (an id is never given twice).
-  There is no clock here, so one ends with `auth.end` or the app's going to the background, not with its time. -/
-  contexts : IO.Ref (Array String × Nat)
+  private state : Std.Mutex ShellState
   /-- An app's own answers, tried first: `none` for the default. -/
   override : String → Json → IO (Option Json) := fun _ _ => pure none
-  /-- The failures the journey asked for (`fault`), tried before everything: each answers in place of the shell
-  as many times as it was asked to, then is spent. A relaunch starts without any. -/
-  faults : IO.Ref (Array Fault)
 
 namespace Shell
 
 def keychainFile (sh : Shell) : System.FilePath := sh.dir / "keychain.json"
 
-def saveKeychain (sh : Shell) : IO Unit := do
-  let entries ← sh.keychain.get
+private def saveKeychainEntries (path : System.FilePath) (entries : Array KeychainEntry) : IO Unit := do
   -- `userPresence` only when set: a file without such an item is what it always was
   let rows := entries.map fun e => Json.mkObj ([("service", Json.str e.item.service), ("key", Json.str e.item.key),
     ("synchronizable", Json.bool e.item.synchronizable), ("hex", Json.str e.hex)] ++
     (if e.userPresence then [("userPresence", Json.bool true)] else []))
-  IO.FS.writeFile sh.keychainFile ((Json.arr rows).pretty ++ "\n")
+  let tmp := path.toString ++ ".tmp"
+  IO.FS.writeFile tmp ((Json.arr rows).pretty ++ "\n")
+  IO.FS.rename tmp path
 
 def loadKeychain (path : System.FilePath) : IO (Array KeychainEntry) := do
   unless ← path.pathExists do return #[]
@@ -158,8 +166,8 @@ def loadKeychain (path : System.FilePath) : IO (Array KeychainEntry) := do
 
 def new (dir : System.FilePath) (override : String → Json → IO (Option Json) := fun _ _ => pure none) : IO Shell := do
   IO.FS.createDirAll dir
-  return { dir, keychain := ← IO.mkRef (← loadKeychain (dir / "keychain.json")), clipboard := ← IO.mkRef none,
-           contexts := ← IO.mkRef (#[], 0), override, faults := ← IO.mkRef #[] }
+  let init : ShellState := { keychain := ← loadKeychain (dir / "keychain.json") }
+  return { dir, state := ← Std.Mutex.new init, override }
 
 private def str (args : Json) (k : String) : Option String := (args.getObjValAs? String k).toOption
 private def flag (args : Json) (k : String) : Bool := (args.getObjValAs? Bool k).toOption.getD false
@@ -180,10 +188,11 @@ private def access (args : Json) : Option Bool :=
 /-- Whether the request names a kept authentication that lives. -/
 def liveContext (sh : Shell) (args : Json) : IO Bool := do
   let some id := (args.getObjValAs? String "context").toOption | return false
-  return (← sh.contexts.get).1.contains id
+  sh.state.atomically (return (← get).contexts.1.contains id)
 
 /-- Every kept authentication ends: the app went to the background. -/
-def endContexts (sh : Shell) : IO Unit := sh.contexts.modify fun (_, n) => (#[], n)
+def endContexts (sh : Shell) : IO Unit :=
+  sh.state.atomically (modify fun s => { s with contexts := (#[], s.contexts.2) })
 
 private def item (args : Json) : KeychainItem :=
   { service := (str args "service").getD "app", key := (str args "key").getD "", synchronizable := flag args "synchronizable" }
@@ -206,11 +215,14 @@ def defaultAnswer (sh : Shell) (name : String) (args : Json) : IO Json := do
       | .ok (.num n) => decide (n.mantissa > 0)
       | _ => false
     unless keep do return Json.mkObj [("ok", true)]
-    let id ← sh.contexts.modifyGet fun (live, n) => (s!"wire-context-{n + 1}", (live.push s!"wire-context-{n + 1}", n + 1))
+    let id ← sh.state.atomically (modifyGet fun s =>
+      let (live, n) := s.contexts
+      let cid := s!"wire-context-{n + 1}"
+      (cid, { s with contexts := (live.push cid, n + 1) }))
     return Json.mkObj [("ok", true), ("context", Json.str id)]
   | "auth.end" =>
     if let some id := (args.getObjValAs? String "context").toOption then
-      sh.contexts.modify fun (live, n) => (live.filter (· != id), n)
+      sh.state.atomically (modify fun s => { s with contexts := (s.contexts.1.filter (· != id), s.contexts.2) })
     return Json.mkObj [("ok", true)]
   | "build" => return Json.mkObj [("debug", true)]
   | "timezone" => return Json.mkObj [("id", "UTC"), ("offset", (0 : Nat))]
@@ -234,17 +246,22 @@ def defaultAnswer (sh : Shell) (name : String) (args : Json) : IO Json := do
     return Json.mkObj [("ok", false), ("error", Json.str "The operation couldn’t be completed."), ("name", Json.str "canceledLogin"),
                        ("code", toJson (1 : Int)), ("domain", Json.str "com.apple.AuthenticationServices.WebAuthenticationSession")]
   | "clipboard.set" =>
-    sh.clipboard.set (str args "text")
+    sh.state.atomically (modify fun s => { s with clipboard := str args "text" })
     return Json.mkObj [("ok", true)]
   | "clipboard.get" =>
-    return Json.mkObj [("text", match ← sh.clipboard.get with | some t => Json.str t | none => Json.null)]
+    let text ← sh.state.atomically (return (← get).clipboard)
+    return Json.mkObj [("text", match text with | some t => Json.str t | none => Json.null)]
   | "keychain.get" =>
     let i := item args
-    let entries ← sh.keychain.get
-    match entries.find? (·.item == i) with
+    let (entry?, authed) ← sh.state.atomically (do
+      let st ← get
+      let cid := (args.getObjValAs? String "context").toOption
+      let authed := match cid with | some id => st.contexts.1.contains id | none => false
+      return (st.keychain.find? (·.item == i), authed))
+    match entry? with
     | some e =>
       -- behind the person's presence: only under a kept authentication that lives; nobody is asked here
-      if e.userPresence && !(← sh.liveContext args) then
+      if e.userPresence && !authed then
         return Json.mkObj [(if flag args "hex" then "hex" else "value", Json.null), ("status", toJson errSecInteractionNotAllowed)]
       if flag args "hex" then return Json.mkObj [("hex", Json.str e.hex), ("status", toJson (0 : Int))]
       match String.fromUTF8? ((bytesOfHex? e.hex).getD .empty) with
@@ -258,30 +275,42 @@ def defaultAnswer (sh : Shell) (name : String) (args : Json) : IO Json := do
     -- an access control is one device's; a passcode is taken to be set here, so it is never the plain class instead
     let some userPresence := access args | return Json.mkObj (status false errSecParam ++ [("exists", Json.bool false)])
     if userPresence && i.synchronizable then return Json.mkObj (status false errSecParam ++ [("exists", Json.bool false)])
-    let entries ← sh.keychain.get
-    if entries.any (·.item == i) then return Json.mkObj (status false errSecDuplicateItem ++ [("exists", Json.bool true)])
-    sh.keychain.set (entries.push { item := i, hex, userPresence })
-    sh.saveKeychain
-    return Json.mkObj (status true 0 ++ [("exists", Json.bool false)] ++ (if userPresence then [("access", Json.str "userPresence")] else []))
+    sh.state.atomically do
+      let st ← get
+      if st.keychain.any (·.item == i) then return Json.mkObj (status false errSecDuplicateItem ++ [("exists", Json.bool true)])
+      let next := st.keychain.push { item := i, hex, userPresence }
+      set { st with keychain := next }
+      saveKeychainEntries sh.keychainFile next
+      return Json.mkObj (status true 0 ++ [("exists", Json.bool false)] ++ (if userPresence then [("access", Json.str "userPresence")] else []))
   | "keychain.set" =>
     let i := item args
     let some hex := bytesArg args | return Json.mkObj (status false errSecParam)
     -- `set` neither makes nor rewrites an item behind the person's presence
     unless access args == some false do return Json.mkObj (status false errSecParam)
-    if (← sh.keychain.get).any (fun e => e.item == i && e.userPresence) then return Json.mkObj (status false errSecInteractionNotAllowed)
-    sh.keychain.modify fun es => (es.filter (·.item != i)).push { item := i, hex }
-    sh.saveKeychain
-    return Json.mkObj (status true 0)
+    sh.state.atomically do
+      let st ← get
+      if st.keychain.any (fun e => e.item == i && e.userPresence) then
+        return Json.mkObj (status false errSecInteractionNotAllowed)
+      let next := (st.keychain.filter (·.item != i)).push { item := i, hex }
+      set { st with keychain := next }
+      saveKeychainEntries sh.keychainFile next
+      return Json.mkObj (status true 0)
   | "keychain.delete" =>
     let i := item args
-    sh.keychain.modify (·.filter (·.item != i))
-    sh.saveKeychain
+    sh.state.atomically do
+      let st ← get
+      let next := st.keychain.filter (·.item != i)
+      set { st with keychain := next }
+      saveKeychainEntries sh.keychainFile next
     return Json.mkObj (status true 0)
   | "keychain.clear" =>
     let some service := str args "service" | return Json.mkObj (status false errSecParam)
     let sync := flag args "synchronizable"
-    sh.keychain.modify (·.filter fun e => !(e.item.service == service && e.item.synchronizable == sync))
-    sh.saveKeychain
+    sh.state.atomically do
+      let st ← get
+      let next := st.keychain.filter fun e => !(e.item.service == service && e.item.synchronizable == sync)
+      set { st with keychain := next }
+      saveKeychainEntries sh.keychainFile next
     return Json.mkObj (status true 0)
   | "keychain.protect" =>
     let i := item args
@@ -289,18 +318,21 @@ def defaultAnswer (sh : Shell) (name : String) (args : Json) : IO Json := do
     -- the person's presence is the only access there is to give, and an item that syncs cannot have it
     if ((args.getObjVal? "access").isOk && access args != some true) || i.synchronizable then
       return Json.mkObj (status false errSecParam ++ unchanged)
-    let entries ← sh.keychain.get
-    match entries.find? (·.item == i) with
-    | none => return Json.mkObj (status false errSecItemNotFound ++ unchanged)
-    | some e =>
-      if e.userPresence then return Json.mkObj (status true 0 ++ unchanged ++ [("access", Json.str "userPresence")])
-      -- in place: the entry keeps its place and its value
-      sh.keychain.set (entries.map fun e => if e.item == i then { e with userPresence := true } else e)
-      sh.saveKeychain
-      return Json.mkObj (status true 0 ++ [("changed", Json.bool true), ("access", Json.str "userPresence")])
+    sh.state.atomically do
+      let st ← get
+      match st.keychain.find? (·.item == i) with
+      | none => return Json.mkObj (status false errSecItemNotFound ++ unchanged)
+      | some e =>
+        if e.userPresence then return Json.mkObj (status true 0 ++ unchanged ++ [("access", Json.str "userPresence")])
+        -- in place: the entry keeps its place and its value
+        let next := st.keychain.map fun e => if e.item == i then { e with userPresence := true } else e
+        set { st with keychain := next }
+        saveKeychainEntries sh.keychainFile next
+        return Json.mkObj (status true 0 ++ [("changed", Json.bool true), ("access", Json.str "userPresence")])
   | "keychain.attributes" =>
     -- never the value, so nobody is asked
-    match (← sh.keychain.get).find? (·.item == item args) with
+    let entry? ← sh.state.atomically (return (← get).keychain.find? (·.item == item args))
+    match entry? with
     | none =>
       return Json.mkObj [("status", toJson errSecItemNotFound), ("accessible", Json.null), ("userPresence", false), ("synchronizable", false)]
     | some e =>
@@ -330,14 +362,17 @@ def defaultAnswer (sh : Shell) (name : String) (args : Json) : IO Json := do
     return Json.mkObj [("error", Json.str "unsupported")]
 
 def answer (sh : Shell) (name : String) (args : Json) : IO Json := do
-  let injected ← sh.faults.modifyGet fun fs =>
-    match fs.findIdx? (·.matches name args) with
-    | some i => (some fs[i]!.answer, fs.modify i fun f => { f with times := f.times - 1 })
-    | none => (none, fs)
+  let injected ← sh.state.atomically (modifyGet fun s =>
+    match s.faults.findIdx? (·.matches name args) with
+    | some i => (some s.faults[i]!.answer, { s with faults := s.faults.modify i fun f => { f with times := f.times - 1 } })
+    | none => (none, s))
   if let some j := injected then return j
   match ← sh.override name args with
   | some j => return j
   | none => sh.defaultAnswer name args
+
+def addFault (sh : Shell) (f : Fault) : IO Unit :=
+  sh.state.atomically (modify fun s => { s with faults := s.faults.push f })
 
 end Shell
 
@@ -352,7 +387,7 @@ structure Elem where
   deriving Inhabited
 
 partial def unwrap : Wire → Option String × Wire
-  | .identified i w => let (j, inner) := unwrap w; (j.getD i |> some, inner)
+  | .identified i w => let (_, inner) := unwrap w; (some i, inner)
   | .decorated _ w => unwrap w
   | w => (none, w)
 
@@ -449,11 +484,13 @@ it is one, else the first control in it (a row of a button and a checkmark is ta
 def Elem.control? (e : Elem) : Option Elem :=
   if isControl e.node then some e else e.descendants.find? (isControl ·.node)
 
-/-- The text XCTest reads for the element: the label of its control, else its last label (a `labeled` row's value),
-else, for a container of other nodes, their texts joined. -/
+/-- The text XCTest reads for the element: the control's text (an input's value else placeholder; any other control's label),
+else its last label (a `labeled` row's value), else, for a container of other nodes, their texts joined. -/
 def Elem.text (e : Elem) : String :=
   match e.control? with
-  | some c => (own c.node).head?.getD ""
+  | some c => match c.node with
+    | .input _ _ p v _ | .field p v _ => if v.isEmpty then p else v
+    | w => (own w).head?.getD ""
   | none =>
     match (own e.node).getLast? with
     | some s => s
@@ -554,7 +591,10 @@ partial def find (sc : Scene) (openPicker : Option (List Nat)) (f : Find) : Exce
     let inside := p.descendants
     match child with
     | .id i => return (inside.find? (·.id == some i)).map .elem
-    | .button l => return (inside.find? (buttonLabelled l)).map .elem
+    | .button l =>
+      if (l == "Increment" || l == "Decrement") && (match p.node with | .stepper .. => true | _ => false) then
+        return some (.stepperHalf p (l == "Increment"))
+      return (inside.find? (buttonLabelled l)).map .elem
     | other => throw s!"a find inside {parent} must be an id or a button, not {other.describe}"
 
 /-- Whether the target would take a touch now. -/
@@ -753,7 +793,7 @@ def answer (st : State) (command : Json) : IO (Json × Bool) := do
     let times := (command.getObjValAs? Nat "times").toOption.getD 1
     let answer := (command.getObjVal? "answer").toOption.getD (Fault.defaultAnswer cap)
     let «when» := (command.getObjVal? "when").toOption.getD Json.null
-    st.shell.faults.modify (·.push { cap, times, answer, «when» })
+    st.shell.addFault { cap, times, answer, «when» }
     return (ok, false)
   | "home" =>
     st.scenePhase "inactive"
@@ -778,12 +818,16 @@ def answer (st : State) (command : Json) : IO (Json × Bool) := do
     | .error e => return (refuse e, false)
     | .ok r => return (ok [("exists", Json.bool r.isSome)], false)
   | "gone" =>
-    let gone ← poll (max timeout 0) do
+    let gone : Option (Except String Bool) ← poll (max timeout 0) do
       let sc ← st.scene
       match find sc (← st.openPicker.get) f with
-      | .ok none => return some true
-      | _ => return none
-    return (ok [("gone", Json.bool gone.isSome)], false)
+      | .error e => return some (Except.error e)
+      | .ok none => return some (Except.ok true)
+      | .ok (some _) => return none
+    match gone with
+    | some (.error e) => return (refuse e, false)
+    | some (.ok b) => return (ok [("gone", Json.bool b)], false)
+    | none => return (ok [("gone", Json.bool false)], false)
   | "text" =>
     match ← st.locate f (max timeout 0) with
     | .error e => return (refuse e, false)
@@ -823,8 +867,10 @@ def answer (st : State) (command : Json) : IO (Json × Bool) := do
         | some why => return (refuse why, false)
         | none => return (ok, false)
       let times := (command.getObjValAs? Nat "times").toOption.getD 1 |> max 1
-      -- held down, a stepper's half repeats to its end
-      let times := if op == "press" then (match t with | .stepperHalf .. => 100000 | _ => 1) else times
+      let seconds := (command.getObjValAs? Float "seconds").toOption.getD 1.0
+      -- held down, a stepper's half repeats proportionately to `seconds` (up to its end)
+      let pressTimes := if seconds ≤ 0.0 then 1 else max 1 (min 100000 ((seconds * 1000.0).toUInt64.toNat))
+      let times := if op == "press" then (match t with | .stepperHalf .. => pressTimes | _ => 1) else times
       let mut done := 0
       let mut current := t
       while done < times do

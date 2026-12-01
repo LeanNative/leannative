@@ -31,7 +31,7 @@ while IFS= read -r line; do
 done <<< "$TEST_MODE_ENV"
 CI="$(cd "$(dirname "$0")" && pwd)"
 UDID="$("$CI/simulator" create "LeanNative test-mode check $$")"
-trap 'xcrun simctl shutdown "$UDID" >/dev/null 2>&1; xcrun simctl delete "$UDID" >/dev/null 2>&1 || true' EXIT
+trap 'xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true; xcrun simctl delete "$UDID" >/dev/null 2>&1 || true' EXIT
 xcrun simctl boot "$UDID" 2>/dev/null || true
 xcrun simctl bootstatus "$UDID" -b >/dev/null
 

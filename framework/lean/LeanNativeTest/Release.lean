@@ -69,8 +69,8 @@ def jwtChecks (dir : System.FilePath) : IO Unit := do
   let claims := Json.parse (String.fromUTF8! claims)
   check "jwt: ES256 header with the key id"
     (header.toOption == some (Json.mkObj [("alg", "ES256"), ("kid", "TESTKEY123"), ("typ", "JWT")])) s!"{header.map (·.compress)}"
-  check "jwt: issuer, audience, 20 minutes"
-    (claims.toOption == some (Json.mkObj [("iss", "issuer-uuid"), ("iat", (1700000000 : Int)), ("exp", (1700001200 : Int)),
+  check "jwt: issuer, audience, 19 minutes"
+    (claims.toOption == some (Json.mkObj [("iss", "issuer-uuid"), ("iat", (1700000000 : Int)), ("exp", (1700001140 : Int)),
       ("aud", "appstoreconnect-v1")])) s!"{claims.map (·.compress)}"
   check "jwt: a 64-byte signature" (sig.size == 64)
   let input := dir / "input"

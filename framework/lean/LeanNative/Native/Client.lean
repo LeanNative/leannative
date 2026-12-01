@@ -106,9 +106,19 @@ def reqBool (j : Json) (k : String) : Result Bool := do
 def optInt (j : Json) (k : String) : Result (Option Int) :=
   match j.getObjVal? k with
   | .error _ | .ok .null => pure none
-  | .ok v => match v.getInt? with
-    | .ok n => pure (some n)
-    | .error _ => throw (malformed s!"`{k}` is not an integer")
+  | .ok (.num ⟨m, e⟩) =>
+    if m == 0 then pure (some 0)
+    else
+      let neg := m < 0
+      let abs := m.natAbs
+      if e > abs.log2 then throw (malformed s!"`{k}` is not an integer")
+      else
+        let p := 10 ^ e
+        if abs % p == 0 then
+          let q : Int := abs / p
+          pure (some (if neg then -q else q))
+        else throw (malformed s!"`{k}` is not an integer")
+  | .ok _ => throw (malformed s!"`{k}` is not an integer")
 
 def reqInt (j : Json) (k : String) : Result Int := do
   match ← optInt j k with
@@ -125,9 +135,16 @@ def optFloat (j : Json) (k : String) : Result (Option Float) :=
   | .ok (.num n) => pure (some n.toFloat)
   | .ok _ => throw (malformed s!"`{k}` is not a number")
 
-def hexOf (b : ByteArray) : String :=
-  let digit (n : UInt8) : Char := "0123456789abcdef".toList[n.toNat]!
-  String.ofList (b.toList.flatMap fun (x : UInt8) => [digit (x >>> 4), digit (x &&& 15)])
+private def hexDigits : Array Char :=
+  #['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+
+def hexOf (b : ByteArray) : String := Id.run do
+  let mut out := ""
+  for i in [0:b.size] do
+    let x := b.get! i
+    out := out.push hexDigits[(x >>> 4).toNat]!
+    out := out.push hexDigits[(x &&& 15).toNat]!
+  return out
 
 def bytesOfHex? (s : String) : Option ByteArray :=
   let nib (c : Char) : Option UInt8 :=

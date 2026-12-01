@@ -157,7 +157,8 @@ def parse_log(text):
     cases = [{"name": name, "class": cls, "result": result, "seconds": round(float(seconds), 3)}
              for cls, name, result, seconds in LOG_CASE.findall(text)]
     started = [(cls, name) for cls, name in LOG_STARTED.findall(text)]
-    total = LOG_TOTAL.search(text)
+    totals = list(LOG_TOTAL.finditer(text))
+    total = totals[-1] if totals else None
     return {"tests": cases, "started": started,
             "succeeded": "** TEST SUCCEEDED **" in text or "** TEST EXECUTE SUCCEEDED **" in text,
             "failed": "** TEST FAILED **" in text or "** TEST EXECUTE FAILED **" in text,
@@ -315,7 +316,7 @@ def transcode(source, destination, original, max_bytes):
     # simctl can give the last frame the previous sample's long duration; -t keeps the container's timeline
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-fflags", "+igndts",
                     "-i", str(source), "-map", "0:v:0", "-an", "-t", str(original["duration_seconds"]),
-                    "-vf", f"scale=w='min(720,iw)':h=-2,fps={VIDEO_FPS}", "-c:v", "libx264", "-preset", "medium",
+                    "-vf", f"scale=w='trunc(min(720,iw)/2)*2':h=-2,fps={VIDEO_FPS}", "-c:v", "libx264", "-preset", "medium",
                     "-b:v", str(bitrate), "-maxrate", str(bitrate), "-bufsize", str(bitrate * 2),
                     "-pix_fmt", "yuv420p", "-map_metadata", "-1", "-movflags", "+faststart", str(destination)],
                    check=True)
