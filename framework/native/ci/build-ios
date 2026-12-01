@@ -51,7 +51,7 @@ else
   # the spec's paths are relative to $IOS_DIR (the checkout path may contain spaces); Lean's headers are the
   # app's toolchain's, under $(HOME) when they are there
   rel() { /usr/bin/python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$1" "$IOS_DIR"; }
-  LEAN_INCLUDE="$(cd "$APP_DIR" && elan which lean | xargs dirname | xargs dirname)/include"
+  LEAN_INCLUDE="$(cd "$APP_DIR" && dirname "$(dirname "$(elan which lean)")")/include"
   case "$LEAN_INCLUDE" in "$HOME"/*) LEAN_INCLUDE="\$(HOME)/${LEAN_INCLUDE#"$HOME"/}" ;; esac
   OUT_ABS="$(cd "$OUT" && pwd)"
   (cd "$APP_DIR" && lake exe ios-project "$OUT_ABS/project.json" --native "$(rel "$NATIVE")" --build "$(rel "$OUT_ABS")" \

@@ -116,6 +116,15 @@ class Grade(unittest.TestCase):
             self.assertEqual(m["counts"], {"passed": 11, "failed": 0, "not reached": 2})
             self.assertIn("not reached  bgtask-launch", table.getvalue())
 
+    def test_main_returns_nonzero_when_any_check_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            console, out = Path(d, "console.log"), Path(d, "results.json")
+            console.write_text("auth: not authenticated: cancelled (userCancel)\n")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(dr.main([str(console), "--out", str(out)]), 1)
+            m = json.loads(out.read_text())
+            self.assertEqual(m["counts"]["failed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

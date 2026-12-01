@@ -25,10 +25,18 @@ structure SendRequest where
   socks : Option (String × Nat) := none
   deriving Inhabited
 
+private def mergeHeaders (hs : List (String × String)) : List (String × Json) :=
+  let entries := hs.foldl (init := ([] : List (String × String))) fun acc (k, v) =>
+    let kl := k.toLower
+    if acc.any (·.1.toLower == kl) then
+      acc.map fun (ek, ev) => if ek.toLower == kl then (ek, s!"{ev}, {v}") else (ek, ev)
+    else acc ++ [(k, v)]
+  entries.map fun (k, v) => (k, Json.str v)
+
 def SendRequest.args (r : SendRequest) : Json :=
   Json.mkObj
     ([("url", Json.str r.url), ("maxBytes", toJson r.maxBytes), ("method", Json.str r.httpMethod),
-     ("headers", Json.mkObj (r.headers.map fun (k, v) => (k, Json.str v)))] ++
+     ("headers", Json.mkObj (mergeHeaders r.headers))] ++
     (r.body.map fun b => [("body", Json.str (hexOf b))]).getD [] ++
     (r.timeout.map fun t => [("timeout", toJson t)]).getD [] ++
     (r.socks.map fun (h, p) => [("socks", Json.mkObj [("host", Json.str h), ("port", toJson p)])]).getD [])

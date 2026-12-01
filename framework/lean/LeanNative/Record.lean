@@ -87,12 +87,14 @@ end Tally
 /-- Every element identifier in the tree (`Html.identified`), nested ones included. -/
 partial def Wire.identifiers : Wire → Array String
   | .identified id w => #[id] ++ w.identifiers
+  | .decorated _ w => w.identifiers
   | w => w.children.foldl (fun acc c => acc ++ c.identifiers) #[]
 
-/-- Whether a capability's answer is a failure: `{"error": …}`, `{"ok": false, …}`, or a Keychain answer whose
-`status` (an `OSStatus`) is not 0. -/
+/-- Whether a capability's answer is a failure: a non-null `{"error": …}`, `{"ok": false, …}`, or a Keychain
+answer whose `status` (an `OSStatus`) is a negative error other than not-found (`-25300`). -/
 def capFailed (result : Json) : Bool :=
-  (result.getObjVal? "error").isOk || (result.getObjValAs? Bool "ok" matches .ok false) ||
-    (match result.getObjValAs? Int "status" with | .ok n => n != 0 | .error _ => false)
+  (match result.getObjVal? "error" with | .ok .null | .error _ => false | .ok _ => true) ||
+    (result.getObjValAs? Bool "ok" matches .ok false) ||
+    (match result.getObjValAs? Int "status" with | .ok n => n < 0 && n != -25300 | .error _ => false)
 
 end LeanNative

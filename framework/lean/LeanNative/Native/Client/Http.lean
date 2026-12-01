@@ -37,6 +37,7 @@ structure Request where
 structure Response where
   status : Nat
   body : ByteArray
+  headers : List (String × String) := []
 
 instance : Repr Response where
   reprPrec r _ := s!"\{ status := {r.status}, body := {r.body.size} bytes }"
@@ -61,7 +62,15 @@ def decode (j : Json) : Result Response := do
       throw { kind, name := "system", code, domain := some d, detail := e }
     -- an error the shell did not name and no domain: kept as it came
     | none => throw { kind := .failed, name := e, code }
-  | none => return { status := ← reqNat j "status", body := ← reqHex j "body" }
+  | none =>
+    let headers ← match j.getObjVal? "headers" with
+      | .error _ | .ok .null => pure []
+      | .ok (.obj o) => o.toList.mapM fun (k, v) => do
+          match v with
+          | .str s => pure (k, s)
+          | _ => throw (malformed s!"header `{k}` is not a string")
+      | .ok _ => throw (malformed "`headers` is not an object")
+    return { status := ← reqNat j "status", body := ← reqHex j "body", headers }
 
 def get (r : Request) : Client.Request Response :=
   { capability := "http.get", args := r.args, decode }

@@ -1,5 +1,6 @@
 import LeanNative.Gate
 import LeanNative.Cli
+import LeanNative.Native.EffectScope
 import LeanNative.Proofs.Erase
 import LeanNative.Proofs.Sat
 import LeanNative.Proofs.Program
@@ -37,5 +38,7 @@ for what the two commands check, and `framework/scripts/check-axioms.sh` for the
 #assert_axioms LeanNative.CmdApp.reach_coherent
 #assert_axioms LeanNative.CmdSpec.reachable_inv
 #assert_axioms LeanNative.CmdSpec.trace_origin
+#assert_axioms LeanNative.Native.EffectScope.Model.stale_after_invalidate
+#assert_axioms LeanNative.Native.EffectScope.Model.other_scope_never_valid
 
 #assert_all_axioms LeanNative

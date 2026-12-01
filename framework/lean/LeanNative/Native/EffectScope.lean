@@ -96,8 +96,9 @@ structure Token where
 structure Entry where
   task : Task (Except IO.Error Unit)
   cancel : IO Unit
+  cancelled : Bool := false
 
-instance : Nonempty Entry := ⟨⟨.pure (.ok ()), pure ()⟩⟩
+instance : Nonempty Entry := ⟨⟨.pure (.ok ()), pure (), false⟩⟩
 
 structure State where
   epoch : Nat := 0
@@ -133,10 +134,14 @@ def isValid (s : EffectScope) (t : Token) : BaseIO Bool := do
 /-- The tasks registered and not yet returned (for diagnostics and tests). -/
 def liveTasks (s : EffectScope) : BaseIO Nat := s.state.atomically (return (← get).tasks.size)
 
-/-- Ends the epoch and cancels its tasks; the tasks to wait for. -/
+/-- Ends the epoch and cancels its not-yet-cancelled tasks; returns all entries to wait for. -/
 private def endEpoch (s : EffectScope) : IO (List Entry) := do
-  let entries ← s.state.atomically (modifyGet fun st => (st.tasks.toList.map (·.2), { st with epoch := st.epoch + 1 }))
-  for e in entries do
+  let (toCancel, entries) ← s.state.atomically (modifyGet fun st =>
+    let all := st.tasks.toList
+    let toCancel := all.filterMap fun (_, e) => if e.cancelled then none else some e
+    let marked := all.foldl (init := st.tasks) fun m (k, e) => m.insert k { e with cancelled := true }
+    ((toCancel, all.map (·.2)), { st with epoch := st.epoch + 1, tasks := marked }))
+  for e in toCancel do
     IO.cancel e.task
     try e.cancel catch _ => pure ()
   return entries
@@ -154,6 +159,7 @@ have returned. For callers that must not block (a UI thread, a hook that may run
 own tasks); the draining is the same, only nobody is made to wait for it. -/
 def invalidateWithoutWaiting (s : EffectScope) : IO (Task Unit) := do
   let entries ← s.endEpoch
+  if entries.isEmpty then return .pure ()
   let drained ← IO.asTask (prio := .dedicated) do
     for e in entries do
       discard <| IO.wait e.task
@@ -181,7 +187,7 @@ def spawn (s : EffectScope) (t : Token) (work : IO α) (cancel : IO Unit := pure
       let r ← work.toBaseIO
       s.state.atomically (modify fun st => { st with tasks := st.tasks.erase n })
       result.resolve r
-    set { st with tasks := st.tasks.insert n ⟨task, cancel⟩, nextTask := n + 1 }
+    set { st with tasks := st.tasks.insert n { task, cancel }, nextTask := n + 1 }
     return some task
   match started with
   | none => return .stale

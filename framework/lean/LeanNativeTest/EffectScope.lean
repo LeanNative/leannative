@@ -96,6 +96,19 @@ def spawning : IO Unit := do
   check "cancel and drain: the hook runs once, the work has returned" ((← hooks.get) == 1 && (← release.isOpen) && (← s.liveTasks) == 0)
   s.invalidate
   check "a second invalidation does not call the hook again" ((← hooks.get) == 1)
+  -- a second invalidation while the task is still draining must also call the cancel hook only once
+  let started ← Gate.new
+  let allowDrain ← Gate.new
+  let hooks2 ← IO.mkRef 0
+  let t ← s.capture
+  discard <| s.spawn t (do started.open; allowDrain.wait) (cancel := do hooks2.modify (· + 1))
+  started.wait
+  let d1 ← s.invalidateWithoutWaiting
+  let d2 ← s.invalidateWithoutWaiting
+  allowDrain.open
+  IO.wait d1
+  IO.wait d2
+  check "concurrent/repeated invalidation while draining calls cancel hook once" ((← hooks2.get) == 1 && (← s.liveTasks) == 0)
 
 /-- `invalidateWithoutWaiting`: stale at once, cancelled at once, drained later; usable from a scope's own task. -/
 def withoutWaiting : IO Unit := do

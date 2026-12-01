@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Std.Data.HashSet
 import LeanNativeShell.Capabilities
 
 /-! # LeanNativeShell.Manifest: an app's Xcode project, from Lean
@@ -201,7 +202,8 @@ def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
     | .none => [("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes false)]
     | .designedForiPad => [("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes true)]
     | .catalyst => [("SUPPORTS_MACCATALYST", yes true), ("DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER", yes false),
-                    ("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes false), ("CODE_SIGN_IDENTITY[sdk=macosx*]", "-")]
+                    ("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes false)] ++
+                   (if m.team.isNone then [("CODE_SIGN_IDENTITY[sdk=macosx*]", Json.str "-")] else [])
   let team := match m.team with
     | some t => [("DEVELOPMENT_TEAM", Json.str t), ("CODE_SIGN_STYLE", "Automatic")]
     | none => []
@@ -223,9 +225,12 @@ def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
 
 def Manifest.testTarget (m : Manifest) (p : Paths) (t : UITests) : Json :=
   let mac : List (String × Json) := match m.mac with
-    | .catalyst => [("SUPPORTS_MACCATALYST", yes true), ("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes false),
-                    ("CODE_SIGN_IDENTITY[sdk=macosx*]", "-")]
+    | .catalyst => [("SUPPORTS_MACCATALYST", yes true), ("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes false)] ++
+                   (if m.team.isNone then [("CODE_SIGN_IDENTITY[sdk=macosx*]", Json.str "-")] else [])
     | _ => []
+  let team : List (String × Json) := match m.team with
+    | some tm => [("DEVELOPMENT_TEAM", Json.str tm), ("CODE_SIGN_STYLE", "Automatic")]
+    | none => []
   Json.mkObj [
     ("type", "bundle.ui-testing"), ("platform", "iOS"),
     -- the framework's XCTest kit, in this target only: the app never links XCTest
@@ -234,7 +239,7 @@ def Manifest.testTarget (m : Manifest) (p : Paths) (t : UITests) : Json :=
     ("dependencies", Json.arr #[Json.mkObj [("target", Json.str m.name)]]),
     ("settings", Json.mkObj [("base", deepMerge (Json.mkObj <|
        [("PRODUCT_BUNDLE_IDENTIFIER", Json.str (m.testBundleId t)), ("GENERATE_INFOPLIST_FILE", yes true),
-        ("TEST_TARGET_NAME", Json.str m.name)] ++ simulatorSettings ++ mac) (Json.mkObj m.testSettings))])]
+        ("TEST_TARGET_NAME", Json.str m.name)] ++ simulatorSettings ++ mac ++ team) (Json.mkObj m.testSettings))])]
 
 /-- The XcodeGen spec. XcodeGen writes Info.plist and the entitlements into the build directory from it. -/
 def Manifest.project (m : Manifest) (p : Paths) : Json :=
@@ -356,11 +361,60 @@ app that imports it names both, and one that lists `auth` alone is not refused f
 def covers (use cap : String) : Bool :=
   use == cap || (use.endsWith ".*" && family use == family cap) || (use == "auth" && cap == "auth.end")
 
+/-- Unquoted exact C string literals in `src`, ignoring `//` and `/* */` comments and char literals. -/
+private def cStringLiterals (src : String) : Std.HashSet String := Id.run do
+  let bytes := src.toUTF8
+  let n := bytes.size
+  let mut out : Std.HashSet String := {}
+  let mut i : Nat := 0
+  let readEscaped (start : Nat) (quote : UInt8) : Option String × Nat := Id.run do
+    let mut k := start
+    let mut buf := ByteArray.empty
+    let mut esc := false
+    let mut unescaped := true
+    while k < n do
+      let b := bytes.get! k
+      k := k + 1
+      if esc then
+        esc := false
+        unescaped := false
+      else if b == 92 then -- '\\'
+        esc := true
+        unescaped := false
+      else if b == quote then
+        if unescaped && quote == 34 then
+          return (String.fromUTF8? buf, k)
+        else
+          return (none, k)
+      else if b == 10 then -- '\n'
+        return (none, k)
+      else if quote == 34 && unescaped then
+        buf := buf.push b
+    return (none, k)
+  while i < n do
+    let b := bytes.get! i
+    if b == 47 && i + 1 < n && bytes.get! (i + 1) == 47 then -- "//"
+      i := i + 2
+      while i < n && bytes.get! i != 10 do i := i + 1
+    else if b == 47 && i + 1 < n && bytes.get! (i + 1) == 42 then -- "/*"
+      i := i + 2
+      while i + 1 < n && !(bytes.get! i == 42 && bytes.get! (i + 1) == 47) do i := i + 1
+      i := min n (i + 2)
+    else if b == 34 || b == 39 then -- '"' or '\''
+      let (lit?, next) := readEscaped (i + 1) b
+      if let some lit := lit? then
+        if !lit.isEmpty then out := out.insert lit
+      i := next
+    else
+      i := i + 1
+  return out
+
 /-- The shell's capabilities named, as string literals, in the C of `sources` (file name, text): each with
 the first file that names it. -/
 def calledIn (sources : List (String × String)) : List (String × String) :=
+  let parsed := sources.map fun (file, text) => (file, cStringLiterals text)
   capabilities.filterMap fun c =>
-    (sources.find? (·.2.contains ("\"" ++ c.name ++ "\""))).map fun (file, _) => (c.name, file)
+    (parsed.find? (·.2.contains c.name)).map fun (file, _) => (c.name, file)
 
 /-- The calls that `uses` (or `unlisted`) does not cover, one problem per family, naming a capability and
 the file it is in. -/
@@ -432,18 +486,23 @@ def Manifest.main (m : Manifest) (args : List String) : IO UInt32 := do
     if let some dir := (System.FilePath.mk out).parent then IO.FS.createDirAll dir
     let old ← (try IO.FS.readFile out catch _ => pure "")
     if old != text then IO.FS.writeFile out text
-    -- leannative-shell printed every capability into native-shell/ beside the spec; an app that lists its
-    -- `uses` gets only those and its `unlisted`, so it links no framework it never calls (`capsFileFor`).
-    -- Without that file the app would build with every capability, so its absence is an error.
-    if !m.uses.isEmpty then
-      if let some dir := (System.FilePath.mk out).parent then
-        let caps := dir / "native-shell" / "LNCapabilities.m"
-        unless ← caps.pathExists do
-          IO.eprintln s!"{m.name} manifest: no {caps}: run `lake exe leannative-shell {dir / "native-shell"}` first (ios_lean_sources.sh does), so the shell has only the capabilities `uses` lists"
-          return 1
-        let text := file (shellHeader "LNCapabilities.m") (capsFileFor (some (m.uses ++ m.unlisted)))
-        let old ← (try IO.FS.readFile caps catch _ => pure "")
-        if old != text then IO.FS.writeFile caps text
+    -- leannative-shell printed every capability into native-shell/ beside the spec (or under --build); strip
+    -- LNCapabilities.m to only `uses` ++ `unlisted` (none at all when both are empty) so pure-UI apps do not
+    -- link unused system frameworks.
+    let buildDir := (get "build").getD "build"
+    let caps? ← do
+      let beside := (System.FilePath.mk out).parent.map (· / "native-shell" / "LNCapabilities.m")
+      let underBuild := System.FilePath.mk buildDir / "native-shell" / "LNCapabilities.m"
+      match beside with
+      | some p => if ← p.pathExists then pure (some p) else if ← underBuild.pathExists then pure (some underBuild) else pure (some p)
+      | none => pure (some underBuild)
+    if let some caps := caps? then
+      unless ← caps.pathExists do
+        IO.eprintln s!"{m.name} manifest: no {caps}: run `lake exe leannative-shell {caps.parent.getD "."}` first (ios_lean_sources.sh does), so the shell has only the capabilities `uses` lists"
+        return 1
+      let text := file (shellHeader "LNCapabilities.m") (capsFileFor (some (m.uses ++ m.unlisted)))
+      let old ← (try IO.FS.readFile caps catch _ => pure "")
+      if old != text then IO.FS.writeFile caps text
     return 0
 
 end LeanNativeShell

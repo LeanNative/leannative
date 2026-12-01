@@ -80,13 +80,16 @@ def Config.fromEnv : IO Config := do
 /-- One request; its JSON answer (null for an empty one). A failure carries App Store Connect's answer. -/
 def Config.call (c : Config) (method path : String) (body : Option Json := none) : IO Json := do
   let token ← Jwt.mint c.keyPath c.keyId c.issuer
+  let headerFile ← tempFile s!"header = \"Authorization: Bearer {token}\"\n".toUTF8
   let mut args := #["--fail-with-body", "-sS", "-g", "-X", method,
-    "-H", s!"Authorization: Bearer {token}", "-H", "Content-Type: application/json"]
+    "-K", headerFile.toString, "-H", "Content-Type: application/json"]
   if method == "GET" then args := args ++ #["--retry", "5", "--retry-delay", "15"]
   let bodyFile ← body.mapM fun b => tempFile b.compress.toUTF8
   if let some f := bodyFile then args := args ++ #["--data-binary", s!"@{f}"]
   let out ← try IO.Process.output { cmd := "curl", args := args.push (c.api ++ path) }
-    finally if let some f := bodyFile then IO.FS.removeFile f
+    finally
+      IO.FS.removeFile headerFile
+      if let some f := bodyFile then IO.FS.removeFile f
   if out.exitCode != 0 then fail s!"{method} {path}: curl exit {out.exitCode}: {trim out.stderr}\n{trim out.stdout}"
   if (trim out.stdout).isEmpty then return .null
   match Json.parse out.stdout with
@@ -114,7 +117,8 @@ partial def retrying {α} (times pause : Nat) (what : String) (act : IO α) (att
 up during a burst of 500s and then asked for `/builds?filter[app]=` forty times. -/
 def Config.appId (c : Config) : IO String :=
   retrying 5 c.retrySeconds s!"app lookup for {c.bundleId}" do
-    let some row := (rows (← c.get s!"/apps?filter[bundleId]={c.bundleId}"))[0]? | fail "no app record"
+    let found := rows (← c.get s!"/apps?filter[bundleId]={c.bundleId}")
+    let some row := found.find? (fun r => strOf (attr r "bundleId") == c.bundleId) | fail "no app record"
     pure (idOf row)
 
 def Config.findBuild (c : Config) : IO String := do
@@ -152,10 +156,13 @@ def Config.registerBundleId (c : Config) : IO Unit := do
   say s!"registered bundle id {c.bundleId}"
 
 def Config.createApp (c : Config) : IO Unit := do
-  if !(rows (← c.get s!"/apps?filter[bundleId]={c.bundleId}")).isEmpty then
+  let apps := rows (← c.get s!"/apps?filter[bundleId]={c.bundleId}")
+  if apps.any (fun r => strOf (attr r "bundleId") == c.bundleId) then
     say "app record exists"
     return
-  let some bundle := (rows (← c.get s!"/bundleIds?filter[identifier]={c.bundleId}"))[0]? | fail "register the bundle id first"
+  let bundles := rows (← c.get s!"/bundleIds?filter[identifier]={c.bundleId}")
+  let some bundle := bundles.find? (fun r => strOf (attr r "identifier") == c.bundleId)
+    | fail "register the bundle id first"
   let (some name, some sku) := (c.appName, c.sku) | fail "set APP_NAME and APP_SKU to create the app record"
   discard <| c.call "POST" "/apps" (Json.mkObj [("data", Json.mkObj [("type", "apps"),
     ("attributes", Json.mkObj [("name", name), ("bundleId", c.bundleId), ("sku", sku), ("primaryLocale", "en-US")]),
@@ -164,7 +171,17 @@ def Config.createApp (c : Config) : IO Unit := do
 
 def Config.upload (c : Config) : IO Unit := do
   let some ipa := c.ipa | fail "set APP_IPA to the exported package"
+  let stamp := System.FilePath.mk (ipa ++ ".verified.sha256")
+  unless ← stamp.pathExists do fail s!"{stamp} is missing; run verify-ipa first"
+  let recorded := ((← IO.FS.readFile stamp).splitOn " ").headD "" |> trim
+  let actual := ((← run "shasum" #["-a", "256", ipa]).stdout.splitOn " ").headD "" |> trim
+  if recorded.isEmpty || recorded != actual then
+    fail s!"{ipa} sha256 ({actual}) does not match verified stamp ({recorded})"
+  let keyEnv := match (System.FilePath.mk c.keyPath).parent with
+    | some dir => #[("API_PRIVATE_KEYS_DIR", some dir.toString)]
+    | none => #[]
   discard <| run "xcrun" #["altool", "--upload-app", "-f", ipa, "-t", "ios", "--apiKey", c.keyId, "--apiIssuer", c.issuer]
+    (env := keyEnv)
   say s!"uploaded {ipa}"
 
 def Config.waitProcessing (c : Config) (bid : String) : IO Unit := do
@@ -419,7 +436,13 @@ def Config.appStoreSubmit (c : Config) : IO Unit := do
     discard <| c.call "POST" "/reviewSubmissionItems" (Json.mkObj [("data", Json.mkObj [("type", "reviewSubmissionItems"),
       ("relationships", Json.mkObj [("reviewSubmission", Json.mkObj [("data", resource "reviewSubmissions" rs)]),
         ("appStoreVersion", Json.mkObj [("data", resource "appStoreVersions" vid)])])])])
-  catch _ => warn s!"appstore: the version could not be added to submission {rs} (already there, or not ready)"
+  catch e =>
+    let items := rows (← c.get s!"/reviewSubmissions/{rs}/items")
+    let alreadyThere := items.any fun item =>
+      strOf (at? item ["relationships", "appStoreVersion", "data", "id"]) == vid
+    unless alreadyThere do
+      throw e
+    warn s!"appstore: version {vid} is already in submission {rs}"
   discard <| c.call "PATCH" s!"/reviewSubmissions/{rs}" (Json.mkObj [("data", Json.mkObj [("type", "reviewSubmissions"),
     ("id", rs), ("attributes", Json.mkObj [("submitted", true)])])])
   for _ in [0:12] do

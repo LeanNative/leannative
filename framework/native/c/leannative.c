@@ -16,8 +16,9 @@ lean_object *leannative_lean_drain(lean_object *);
 lean_object *leannative_lean_system(lean_object *);
 lean_object *leannative_lean_cap_result(lean_object *);
 lean_object *leannative_lean_wait(lean_object *);
-// in libleanrt but not in lean.h: registers a thread Lean did not create
+// in libleanrt but not in lean.h: registers and finalizes a thread Lean did not create
 void lean_initialize_thread(void);
+void lean_finalize_thread(void);
 void lean_initialize_runtime_module(void);
 
 // Modules that import anything under `Lean` (LeanNative.Json uses Lean.Data.Json) call `lean_initialize()`
@@ -29,6 +30,23 @@ void lean_initialize(void) { lean_initialize_runtime_module(); }
 // derivation and JSON, runs in well under that). The runtime exports the setter but no header declares it.
 #define LEANNATIVE_THREAD_STACK ((size_t)16 << 20)
 extern void lean_internal_set_thread_stack_size(size_t size);
+
+// A thread Lean did not create must be registered before it calls into Lean.
+// Main thread uses sentinel (void *)2 so it isn't double-initialized by enter_lean() or finalized at exit;
+// foreign threads use (void *)1 and call lean_finalize_thread() via pthread destructor when they exit.
+static pthread_key_t registered_key;
+static pthread_once_t registered_once = PTHREAD_ONCE_INIT;
+static void finalize_foreign_thread(void *val) {
+    if (val == (void *)1) lean_finalize_thread();
+}
+static void make_key(void) { pthread_key_create(&registered_key, finalize_foreign_thread); }
+static void enter_lean(void) {
+    pthread_once(&registered_once, make_key);
+    if (pthread_getspecific(registered_key) == NULL) {
+        lean_initialize_thread();
+        pthread_setspecific(registered_key, (void *)1);
+    }
+}
 
 int leannative_boot(void) {
     lean_object *res = leannative_app_initialize();
@@ -44,19 +62,9 @@ int leannative_boot(void) {
     // task manager's workers and each dedicated task, gets LEANNATIVE_THREAD_STACK instead.
     lean_internal_set_thread_stack_size(LEANNATIVE_THREAD_STACK);
     lean_init_task_manager();
-    return 0;
-}
-
-// A thread Lean did not create must be registered before it calls into Lean.
-static pthread_key_t registered_key;
-static pthread_once_t registered_once = PTHREAD_ONCE_INIT;
-static void make_key(void) { pthread_key_create(&registered_key, NULL); }
-static void enter_lean(void) {
     pthread_once(&registered_once, make_key);
-    if (pthread_getspecific(registered_key) == NULL) {
-        lean_initialize_thread();
-        pthread_setspecific(registered_key, (void *)1);
-    }
+    pthread_setspecific(registered_key, (void *)2);
+    return 0;
 }
 
 static char *take_string(lean_object *res) {
@@ -77,8 +85,8 @@ static void drop(lean_object *res) {
 }
 
 char *leannative_start(void) { enter_lean(); return take_string(leannative_lean_start(lean_box(0))); }
-char *leannative_event(const char *json) { enter_lean(); return take_string(leannative_lean_event(lean_mk_string(json))); }
-char *leannative_system(const char *json) { enter_lean(); return take_string(leannative_lean_system(lean_mk_string(json))); }
+char *leannative_event(const char *json) { enter_lean(); return take_string(leannative_lean_event(lean_mk_string(json ? json : ""))); }
+char *leannative_system(const char *json) { enter_lean(); return take_string(leannative_lean_system(lean_mk_string(json ? json : ""))); }
 char *leannative_drain(void) { enter_lean(); return take_string(leannative_lean_drain(lean_box(0))); }
-void leannative_cap_result(const char *json) { enter_lean(); drop(leannative_lean_cap_result(lean_mk_string(json))); }
+void leannative_cap_result(const char *json) { enter_lean(); drop(leannative_lean_cap_result(lean_mk_string(json ? json : ""))); }
 void leannative_wait(void) { enter_lean(); drop(leannative_lean_wait(lean_box(0))); }

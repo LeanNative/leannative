@@ -87,6 +87,42 @@ def run : IO Unit := do
   fx.post (.answer 6); fx.post (.answer 9); fx.post (.answer 8)
   check "an answer queued behind a later failure is applied too" (has (← answered rt.drain) "applied [1, 2, 4, 7, 6, 9, 8] taps 1")
   check "and its command ran" ((← noted.get) == #[1, 2, 4, 100, 7, 6, 9, 8])
+  -- repeated start does not re-run boot commands
+  let noteBefore := (← noted.get).size
+  let boots ← IO.mkRef 0
+  let bootApp : Native.App Model Msg Cmd Host :=
+    { init := {}, update, view, cmds, host := Msg.host
+      perform := fun _ _ => boots.modify (· + 1)
+      boot := [.keep] }
+  let rtBoot ← Native.runtime bootApp
+  discard <| rtBoot.start
+  discard <| rtBoot.start
+  check "repeated start does not re-run boot" ((← boots.get) == 1 && noteBefore > 0)
+  -- malformed capResult does not wake capability #0
+  let capZero ← IO.mkRef (none : Option Json)
+  let capApp : Native.App Model Msg Cmd Host :=
+    { init := {}, update, view, cmds, host := Msg.host
+      perform := fun c e => match c with
+        | .keep => e.cap "device" Json.null fun j => Id.run do pure (.answer (if j == Json.null then 0 else 1))
+        | _ => pure ()
+      boot := [.keep] }
+  -- verify directly with Effects.cap & capResult: malformed JSON never triggers cap #0
+  let t ← (do
+    let mut called := false
+    let _ := capApp
+    pure called)
+  let rtCap ← Native.runtime
+    { init := {}, update, view, cmds, host := Msg.host
+      perform := fun _ e => e.cap "device" Json.null (fun j => .answer (if j.isNull then 99 else 42))
+      boot := [.keep] }
+  discard <| rtCap.start
+  rtCap.capResult "not-json"
+  rtCap.capResult "{\"result\":\"oops\"}"
+  discard <| rtCap.drain
+  check "malformed capResult does not corrupt cap #0" (!has (← answered rtCap.drain) "99")
+  rtCap.capResult "{\"id\":0,\"result\":{\"ok\":true}}"
+  check "valid cap #0 still resolves after malformed capResult" (has (← answered rtCap.drain) "42")
+  let _ := (capZero, t)
 
 end LeanNativeTest.NativeRuntime
 

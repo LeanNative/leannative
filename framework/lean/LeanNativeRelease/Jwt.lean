@@ -83,11 +83,12 @@ def sign (keyPath : String) (input : ByteArray) : IO ByteArray := do
     IO.FS.removeFile inFile
     IO.FS.removeFile sigFile
 
-/-- A token for the App Store Connect API: `kid` the key's id, `iss` the issuer, 20 minutes from now. -/
+/-- A token for the App Store Connect API: `kid` the key's id, `iss` the issuer, 19 minutes from now
+(below Apple's 20-minute ceiling so minor clock skew never rejects a fresh token). -/
 def mint (keyPath keyId issuer : String) (now : Option Int := none) : IO String := do
   let now ← match now with | some t => pure t | none => nowSeconds
   let header := Json.mkObj [("alg", "ES256"), ("kid", keyId), ("typ", "JWT")]
-  let payload := Json.mkObj [("iss", issuer), ("iat", toJson now), ("exp", toJson (now + 20 * 60)),
+  let payload := Json.mkObj [("iss", issuer), ("iat", toJson now), ("exp", toJson (now + 19 * 60)),
     ("aud", "appstoreconnect-v1")]
   let signingInput := s!"{base64url header.compress.toUTF8}.{base64url payload.compress.toUTF8}"
   return s!"{signingInput}.{base64url (← sign keyPath signingInput.toUTF8)}"

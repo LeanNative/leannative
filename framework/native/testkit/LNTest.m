@@ -139,7 +139,7 @@ static BOOL LNScrollUntil(XCUIApplication *app, XCUIElement *element, NSDate *_N
         BOOL down;
         if (exists && !CGRectIsNull(scroller)) {
             CGFloat y = CGRectGetMidY(element.frame);
-            if (y == last) turned = !turned;
+            if (!isnan(last) && fabs(y - last) < 1.0) turned = !turned;
             last = y;
             down = (y > CGRectGetMidY(scroller)) != turned;
         } else {
@@ -231,7 +231,7 @@ static void LNReplaceText(XCUIApplication *app, XCUIElement *field, NSString *te
     if (text.length) [field typeText:text];
     else [field typeKey:XCUIKeyboardKeyDelete modifierFlags:XCUIKeyModifierNone];
 #else
-    [field tap];
+    [[field coordinateWithNormalizedOffset:CGVectorMake(0.95, 0.5)] tap];
     NSString *current = [field.value isKindOfClass:NSString.class] ? field.value : @"";
     if (current.length && ![current isEqualToString:field.placeholderValue]) {
         NSMutableString *delete = [NSMutableString string];
@@ -266,7 +266,10 @@ NSString *_Nullable LNSwipeAction(XCUIApplication *app, XCUIElement *element, NS
     XCUICoordinate *end = [origin coordinateWithOffset:CGVectorMake(width * (trailing ? 0.40 : 0.60), y)];
     [start pressForDuration:0.05 thenDragToCoordinate:end withVelocity:XCUIGestureVelocitySlow thenHoldForDuration:0.2];
     XCUIElement *action = app.buttons[title].firstMatch;
-    if (![action waitForExistenceWithTimeout:5]) return [NSString stringWithFormat:@"%@: swiped, and no action named %@ appeared", name, title];
+    if (![action waitForExistenceWithTimeout:5] ||
+        !LNPoll(2, 0.2, ^BOOL{ return action.exists && action.hittable; })) {
+        return [NSString stringWithFormat:@"%@: swiped, and no action named %@ appeared", name, title];
+    }
     [action tap];
     return nil;
 #endif

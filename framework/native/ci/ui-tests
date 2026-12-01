@@ -66,9 +66,6 @@ if [ -n "${UI_JOURNEY:-}" ] && [ "$PLATFORM" = maccatalyst ]; then echo "UI_JOUR
 LOCK="${OUT%/}.lock"
 mkdir -p "$(dirname "$LOCK")"
 mkdir "$LOCK" 2>/dev/null || { echo "another ui-tests run is using $OUT ($LOCK)" >&2; exit 1; }
-rm -rf "$OUT"
-mkdir -p "$OUT"
-OUT="$(cd "$OUT" && pwd)"
 
 UDID=""
 THROWAWAY=""
@@ -217,6 +214,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+rm -rf "$OUT"
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+
 record start "$APP_DIR" "$CI/../.." "$NAME" "$SCHEME" "$PLATFORM_NAME"
 
 if [ "$PLATFORM" = maccatalyst ]; then
@@ -229,7 +230,7 @@ print(json.dumps({"platform": "Mac Catalyst", "type": "Mac", "model": out("sysct
                   "architecture": platform.machine()}))')"
   DESTINATION="platform=macOS,variant=Mac Catalyst,arch=$(uname -m)"
 elif [ -n "${UI_SIMULATOR:-}" ]; then
-  UDID="$UI_SIMULATOR"
+  UDID="$("$CI/simulator" udid "$UI_SIMULATOR")"
   DEVICE="$("$CI/simulator" record "$UDID")"
 else
   UDID="$("$CI/simulator" create "$SCHEME UI tests $$")"
@@ -250,8 +251,15 @@ if [ "$PLATFORM" = iossim ]; then
   BOOT_PID=$!
 fi
 [ "${UI_PREPARED:-0}" = 1 ] || PREPARE_ONLY=1 "$CI/build-ios" Debug "$PLATFORM"
+BUILD_ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    -only-testing:* | -skip-testing:*) ;;
+    *) BUILD_ARGS+=("$arg") ;;
+  esac
+done
 xcodebuild build-for-testing -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
-  -derivedDataPath "${DERIVED_DATA:-$IOS_DIR/build/DerivedData}" > "$OUT/build-for-testing.log" 2>&1 &
+  -derivedDataPath "${DERIVED_DATA:-$IOS_DIR/build/DerivedData}" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} > "$OUT/build-for-testing.log" 2>&1 &
 BUILD_PID=$!
 [ -n "${UI_BEFORE:-}" ] && $UI_BEFORE "$OUT"
 RUNNER_ENV=()

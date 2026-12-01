@@ -94,7 +94,8 @@ def nodes : List NodeKind :=
       .l "UILabel *l = LNLabel(n[@\"label\"], @\"body\");",
       .l "UISwitch *sw = [UISwitch new];",
       .l "sw.on = [n[@\"on\"] boolValue];",
-      .l "[sw addAction:[UIAction actionWithHandler:^(UIAction *a) { LNSend(path, LNEventToggle(sw.on)); }]",
+      .l "__weak UISwitch *weakSw = sw;",
+      .l "[sw addAction:[UIAction actionWithHandler:^(UIAction *a) { UISwitch *w = weakSw; if (w) LNSend(path, LNEventToggle(w.on)); }]",
       .l "forControlEvents:UIControlEventValueChanged];",
       .l "[s addArrangedSubview:l];",
       .l "[s addArrangedSubview:sw];",
@@ -258,17 +259,21 @@ def nodes : List NodeKind :=
       .l "BOOL file = [n[@\"file\"] boolValue];",
       .l "NSString *text = n[@\"text\"];",
       .l "__block UIButton *b = nil;",
+      .l "__block __weak UIButton *weakB = nil;",
       b "b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) {" [
+          .l "UIButton *src = weakB;",
+          .l "if (!src) return;",
           .l "id item = file ? [NSURL fileURLWithPath:text] : text;",
           .l "UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[item] applicationActivities:nil];",
-          .l "share.popoverPresentationController.sourceView = b;",
-          .l "[LNTop(LNController(b)) presentViewController:share animated:YES completion:nil];"] "}]];",
+          .l "share.popoverPresentationController.sourceView = src;",
+          .l "[LNTop(LNController(src)) presentViewController:share animated:YES completion:nil];"] "}]];",
+      .l "weakB = b;",
       .l "if (row) { b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading; LNPin(b, box, UIEdgeInsetsZero); }",
       .l "else LNPinLeading(b, box);"] },
   { tag := "link", fields := [str "label", str "url"],
     render := [
       .l "NSURL *url = [NSURL URLWithString:n[@\"url\"]];",
-      .blk [("if (url) {", [
+      .blk [("if (url && url.scheme.length > 0) {", [
             .l "UIButtonConfiguration *c = UIButtonConfiguration.plainButtonConfiguration;",
             .l "c.title = n[@\"label\"];",
             .l "LNNoInsets(c);",
@@ -334,7 +339,8 @@ def nodes : List NodeKind :=
       .l "detail.textColor = UIColor.secondaryLabelColor;",
       .l "detail.textAlignment = NSTextAlignmentRight;",
       .l "UIStepper *stepper = [UIStepper new];",
-      .l "[stepper addAction:[UIAction actionWithHandler:^(UIAction *a) { LNSend(path, LNEventSelect((NSInteger)stepper.value)); }]",
+      .l "__weak UIStepper *weakStepper = stepper;",
+      .l "[stepper addAction:[UIAction actionWithHandler:^(UIAction *a) { UIStepper *st = weakStepper; if (st) LNSend(path, LNEventSelect((NSInteger)st.value)); }]",
       .l "  forControlEvents:UIControlEventValueChanged];",
       .l "[stepper setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];",
       .l "[s addArrangedSubview:l];",
@@ -347,8 +353,12 @@ def nodes : List NodeKind :=
           .l "l.text = d.length == 0 ? [NSString stringWithFormat:@\"%@: %ld\", m[@\"label\"], (long)value] : m[@\"label\"];",
           .l "detail.text = d;",
           .l "detail.hidden = d.length == 0;",
-          .l "stepper.minimumValue = lo;",
-          .l "stepper.maximumValue = hi;",
+          b "if ((double)lo > stepper.maximumValue) {" [
+              .l "stepper.maximumValue = hi;",
+              .l "stepper.minimumValue = lo;"],
+          b "else {" [
+              .l "stepper.minimumValue = lo;",
+              .l "stepper.maximumValue = hi;"],
           .l "stepper.value = value;",
           .l "return YES;"] "};"] } ]
 

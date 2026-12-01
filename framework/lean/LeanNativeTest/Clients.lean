@@ -346,11 +346,38 @@ def pushEvents : IO Unit := do
   check "push: answered once, and the other notice still waits" (first && !(s3.finish t1).2 && (s3.finish t2).2)
   check "push: a tag never given is not pending" (!(s2.finish 9).2)
 
+def edgeCases : IO Unit := do
+  -- optInt accepts integral floats and rejects fractional ones
+  check "optInt: accepts 1.0" (match optInt (Json.mkObj [("n", Json.num ⟨10, 1⟩)]) "n" with | .ok (some 1) => true | _ => false)
+  check "optInt: accepts -2.0" (match optInt (Json.mkObj [("n", Json.num ⟨-20, 1⟩)]) "n" with | .ok (some (-2)) => true | _ => false)
+  check "optInt: rejects 1.5" (match optInt (Json.mkObj [("n", Json.num ⟨15, 1⟩)]) "n" with | .error e => e.kind == .malformed | _ => false)
+  -- Push.unregister & Push.complete preserve error when ok: false
+  check "push.unregister: ok:false with error is failure"
+    (match Push.unregister.read (Json.mkObj [("ok", false), ("error", "failed"), ("code", (1 : Int))]) with
+     | .error e => e.kind == .failed && e.name == "failed" | _ => false)
+  check "push.complete: notPending answers false"
+    (match (Push.complete 1).read (Json.mkObj [("ok", false), ("error", "notPending")]) with | .ok false => true | _ => false)
+  check "push.complete: ok:false with other error fails"
+    (match (Push.complete 1).read (Json.mkObj [("ok", false), ("error", "missingEntitlement")]) with
+     | .error e => e.kind == .unsupported && e.name == "missingEntitlement" | _ => false)
+  -- Keychain.getText distinguishes missing value key from value: null
+  check "keychain.getText: missing value is malformed"
+    (match (Keychain.getText item).read (Json.mkObj [("status", (0 : Int))]) with
+     | .error e => e.kind == .malformed | _ => false)
+  check "keychain.getText: null value is notText"
+    (match (Keychain.getText item).read (Json.mkObj [("value", Json.null), ("status", (0 : Int))]) with
+     | .error e => e.kind == .failed && e.name == "notText" | _ => false)
+  -- duplicate headers are merged cleanly in http.request
+  let dupReq := ({ url := "https://example.com", headers := [("X-Test", "a"), ("x-test", "b")] } : Http.SendRequest)
+  check "http.request: duplicate headers merged"
+    ((dupReq.args.getObjVal? "headers").toOption.bind (·.getObjValAs? String "X-Test" |>.toOption) == some "a, b")
+
 def main (args : List String) : IO UInt32 := do
   fixtures (args.headD "LeanNativeTest/fixtures/clients.json")
   endToEnd
   userPresence
   pushEvents
+  edgeCases
   let n ← failures.get
   IO.println (if n == 0 then "clients: all passed" else s!"clients: {n} failed")
   return if n == 0 then 0 else 1

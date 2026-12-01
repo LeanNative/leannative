@@ -574,6 +574,13 @@ class ExportTests(unittest.TestCase):
         self.write_log(log(PASSING, end="exec_failed"))
         self.assertEqual(self.export()["result"], "failed")
 
+    def test_parse_log_uses_last_summary_total(self):
+        text = (
+            "\t Executed 1 test, with 0 failures (0 unexpected) in 0.500 (1.000) seconds\n"
+            "\t Executed 2 tests, with 0 failures (0 unexpected) in 3.500 (5.250) seconds\n"
+        )
+        self.assertEqual(ev.parse_log(text)["total_seconds"], 3.5)
+
 
 if __name__ == "__main__":
     unittest.main()

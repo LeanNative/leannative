@@ -103,6 +103,8 @@ def main : IO UInt32 := do
     ("ble.connect", "App_Probes.c"), ("cloudkit.account", "App_Cloud.c")]) s!"{calls}"
   check "calls: a longer literal is not a call" (!(calls.any (·.1 == "auth")))
   check "calls: a name outside quotes is not a call" ((calledIn [c "A.c" "// ble.close keychain.get"]).isEmpty)
+  check "calls: a quoted name inside comments or escaped inside another string is not a call"
+    ((calledIn [c "A.c" "// \"auth\"\n/* \"open\" */\nchar *x = \"foo\\\"device\\\"bar\";"]).isEmpty)
   let ok : Manifest := { base with uses := ["keychain.*", "ble.connect"], unlisted := ["cloudkit.*"] }
   check "calls: covered by a family, a name and unlisted" (ok.callProblems calls).isEmpty s!"{ok.callProblems calls}"
   let missing := { ok with unlisted := [] }.callProblems calls

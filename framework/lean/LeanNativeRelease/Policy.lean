@@ -38,9 +38,13 @@ def policy (notes : System.FilePath) (tag : Option String) : IO Unit := do
 /-- Adds `line` to the notes as its last paragraph (the release adds what the build bundles, on the runner
 only), then checks the result again. -/
 def appendNotes (notes : System.FilePath) (line : String) : IO Unit := do
-  let text := (← IO.FS.readFile notes).trimAsciiEnd.toString
-  IO.FS.writeFile notes (text ++ "\n\n" ++ trim line ++ "\n")
+  let text ← notesText notes
+  let added := trim line
+  let next := if added.isEmpty then text else text ++ "\n\n" ++ added
+  if next.length > notesLimit then
+    fail s!"{notes} would be {next.length} characters; App Store Connect takes at most {notesLimit}"
+  IO.FS.writeFile notes (next ++ "\n")
   discard <| notesText notes
-  say s!"notes: added \"{trim line}\""
+  say s!"notes: added \"{added}\""
 
 end LeanNativeRelease

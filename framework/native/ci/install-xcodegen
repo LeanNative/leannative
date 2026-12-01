@@ -9,17 +9,28 @@ set -euo pipefail
 VERSION="2.46.0"
 ARCHIVE_SHA256="4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806"
 ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/leannative-xcodegen-$VERSION"
+LOCK="$ROOT.lock"
 ARCHIVE="$ROOT/xcodegen.zip"
 BIN="$ROOT/xcodegen/bin/xcodegen"
 
-verified() { [ -f "$ARCHIVE" ] && [ "$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')" = "$ARCHIVE_SHA256" ]; }
+[ -d "$(dirname "$ROOT")" ] || mkdir -p "$(dirname "$ROOT")"
+for ((i = 0; i < 120; i++)); do
+  mkdir "$LOCK" 2>/dev/null && break
+  sleep 0.5
+done
+[ -d "$LOCK" ] || { echo "timed out waiting for $LOCK" >&2; exit 1; }
+trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 
-if ! verified; then
+verified() { [ -f "$1" ] && [ "$(shasum -a 256 "$1" | awk '{print $1}')" = "$ARCHIVE_SHA256" ]; }
+
+if ! verified "$ARCHIVE"; then
   install -d -m 700 "$ROOT"
+  TMP_ARCHIVE="$ARCHIVE.tmp.$$"
   curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error --retry 5 --retry-all-errors \
     "https://github.com/yonaskolb/XcodeGen/releases/download/$VERSION/xcodegen.zip" \
-    --output "$ARCHIVE"
-  verified || { echo "XcodeGen archive checksum mismatch: expected $ARCHIVE_SHA256" >&2; rm -f "$ARCHIVE"; exit 1; }
+    --output "$TMP_ARCHIVE"
+  verified "$TMP_ARCHIVE" || { echo "XcodeGen archive checksum mismatch: expected $ARCHIVE_SHA256" >&2; rm -f "$TMP_ARCHIVE"; exit 1; }
+  mv "$TMP_ARCHIVE" "$ARCHIVE"
   rm -rf "$ROOT/xcodegen"
 fi
 # XcodeGen reads its setting presets from share/ and, without them, writes a project with none of its base
@@ -27,8 +38,13 @@ fi
 # macOS purges old files under $TMPDIR but keeps their directories: extract again unless every file is there.
 complete() { [ -x "$BIN" ] && [ "$(unzip -Z1 "$ARCHIVE" | grep -cv '/$')" = "$(cd "$ROOT" && find xcodegen -type f | wc -l | tr -d ' ')" ]; }
 if ! complete; then
+  TMP_DIR="$ROOT/xcodegen.tmp.$$"
+  rm -rf "$TMP_DIR"
+  mkdir -p "$TMP_DIR"
+  unzip -q -o "$ARCHIVE" -d "$TMP_DIR"
   rm -rf "$ROOT/xcodegen"
-  unzip -q -o "$ARCHIVE" -d "$ROOT"
+  mv "$TMP_DIR/xcodegen" "$ROOT/xcodegen"
+  rmdir "$TMP_DIR" 2>/dev/null || rm -rf "$TMP_DIR"
 fi
 complete || { echo "XcodeGen extraction is incomplete under $ROOT/xcodegen" >&2; exit 1; }
 printf '%s\n' "$BIN"

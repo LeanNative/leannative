@@ -81,8 +81,12 @@ def storeBody : List Stmt := [
         .l "[self apply:[self take:leannative_system(line.UTF8String)]];"],
     .blank,
     b "- (nullable NSString *)line:(id)object {" [
-        .l "NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];",
-        .l "return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;"],
+        .l "if (!object || ![NSJSONSerialization isValidJSONObject:object]) return nil;",
+        .blk [("@try {", [
+              .l "NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];",
+              .l "return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;"]),
+             ("} @catch (NSException *e) {", [
+              .l "return nil;"])] "}"],
     .blank,
     b "- (NSString *)take:(char *)p {" [
         .l "if (!p) return @\"\";",
@@ -97,6 +101,7 @@ def storeBody : List Stmt := [
         .l "if ([o[@\"seq\"] isKindOfClass:NSNumber.class]) _seq = [o[@\"seq\"] integerValue];",
         .l "if (o[@\"view\"]) _view = LNDecode(o[@\"view\"]);",
         .l "if ([o[@\"error\"] isKindOfClass:NSString.class] && ![o[@\"error\"] isEqualToString:@\"stale\"]) _failure = o[@\"error\"];",
+        .l "else if (o[@\"view\"]) _failure = nil;",
         .l "NSArray *caps = [o[@\"caps\"] isKindOfClass:NSArray.class] ? o[@\"caps\"] : @[];",
         b "for (NSDictionary *cap in caps) {" [
             .l "if (![cap isKindOfClass:NSDictionary.class]) continue;",
@@ -104,7 +109,7 @@ def storeBody : List Stmt := [
             .l "NSString *name = [cap[@\"name\"] isKindOfClass:NSString.class] ? cap[@\"name\"] : @\"\";",
             .l "NSDictionary *args = [cap[@\"args\"] isKindOfClass:NSDictionary.class] ? cap[@\"args\"] : @{};",
             b "[_capabilities run:name args:args answer:^(NSDictionary *result) {" [
-                .l "NSString *line = [self line:@{@\"id\": capID, @\"result\": result}];",
+                .l "NSString *line = [self line:@{@\"id\": capID, @\"result\": result ?: @{}}];",
                 .l "if (line) leannative_cap_result(line.UTF8String);"] "}];"],
         .l "if (self.onChange) self.onChange();"],
     .blank,

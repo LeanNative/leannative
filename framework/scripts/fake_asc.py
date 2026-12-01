@@ -224,11 +224,16 @@ def get(parts, q):
         states = one("filter[state]").split(",")
         found = [s for s in state["reviewSubmissions"] if s["state"] in states] if app_ok(one("filter[app]")) else []
         return 200, {"data": [row("reviewSubmissions", s["id"], {"state": s["state"], "platform": "IOS"}) for s in found]}
-    if parts[0] == "reviewSubmissions" and len(parts) == 2:
+    if parts[0] == "reviewSubmissions" and len(parts) >= 2:
         s = find(state["reviewSubmissions"], parts[1])
         if s is None:
             return not_found(f"There is no resource of type 'reviewSubmissions' with id '{parts[1]}'")
-        return 200, {"data": row("reviewSubmissions", s["id"], {"state": s["state"], "platform": "IOS"})}
+        if len(parts) == 3 and parts[2] == "items":
+            return 200, {"data": [row("reviewSubmissionItems", f"RSI-{i}", {"state": "READY_FOR_REVIEW"},
+                                      {"appStoreVersion": ref("appStoreVersions", vid)})
+                                  for i, vid in enumerate(s["items"], 1)]}
+        if len(parts) == 2:
+            return 200, {"data": row("reviewSubmissions", s["id"], {"state": s["state"], "platform": "IOS"})}
     return not_found(f"The path /{'/'.join(parts)} is not one the fake knows")
 
 

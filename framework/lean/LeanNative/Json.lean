@@ -70,7 +70,17 @@ def InputKind.str : InputKind → String
 
 def strs (xs : List String) : Json := Json.arr (xs.map Json.str).toArray
 
-def Wire.toJson : Wire → Json
+private partial def flattenDecor (w : Wire) (outer : Option Decor := none) : Option Decor × Wire :=
+  match w with
+  | .decorated d inner =>
+    let merged := match outer with | some o => d.merge o | none => d
+    flattenDecor inner (some merged)
+  | .identified i inner =>
+    let (d?, inner') := flattenDecor inner outer
+    (d?, .identified i inner')
+  | other => (outer, other)
+
+partial def Wire.toJson : Wire → Json
   | .text s st => Json.mkObj [("t", Json.str "text"), ("s", Json.str s), ("style", Json.str st.str)]
   | .col cs => Json.mkObj [("t", Json.str "col"), ("c", Json.arr (cs.map Wire.toJson).toArray)]
   | .row cs => Json.mkObj [("t", Json.str "row"), ("c", Json.arr (cs.map Wire.toJson).toArray)]
@@ -122,7 +132,12 @@ def Wire.toJson : Wire → Json
     Json.mkObj [("t", Json.str "stepper"), ("label", Json.str l), ("value", Lean.toJson v), ("lo", Lean.toJson lo), ("hi", Lean.toJson hi),
                 ("detail", Json.str d)]
   | .identified i w => (Wire.toJson w).setObjVal! "id" (Json.str i)
-  | .decorated d w => (Wire.toJson w).setObjVal! "decor" d.toJson
+  | w@(.decorated _ _) =>
+    let (d?, inner) := flattenDecor w
+    let j := Wire.toJson inner
+    match d? with
+    | some d => j.setObjVal! "decor" d.toJson
+    | none => j
 
 instance : ToJson Wire := ⟨Wire.toJson⟩
 

@@ -22,7 +22,7 @@ APP="$(cd "$1" && pwd)"; ROOT="$2"; OUT="$3"; PLATFORM="${4:-iossim}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 case "$PLATFORM" in iossim) plat=7 ;; ios) plat=2 ;; maccatalyst) plat=6 ;; *) echo "platform: iossim, ios or maccatalyst" >&2; exit 2 ;; esac
 FW_LEAN="$(cd "$HERE/../../lean" && pwd)"
-TOOLCHAIN="$(cd "$APP" && elan which lean | xargs dirname | xargs dirname)"
+TOOLCHAIN="$(cd "$APP" && dirname "$(dirname "$(elan which lean)")")"
 mkdir -p "$OUT/lean-c" "$OUT/lib" "$OUT/native-shell"
 OUT_ABS="$(cd "$OUT" && pwd)"
 (cd "$APP" && lake build >/dev/null)
@@ -44,7 +44,7 @@ for p in m.get("packages", []):
         d = p.get("dir") or p.get("path")
         if d: print(os.path.realpath(os.path.join(app, d)))
     elif p.get("type") == "git":
-        d = os.path.join(m.get("packagesDir", ".lake/packages"), p["name"], p.get("subDir", ""))
+        d = os.path.join(m.get("packagesDir", ".lake/packages"), p["name"], (p.get("subDir") or ""))
         print(os.path.realpath(os.path.join(app, d)))
 ' "$APP")
 PKG_DIRS=("$FW_LEAN")
@@ -72,8 +72,9 @@ if [ "$PLATFORM" = maccatalyst ]; then
   diff <(grep -v LEAN_PLATFORM_TARGET "$TOOLCHAIN/include/lean/version.h") <(grep -v LEAN_PLATFORM_TARGET "$X86/include/lean/version.h") >/dev/null \
     || { echo "LEAN_X86_64_PREFIX ($X86) is not the toolchain's Lean version ($TOOLCHAIN)" >&2; exit 1; }
 fi
-# libraries made for another platform are made again
-[ "$(cat "$OUT/lib/.platform" 2>/dev/null)" = "$PLATFORM" ] || rm -f "$OUT/lib/"*.a
+# libraries made for another platform, toolchain or retargeter are made again
+STAMP="$PLATFORM|$TOOLCHAIN|${X86:-}|$(/usr/bin/shasum -a 256 "$HERE/retarget_ar.py" | /usr/bin/awk '{print $1}')"
+[ "$(cat "$OUT/lib/.platform" 2>/dev/null)" = "$STAMP" ] || rm -f "$OUT/lib/"*.a
 for l in $LIBS; do
   out="$OUT/lib/$(basename "$l")"
   [ "$out" -nt "$TOOLCHAIN/lib/$l" ] && continue
@@ -86,5 +87,5 @@ for l in $LIBS; do
     /usr/bin/python3 "$HERE/retarget_ar.py" "$plat" 17.0 "$TOOLCHAIN/lib/$l" "$out" >/dev/null
   fi
 done
-echo "$PLATFORM" > "$OUT/lib/.platform"
+echo "$STAMP" > "$OUT/lib/.platform"
 echo "$OUT/lean-c: $(ls "$OUT/lean-c" | wc -l | tr -d ' ') C files; $OUT/native-shell: $(ls "$OUT/native-shell" | wc -l | tr -d ' ') shell files; $OUT/lib: retargeted to $PLATFORM; toolchain $TOOLCHAIN"

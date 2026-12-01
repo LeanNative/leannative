@@ -236,15 +236,19 @@ jobs:
         run: &elan |
           set -euo pipefail
           if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.1.2/elan-init.sh \
-              | sh -s -- -y --default-toolchain none --no-modify-path
+            ELAN_INIT="$(mktemp)"
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
+            printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
+            sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
+            rm -f "$ELAN_INIT"
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          ELAN="$(command -v elan || echo "$HOME/.elan/bin/elan")"
           # a newer elan refuses to install a toolchain it already has
           for p in $LEAN_PACKAGES; do
             t=$(cat "$p/lean-toolchain")
-            have=$("$HOME/.elan/bin/elan" toolchain list)
-            awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$HOME/.elan/bin/elan" toolchain install "$t"
+            have=$("$ELAN" toolchain list)
+            awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
           done
           echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/$GITHUB_JOB" >> "$GITHUB_ENV"
       - name: lake build

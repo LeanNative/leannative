@@ -111,7 +111,7 @@ def main(argv=None):
             json.dump({"schema": SCHEMA, "console": a.console.rsplit("/", 1)[-1], "counts": counts, "checks": results},
                       f, indent=2)
             f.write("\n")
-    return 0
+    return 1 if any(r["result"] == "failed" for r in results) else 0
 
 
 if __name__ == "__main__":
