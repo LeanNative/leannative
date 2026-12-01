@@ -306,7 +306,7 @@ else
 fi
 
 status=0
-env ${RUNNER_ENV[@]+"${RUNNER_ENV[@]}"} xcodebuild test \
+env ${RUNNER_ENV[@]+"${RUNNER_ENV[@]}"} xcodebuild test-without-building \
   -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
   -derivedDataPath "${DERIVED_DATA:-$IOS_DIR/build/DerivedData}" -resultBundlePath "$OUT/$NAME.xcresult" \
   ${TEST_ARGS[@]+"${TEST_ARGS[@]}"} "$@" 2>&1 | "$CI/progress" "$OUT/xcodebuild.log" '^Test Case .*(passed|failed)|: error:|^\*\* TEST' || status=$?

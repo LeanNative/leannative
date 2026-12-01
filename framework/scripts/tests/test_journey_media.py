@@ -512,5 +512,32 @@ class PartsTests(Fixture):
             self.run_parts(self.part_a, self.part_b)
 
 
+class JoinRecordingsBudgetTests(unittest.TestCase):
+    def test_join_recordings_bitrate_budget_and_fps(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            dest = Path(scratch) / "out.mp4"
+            recordings = [(Path("p1.mp4"), {"duration_seconds": 800.0}),
+                          (Path("p2.mp4"), {"duration_seconds": 800.0})]
+            seen = []
+
+            def fake_run(cmd, check=True):
+                seen.append(cmd)
+                dest.write_bytes(b"mp4")
+
+            with mock.patch.object(media.subprocess, "run", side_effect=fake_run), \
+                 mock.patch.object(exporter, "probe", return_value={"width": 720, "duration_seconds": 1600.0, "bytes": 1024}):
+                video = media.join_recordings(recordings, dest, exporter)
+
+            self.assertEqual(len(seen), 1)
+            cmd = seen[0]
+            filter_complex = cmd[cmd.index("-filter_complex") + 1]
+            self.assertIn(f"fps={exporter.VIDEO_FPS}", filter_complex)
+            self.assertGreaterEqual(int(cmd[cmd.index("-b:v") + 1]), exporter.MIN_BITRATE)
+            self.assertTrue(video["transcoded"])
+
+            with self.assertRaisesRegex(media.Failure, "readable bitrate"):
+                media.join_recordings([(Path("p1.mp4"), {"duration_seconds": 2100.0})], dest, exporter)
+
+
 if __name__ == "__main__":
     unittest.main()
