@@ -12,7 +12,7 @@ and hashes the screenshots and exports the recording. This keeps what is publish
 or be empty, and receives
 
   screenshots/<name>.png   every checkpoint (lowercase letters, digits and hyphens; at most 25 MiB)
-  <video>                  the screen recording (default videos/journey.mp4), H.264 at most 720 wide and 24 fps
+  <video>                  the screen recording (default videos/journey.mp4), H.264 at most 720 wide and 12 fps
                            when ffmpeg is there, at most 25 MiB
   journey-provenance.json  version 2: the run, the source, the device, each test's (each journey's) result and
                            seconds, each screenshot's test, size and SHA-256, the video's, and each --field
@@ -212,17 +212,17 @@ def checked(evidence, where):
 
 def join_recordings(recordings, destination, ex):
     """The parts' recordings, [(path, original)], one after another as one H.264 copy at most 720 wide at
-    24 fps within MAX_BYTES: export-evidence's transcode, over all of them."""
+    12 fps within MAX_BYTES: export-evidence's transcode, over all of them."""
     total = sum(original["duration_seconds"] for _, original in recordings)
     bitrate = min(int(max(MAX_BYTES - (1 << 20), 1) * 8 / total), ex.MAX_BITRATE)
-    if bitrate < 150_000:
+    if bitrate < ex.MIN_BITRATE:
         raise Failure(f"{total:.0f} s of recordings cannot fit {MAX_BYTES:,} bytes at a readable bitrate")
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
     for path, original in recordings:
         # simctl can give the last frame a long duration, past the recording's own: -t stops the read there,
         # but fps would still play that frame to its end, so trim ends each part's timeline at its duration
         command += ["-fflags", "+igndts", "-t", str(original["duration_seconds"]), "-i", str(path)]
-    scaled = ";".join(f"[{i}:v:0]scale=w='min(720,iw)':h=-2,fps=24,trim=duration={original['duration_seconds']},"
+    scaled = ";".join(f"[{i}:v:0]scale=w='min(720,iw)':h=-2,fps={ex.VIDEO_FPS},trim=duration={original['duration_seconds']},"
                       f"setsar=1,format=yuv420p[v{i}]"
                       for i, (_, original) in enumerate(recordings))
     joined = "".join(f"[v{i}]" for i in range(len(recordings))) + f"concat=n={len(recordings)}:v=1:a=0[out]"

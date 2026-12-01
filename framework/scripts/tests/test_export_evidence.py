@@ -59,7 +59,9 @@ def log(tests, end="succeeded", started_only=()):
         total = sum(float(s) for _, _, s in tests)
         failures = sum(1 for _, r, _ in tests if r == "failed")
         lines.append(f"\t Executed {len(tests)} tests, with {failures} failures (0 unexpected) in {total:.3f} ({total + 0.02:.3f}) seconds")
-        lines.append({"succeeded": "** TEST SUCCEEDED **", "failed": "** TEST FAILED **", "both": "** TEST SUCCEEDED **\n** TEST FAILED **"}[end])
+        lines.append({"succeeded": "** TEST SUCCEEDED **", "failed": "** TEST FAILED **",
+                      "exec_succeeded": "** TEST EXECUTE SUCCEEDED **", "exec_failed": "** TEST EXECUTE FAILED **",
+                      "both": "** TEST SUCCEEDED **\n** TEST FAILED **"}[end])
     return "\n".join(lines) + "\n"
 
 
@@ -564,6 +566,13 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(evidence["video"]["transcoded"])
         self.assertEqual(evidence["video"]["width"], 720)
         self.assertNotEqual(evidence["video"]["sha256"], evidence["original_video"]["sha256"])
+
+    def test_without_building_execute_markers(self):
+        self.write_log(log(PASSING, end="exec_succeeded"))
+        self.assertEqual(self.export()["result"], "passed")
+        shutil.rmtree(self.out)
+        self.write_log(log(PASSING, end="exec_failed"))
+        self.assertEqual(self.export()["result"], "failed")
 
 
 if __name__ == "__main__":
