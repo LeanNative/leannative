@@ -192,6 +192,10 @@ jobs:
         env:
           WANT: ${{ inputs.leannative || inputs.elmlean }}
         run: &pin |
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            case ":$PATH:" in *":$d:"*) continue ;; esac
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
+          done
           [ -n "$WANT" ] || { echo "::error::the workflow needs leannative: <commit>"; exit 1; }
           found=$(/usr/bin/python3 - "$APP_DIR/lake-manifest.json" <<'PY'
           import json, sys
