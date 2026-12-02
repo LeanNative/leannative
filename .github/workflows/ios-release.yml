@@ -148,6 +148,10 @@ jobs:
           CI_WORKFLOW: ${{ inputs.ci-workflow }}
         run: |
           set -euo pipefail
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            case ":$PATH:" in *":$d:"*) continue ;; esac
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
+          done
           want=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$SHA" --jq .tree.sha)
           echo "$GITHUB_REF_NAME: commit $SHA, tree $want"
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$CI_WORKFLOW/runs?status=success&per_page=100" \
@@ -181,6 +185,10 @@ jobs:
         env:
           WANT: ${{ inputs.leannative }}
         run: |
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            case ":$PATH:" in *":$d:"*) continue ;; esac
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
+          done
           found=$(jq -r '.packages[] | select(.name == "leannative") | .rev' "$APP_DIR/lake-manifest.json")
           echo "lake-manifest.json: leannative $found; workflow: leannative $WANT"
           [ "$found" = "$WANT" ] || { echo "::error::$APP_DIR/lake-manifest.json pins LeanNative at '$found', but the workflow is called with leannative: $WANT"; exit 1; }
@@ -393,6 +401,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          for d in /opt/homebrew/bin /usr/local/bin; do
+            case ":$PATH:" in *":$d:"*) continue ;; esac
+            if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
+          done
           # a tag on another branch is an internal TestFlight build, published as a pre-release so it never
           # becomes "latest"; a tag on the default branch is a full release
           status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$GITHUB_SHA...$DEFAULT_BRANCH" --jq .status)
