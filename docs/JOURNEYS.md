@@ -1,0 +1,214 @@
+# Journeys and QA
+
+A LeanNative journey (`LeanNative.Journey`) is a Lean program that runs on the host and drives the app through the
+same labels a person and VoiceOver see. Every step checks outcomes against the app's own pure Lean `update`, with
+no parallel `Ids.lean` catalog and no hand-rolled `waitUntil` polling loops. One journey executable produces four
+outputs: a headless wire run with coverage, a living Markdown specification (`SPEC.md`), a Simulator run with
+screenshots and video, and an automated three-way evidence audit (`journey-qa`) backed by mandatory sabotaged
+negative controls.
+
+## Visible-English VoiceOver selectors
+
+`LeanNative.Journey.Find` (`framework/lean/LeanNative/Journey.lean`) addresses controls by their visible English
+labels rather than synthetic identifiers. The generated Objective-C shell (`LeanNativeShell/Render.lean`,
+`LeanNativeShell/Grammar.lean`) populates standard UIKit VoiceOver properties so assistive technology and XCTest
+(`framework/native/testkit/LNDriver.m`, `LNTest.m`) see the same labels; `LeanNative.Journey.Wire` mirrors the
+same resolution order when running headless.
+
+| Selector | UIKit / VoiceOver binding (`Render.lean`, `Grammar.lean`) | Headless `Wire.lean` lookup order |
+|---|---|---|
+| `Find.field label` | `Render.lean` sets `control.accessibilityLabel = label.length ? label : placeholder` on create and update for `UITextField` / `UITextView` | `.input` label → `.input`/`.field` placeholder → `.id` |
+| `Find.toggle label` | `Grammar.lean` sets `l.isAccessibilityElement = NO` and `sw.accessibilityLabel = n[@"label"]` (updated on re-render) | `.toggle` label → `.id` |
+| `Find.picker label` | `Grammar.lean` sets `b.accessibilityLabel = n[@"label"]` and `b.accessibilityValue = chosenTitle` | `.picker` label → `.id` |
+| `Find.labeled label` | `Grammar.lean` sets `l.isAccessibilityElement = NO`, `v.isAccessibilityElement = YES`, `v.accessibilityLabel = n[@"label"]`, `v.accessibilityValue = n[@"value"]` | `.labeled` label → `.id` |
+
+The remaining `Find` constructors cover buttons (`Find.button`), tab items (`Find.tab`), alert actions
+(`Find.alert`), navigation bars (`Find.nav`, `Find.back`), visible text regexes (`Find.text`, `Find.beginning`),
+scoped containers (`Find.inside`), and explicit identifiers (`Find.id`).
+
+### When to use visible labels vs. `Find.inside` and `.id`
+
+- **Visible English labels (`String`) — the default.** Use visible labels for unique controls on screen. Passing a
+  plain `String` to the English DSL verifies both the user-visible copy and the VoiceOver accessibility label on
+  every run, without maintaining synthetic `Html.identified` strings across the view tree.
+- **`Find.inside parentId child` — duplicate rows and compound controls.** When repeated rows share identical
+  visible labels (for example, several `"Slot"` rows or `"Delete"` buttons, or a stepper's `"Increment"` /
+  `"Decrement"` halves), attach `Html.identified` only to the enclosing row container and keep visible labels
+  inside it:
+
+  ```lean
+  see (Find.inside "row-a" (.labeled "Slot")) is "Alpha"
+  click (Find.inside "row-3" (.button "Delete"))
+  ```
+
+- **`Find.id` (`Html.identified`) — localized multi-language apps and unlabeled controls.** When an app ships
+  translations and runs the same journey suite across locales, or when an icon-only button has no distinct visible
+  label, pass an explicit `Find.id`. Every verb in `LeanNative.Journey.English` accepts either a `String` or an
+  explicit `Find` via its target typeclasses (`IntoField`, `IntoClick`, `IntoToggle`, `IntoPicker`, `SeeTarget`,
+  `SeeNoTarget`).
+
+## Hybrid inline English DSL (`LeanNative.Journey.English`)
+
+Importing `LeanNative.Journey.English` brings in scoped `do`-block syntax that pairs human-readable story and step
+claims with executable UI steps. Existing `⟨"name", do ...⟩` journeys remain supported alongside it.
+
+| Form | Behavior |
+|---|---|
+| `journey "Title" "Story" (slug := "...") where ...` | Declares a `Journey` with English `title` and `story` metadata (`story` and `slug` are optional; default slug is derived by `slugify`) |
+| `step "Claim" do ...` | Groups actions under a claim, logs `✓`/`✗` with duration, records `{ title, startMs, endMs, passed, actions, checkpoints }` in `journeys.json`, and prefixes failures with `step "<claim>": ...` |
+| `enter val into target` | Auto-scrolls to `target` (`Find.field` or explicit `Find`) and replaces its text |
+| `click target` / `click target (times := n)` | Resolves visible button label (falling back to `.id`), auto-scrolls, waits until enabled, and taps (`tapButton` is a synonym) |
+| `turnOn target` / `turnOff target` | Idempotent switch control: inspects current state via `describe` and taps only when the toggle differs from the requested state |
+| `choose opt from target` | Opens picker `target` and selects visible option `opt` |
+| `see target is expected` | Auto-polls `.labeled`, `.field`, or `.id` until exact match, reporting actual vs. expected on timeout (`seeContains`, `seePrefix`, and `(within := secs)` also available) |
+| `see "substring"` | Auto-polls until visible text containing the substring appears on screen |
+| `seeNo target` | Auto-polls until a visible text substring (or explicit `Find`) is absent |
+| `isEnabled target` / `isDisabled target` | Auto-polls control state until present and enabled (or disabled) |
+| `checkpoint "name" "Visual QA claim"` | Calls `shot name` (`<name>.png` on Simulator, `<name>.wire.json` + `visibleTexts` headless) and attaches `{ name, claim, atMs, step }` to `journeys.json` while keeping `"screenshots"` compatible with `export-evidence` |
+
+Standard `LeanNative.Journey` primitives (`launch`, `activate`, `home`, `failNext`, `log`, `expect`, `expectEq`)
+compose freely inside `step` blocks, as do pure Lean expressions over the app's own `update`.
+
+### Example: `examples/simple/Simple/Journeys.lean`
+
+```lean
+import LeanNative.Journey
+import LeanNative.Journey.Wire
+import LeanNative.Journey.English
+import Simple.App
+
+namespace Simple.Journeys
+open LeanNative LeanNative.Journey LeanNative.Journey.English
+
+/-- Count, greet, jot down two notes and clear them, then exercise the app's one shell capability (`open`). -/
+def tour : Journey :=
+  journey "Counting, greeting, notes, and opening the site"
+    "A person launches Simple, counts up and down against the Lean model, types their name, jots down two notes and clears them, and asks the shell to open leannative.com."
+    (slug := "tour")
+  where
+    step "Launching starts at Count: 0 with nobody greeted and note actions disabled" do
+      launch
+      see "Count: 0"
+      see "Greeting" is "Nobody yet"
+      isDisabled "Add"
+      isDisabled "Clear"
+      checkpoint "simple-launch" "Simple at launch showing Count: 0 and Nobody yet"
+
+    step "Tapping +1 three times and −1 once matches the pure model update and greets Ada" do
+      click "+1" (times := 3)
+      click "−1"
+      let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
+      see s!"Count: {counted.count}"
+      enter "Ada" into "Name"
+      see "Greeting" is "Hello, Ada"
+      checkpoint "simple-counter" "Counter at Count: 2 and Greeting showing Hello, Ada"
+
+    step "Adding two notes lists them in order, and Clear removes them" do
+      for item in ["Buy milk", "Prove it in Lean"] do
+        enter item into "Note"
+        click "Add"
+      see "Buy milk"
+      see "Prove it in Lean"
+      see "2 notes"
+      checkpoint "simple-notes" "Notes list showing 2 notes, Buy milk, and Prove it in Lean"
+      click "Clear"
+      seeNo "Buy milk"
+      seeNo "Prove it in Lean"
+      isDisabled "Clear"
+
+    step "Opening leannative.com asks the shell capability and reports its answer" do
+      click "leannative.com"
+      activate
+      let opened := update (.host (.opened true)) (update .openSite app.init)
+      see "Status" is opened.status
+
+end Simple.Journeys
+
+open Simple.Journeys in
+def main (args : List String) : IO UInt32 :=
+  LeanNative.Journey.main [tour] args (wire := some (LeanNative.Journey.Wire.app Simple.app))
+```
+
+## Four outputs from one journey
+
+Passing `wire := some (LeanNative.Journey.Wire.app myApp)` to `LeanNative.Journey.main` lets the same executable
+produce four independent artifacts:
+
+| Output | How to run | What it produces |
+|---|---|---|
+| **1. Headless wire + coverage** | `<exe> --wire <dir>` or `APP_DIR=… framework/native/ci/wire-journeys journeys` | `journeys.json`, `screenshots/<name>.wire.json` (visible wire trees), and `coverage.json` (`total`, `neverMsgs`, `neverCmds`, per-journey `msgs`/`cmds`/`caps`) |
+| **2. Living Markdown spec** | `<exe> --spec [--spec-out SPEC.md] [--spec-stdout] [dir]` | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
+| **3. Simulator UI tests + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests` then `journey-media` | `journeys.json`, real `screenshots/<name>.png`, `.xcresult`, browser-ready MP4, and `journey-provenance.json` (version 2, SHA-256 verified) |
+| **4. Three-way QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Cross-checks English claims ↔ DSL traces ↔ screenshots/video and runs mandatory sabotaged negative controls (`leannative.journey-qa-report/1`) |
+
+### 1. Headless wire run (`--wire` and `coverage.json`)
+
+In `Mode.wire` (`--wire` or `LEANNATIVE_DRIVER=wire`), the journey executable spawns itself as `--wire-app <port>`
+with the compiled app and `LeanNative.Journey.Wire.Shell` (a file-backed Keychain, sandboxed paths under
+`LEANNATIVE_WIRE_DIR`, clipboard, and scripted capability faults via `failNext`). No simulator or XCTest is needed,
+so it runs on Linux and macOS in seconds.
+
+When the run finishes, `LeanNative.Journey.writeCoverage` writes `<dir>/coverage.json` tallying every `Msg`, `Cmd`,
+and shell capability observed during the run alongside `neverMsgs` and `neverCmds` when the app provides
+`Native.Tagging` (via `LeanNative.TagDeriving`).
+
+### 2. Living Markdown specification (`--spec`)
+
+```bash
+examples/simple/.lake/build/bin/journeys --spec --spec-out SPEC.md /tmp/simple-spec
+```
+
+`--spec` runs the journeys headless and emits deterministic Markdown via `LeanNative.Journey.renderSpecMarkdown`
+to `<dir>/SPEC.md` (and to `--spec-out <path>`, or stdout with `--spec-stdout`, sending progress lines to stderr).
+Checking `diff -u SPEC.md <generated>` in CI guarantees that the specification matches the executed journeys rather
+than stale prose.
+
+### 3. Simulator `ui-tests` and `journey-media`
+
+```bash
+APP_DIR=examples/simple APP_ROOT=Simple SCHEME=Simple \
+  UI_JOURNEY="$PWD/examples/simple/.lake/build/bin/journeys" \
+  framework/native/ci/ui-tests
+```
+
+On macOS with Xcode, `ui-tests` drives the built UIKit app through `LNDriver.m` on a throwaway iOS Simulator,
+capturing real PNG screenshots at every `checkpoint` and recording the screen. `export-evidence` and
+`journey-media` verify every screenshot and transcode the recording into a browser-ready MP4 with
+`journey-provenance.json` (version 2), hashing every file and refusing any run that did not pass.
+
+### 4. Three-way audit with mandatory sabotaged negative controls (`journey-qa`)
+
+```bash
+framework/native/ci/journey-qa /tmp/simple-wire --report /tmp/simple-qa.json
+framework/native/ci/journey-qa "$SIM_RUN" --media "$MEDIA_DIR" --require-png --require-video
+```
+
+`framework/native/ci/journey-qa` audits three evidence layers against one another:
+
+1. **Structural and temporal integrity.** Checks that `journeys.json` exists and every journey and step passed;
+   every `step` executed at least one recorded DSL action and the journey executed verification assertions (`see`,
+   `seeNo`, `isEnabled`, `isDisabled`); every `checkpoint` appears in top-level `screenshots`, carries a non-trivial
+   claim, has monotonic `atMs` within its enclosing step, and has a valid non-empty `.png` or `.wire.json`; and any
+   MP4 recording has positive `mvhd` duration and `tkhd` dimensions consistent with the run.
+2. **Semantic and visual claim grounding.** Extracts the actual visible strings rendered at each checkpoint — from
+   `<name>.wire.json` / `visibleTexts` in wire mode, and from real Simulator `.png` pixels via macOS Vision
+   (`VNRecognizeTextRequest`, compiled from pure Objective-C with no Swift and no third-party packages) on macOS —
+   and checks that quoted strings, numbers, salient domain terms, and approval/refusal polarity in each English
+   claim match the rendered screen text and recorded actions. A custom external judge can also be plugged in with
+   `--backend cmd --cmd <command>` (or `JOURNEY_QA_CMD`, reading bundle JSON on stdin); run
+   `framework/native/ci/journey-qa --help` for all backend options.
+3. **Mandatory sabotaged negative controls.** Enabled by default on every run. `journey-qa` clones the passing
+   bundle into sabotaged variants — `counterfactual-claim` (mutating a checkpoint or step claim to assert
+   counterfactual screen text and numbers against the real screenshot/snapshot) and `hollow-step-actions` (stripping
+   executed DSL actions from an English step) — and requires both the deterministic auditor and any active external
+   judge to reject them. If a judge rubber-stamps a sabotaged variant, `journey-qa` exits 1.
+
+## Framework tests
+
+The framework's own checks (`make check`, `cd framework/lean && lake test`) run:
+
+- `LeanNativeTest/English.lean`: verifies `Render.lean` and `Grammar.lean` VoiceOver Objective-C output,
+  `Html.allIds`, `slugify`, visible-English selectors, idempotent toggles, `Find.inside` duplicate-row
+  disambiguation, `--spec` / `--spec-out` byte identity, and step-prefixed failure diagnostics.
+- `framework/scripts/tests/test_journey_qa.py`: verifies `journey-qa` pass cases, structural and claim failures,
+  hollow-step rejection, and negative-control enforcement against both honest and rubber-stamp external judges.

@@ -31,12 +31,13 @@ wallet written in Lean. Three examples are smaller:
 
 | Example | Shows |
 |---|---|
-| [`examples/simple`](examples/simple) | the smallest useful app: a counter, a greeting, a list, and one capability (`open`); its manifest lists only that, so it links neither CoreBluetooth nor LocalAuthentication |
+| [`examples/simple`](examples/simple) | the smallest useful app: a counter, a greeting, a list, and one capability (`open`); its manifest lists only that, so it links neither CoreBluetooth nor LocalAuthentication, and its journey (`Simple/Journeys.lean`) drives only visible English labels |
 | [`examples/bluetooth-auth`](examples/bluetooth-auth) | a heart-rate monitor behind Face ID: `auth`, Bluetooth LE (connect, subscribe, read, write), the keychain; in test mode a scripted sensor stands in for the hardware (or one out of range, or one that drops), so its journeys run on a simulator and headless |
 | [`examples/native-demo`](examples/native-demo) | every control and capability in one app, with the framework's own UI tests |
 
 CI runs each one's journeys headless and on a simulator (`check.yml`), and leannative.com shows their
-screenshots and recordings.
+screenshots and recordings. See [docs/JOURNEYS.md](docs/JOURNEYS.md) for the visible-English journey DSL and QA
+auditor, and [ROADMAP.md](ROADMAP.md) for upcoming binary-measurement and Mac Catalyst workbench milestones.
 
 ## Current scope and limits
 
@@ -243,8 +244,15 @@ disagree), never as `passed`; `--require-passed` makes such a run exit 3 once th
 Publishing the output is the app's: an `after-ui` hook can call the exporter and the workflow's
 `publish-path` upload it.
 
-**Journeys and their media.** Three inputs cover what an app with journeys (`LeanNative.Journey`) and a
-test mode otherwise writes for itself; the app keeps only its fixture, the `ui-before` / `ui-after` hooks:
+**Journeys, living specs, and QA.** Journeys (`LeanNative.Journey`, `LeanNative.Journey.English`) address controls
+by their visible VoiceOver English labels (`enter "Ada" into "Name"`, `click "+1"`, `see "Greeting" is "Hello, Ada"`,
+`checkpoint …`) with no `Ids.lean` catalog or `waitUntil` loops, and check outcomes directly against the app's own
+`update` (see `examples/simple/Simple/Journeys.lean` and [docs/JOURNEYS.md](docs/JOURNEYS.md)). The same executable
+produces four outputs: headless wire runs with `coverage.json` (`--wire`), deterministic living Markdown
+(`--spec` / `SPEC.md`), Simulator runs and media (`ui-tests` + `journey-media`), and three-way evidence audits
+with mandatory sabotaged negative controls (`framework/native/ci/journey-qa`). Three workflow inputs cover what an
+app with journeys and a test mode otherwise writes for itself; the app keeps only its fixture, the `ui-before` /
+`ui-after` hooks:
 
 | Input | Runs |
 |---|---|
@@ -357,7 +365,9 @@ paragraph after it.
 
 ```
 README.md, PROTOCOL.md      this file; the wire protocol (nodes, events, seq, errors)
+ROADMAP.md                  near-term and 2027 milestones (pixel QA, post-link binary measurement, Mac Catalyst workbench)
 Makefile                    check: the framework's checks
+docs/JOURNEYS.md            visible-English VoiceOver selectors, hybrid English DSL, --spec, and journey-qa
 docs/ISSUES.md              issues moved from posix4e/elmlean
 docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-only frameworks, ML), and their tests
 .github/workflows/
