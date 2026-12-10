@@ -4,8 +4,10 @@ A LeanNative journey (`LeanNative.Journey`) is a Lean program that runs on the h
 same labels a person and VoiceOver see. Every step checks outcomes against the app's own pure Lean `update`, with
 no parallel `Ids.lean` catalog and no hand-rolled `waitUntil` polling loops. One journey executable produces four
 outputs: a headless wire run with coverage, a living Markdown specification (`SPEC.md`), a Simulator run with
-screenshots and video, and an automated three-way evidence audit (`journey-qa`) backed by mandatory sabotaged
-negative controls.
+screenshots and video, and an automated evidence audit (`journey-qa`). With its default backend the audit compares
+the English claims with recorded text by string and keyword rules; it does not judge the screenshot or video
+images, and it passes checkpoints rewritten to be false
+([#113](https://github.com/LeanNative/leannative/issues/113)). See section 4 below.
 
 ## Visible-English VoiceOver selectors
 
@@ -139,7 +141,7 @@ produce four independent artifacts:
 | **1. Headless wire + coverage** | `<exe> --wire <dir>` or `APP_DIR=… framework/native/ci/wire-journeys journeys` | `journeys.json`, `screenshots/<name>.wire.json` (visible wire trees), and `coverage.json` (`total`, `neverMsgs`, `neverCmds`, per-journey `msgs`/`cmds`/`caps`) |
 | **2. Living Markdown spec** | `<exe> --spec [--spec-out SPEC.md] [--spec-stdout] [dir]` | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
 | **3. Simulator UI tests + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests` then `journey-media` | `journeys.json`, real `screenshots/<name>.png`, `.xcresult`, browser-ready MP4, and `journey-provenance.json` (version 2, SHA-256 verified) |
-| **4. Three-way QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Cross-checks English claims ↔ DSL traces ↔ screenshots/video and runs mandatory sabotaged negative controls (`leannative.journey-qa-report/1`) |
+| **4. QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Default backend: checks bundle structure and compares English claims with DSL trace and snapshot text by string/keyword rules, then runs two negative controls (`leannative.journey-qa-report/1`). The three-way audit including screenshot images needs an external model backend to be configured |
 
 ### 1. Headless wire run (`--wire` and `coverage.json`)
 
@@ -176,32 +178,50 @@ capturing real PNG screenshots at every `checkpoint` and recording the screen. `
 `journey-media` verify every screenshot and transcode the recording into a browser-ready MP4 with
 `journey-provenance.json` (version 2), hashing every file and refusing any run that did not pass.
 
-### 4. Three-way audit with mandatory sabotaged negative controls (`journey-qa`)
+### 4. Evidence audit and its negative controls (`journey-qa`)
 
 ```bash
 framework/native/ci/journey-qa /tmp/simple-wire --report /tmp/simple-qa.json
 framework/native/ci/journey-qa "$SIM_RUN" --media "$MEDIA_DIR" --require-png --require-video
 ```
 
-`framework/native/ci/journey-qa` audits three evidence layers against one another:
+What `journey-qa` checks depends on the backend. The default backend (`heuristic`, which is what `--backend auto`
+selects unless `--cmd` / `JOURNEY_QA_CMD` is set, or `JOURNEY_QA_ENABLE_API=1` is set together with an API key)
+runs only the deterministic checks in items 1–3 below. It compares the English step and checkpoint claims with the
+DSL trace text and the recorded visible strings by string and keyword rules. It does not look at the screenshot or
+video images: PNG and MP4 files are checked for valid headers only, except that on macOS text recognised in a PNG
+by OCR is added to the strings compared. It passes checkpoints rewritten to be false when the false claim has no
+quoted string or number missing from that text and no approval/refusal keyword the text contradicts
+([#113](https://github.com/LeanNative/leannative/issues/113)). The three-way audit of English claims ↔ DSL trace ↔
+screenshot images runs only when an external model backend is configured (`--backend gemini|anthropic|openai` with
+the matching API key, or `--backend cmd`). The API backends are sent up to eight checkpoint PNGs together with the
+claims and trace; a `cmd` judge receives the bundle JSON, which names the PNG paths. No backend is sent video
+frames; for the MP4 only the path, duration, and dimensions are passed on.
+
+The deterministic checks are:
 
 1. **Structural and temporal integrity.** Checks that `journeys.json` exists and every journey and step passed;
    every `step` executed at least one recorded DSL action and the journey executed verification assertions (`see`,
    `seeNo`, `isEnabled`, `isDisabled`); every `checkpoint` appears in top-level `screenshots`, carries a non-trivial
    claim, has monotonic `atMs` within its enclosing step, and has a valid non-empty `.png` or `.wire.json`; and any
    MP4 recording has positive `mvhd` duration and `tkhd` dimensions consistent with the run.
-2. **Semantic and visual claim grounding.** Extracts the actual visible strings rendered at each checkpoint — from
-   `<name>.wire.json` / `visibleTexts` in wire mode, and from real Simulator `.png` pixels via macOS Vision
+2. **Text claim grounding.** Collects the visible strings recorded at each checkpoint — from
+   `<name>.wire.json` / `visibleTexts` in wire mode, and from Simulator `.png` files via macOS Vision OCR
    (`VNRecognizeTextRequest`, compiled from pure Objective-C with no Swift and no third-party packages) on macOS —
-   and checks that quoted strings, numbers, salient domain terms, and approval/refusal polarity in each English
-   claim match the rendered screen text and recorded actions. A custom external judge can also be plugged in with
+   and checks that every quoted string and number in a checkpoint claim occurs in that text (or, when no screen text
+   was collected, in the step's DSL action text), that an approval or refusal keyword in the claim is not
+   contradicted by the opposite keyword there, and that at least one domain word of a claim without numbers occurs
+   there. Quoted strings in a step title must occur in that step's DSL actions. A custom external judge can also be plugged in with
    `--backend cmd --cmd <command>` (or `JOURNEY_QA_CMD`, reading bundle JSON on stdin); run
    `framework/native/ci/journey-qa --help` for all backend options.
-3. **Mandatory sabotaged negative controls.** Enabled by default on every run. `journey-qa` clones the passing
-   bundle into sabotaged variants — `counterfactual-claim` (mutating a checkpoint or step claim to assert
-   counterfactual screen text and numbers against the real screenshot/snapshot) and `hollow-step-actions` (stripping
-   executed DSL actions from an English step) — and requires both the deterministic auditor and any active external
-   judge to reject them. If a judge rubber-stamps a sabotaged variant, `journey-qa` exits 1.
+3. **Negative controls.** Enabled by default on every run. `journey-qa` clones the passing bundle into two
+   sabotaged variants: `counterfactual-claim` replaces the first checkpoint's claim with a fixed sentence quoting
+   the text "SABOTAGED COUNTERFACTUAL VAULT BREACH 987654" and the numbers 987654 and 999999, and
+   `hollow-step-actions` empties the recorded DSL actions of the first step. The deterministic auditor must reject
+   both, and an external backend, when one is active, must reject `counterfactual-claim`; otherwise `journey-qa`
+   exits 1. The control sabotages only the claim text and the action list, never a screenshot or the video. It
+   therefore shows that the checker rejects a claim quoting text and numbers that appear nowhere in the evidence,
+   and a step with no actions. It does not show that the checker rejects a plausible false claim (#113).
 
 ## Framework tests
 
