@@ -1,36 +1,50 @@
 #!/usr/bin/env python3
-"""Audit a LeanNative Journeys evidence bundle: English story & claims <-> DSL actions <-> screenshots & video.
+"""Audit a LeanNative Journeys evidence bundle: English step & checkpoint claims against the recorded evidence.
 
   framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--journeys <journeys.json>]
-      [--backend auto|gemini|anthropic|openai|cmd|heuristic] [--cmd <command>]
+      [--backend auto|gemini|anthropic|openai|cmd|heuristic] [--cmd <command>] [--allow-unjudged]
       [--report <out.json>] [--require-video] [--require-png] [--no-negative-control]
 
-Checks three layers of evidence against one another:
-
-1. Structural & temporal integrity:
+1. Structure and timing (every backend):
    - journeys.json exists, is non-empty, and every journey and step passed;
-   - every English `step` executed at least one recorded DSL action, and the journey executed verification
-     actions (`see`, `seeNo`, `isEnabled`, `isDisabled`);
-   - every `checkpoint` is listed in top-level `screenshots`, carries a non-trivial English visual claim, has
-     monotonic timestamps (`atMs`) consistent with its enclosing step, and has a valid non-empty `.png` (on
-     Simulator/device) and/or `.wire.json` snapshot (in headless `--wire` mode);
-   - when a screen recording MP4 is present (`videos/journey.mp4` or `<ui-name>.mp4`), its MP4 `mvhd`/`tkhd`
-     headers have positive duration and dimensions consistent with the journey timeline.
+   - every English `step` recorded at least one DSL action, and the journey recorded verification actions
+     (`see`, `seeNo`, `isEnabled`, `isDisabled`);
+   - every `checkpoint` is listed in top-level `screenshots`, carries a claim, has monotonic timestamps (`atMs`)
+     consistent with its step, and has a valid `.png` and/or `.wire.json` snapshot;
+   - a screen recording MP4, when present, has `mvhd`/`tkhd` headers with a positive duration and dimensions.
+     Only the headers are read.
 
-2. Semantic & visual claim grounding:
-   - extracts the actual visible strings rendered at each checkpoint: from `<name>.wire.json` / `visibleTexts` in
-     `--wire` mode, and from real Simulator `.png` pixels via macOS Vision (`VNRecognizeTextRequest`, compiled
-     from pure Objective-C with zero Swift and zero third-party packages) when on macOS;
-   - verifies that explicit quoted strings, numbers, salient domain terms, and approval/refusal polarity in each
-     checkpoint's and step's English claim align with the visible screen text and recorded DSL actions;
-   - optionally queries a multimodal backend (`--backend gemini|anthropic|openai|cmd`, or `auto` when
-     `JOURNEY_QA_CMD` or `JOURNEY_QA_ENABLE_API=1` is configured).
+2. Claim support, by text rules (every backend). A claim's evidence is its own, never the whole bundle's: for a
+   checkpoint, the text of that checkpoint's snapshot (`<name>.wire.json`, `visibleTexts`, a PNG's embedded
+   `visible_texts`, and on macOS the text Vision OCR reads in the PNG); for a step, that step's recorded DSL
+   actions (its `checkpoint` actions apart, which only repeat claims). Three kinds of thing in a claim are
+   checked, and each must be supported or the run fails:
+   - a quoted string ("…" or '…') must occur, with the same case, in one evidence string, on word boundaries;
+   - numbers (any word with a digit in it) and approval/refusal words (POSITIVE_POLARITY, NEGATIVE_POLARITY)
+     outside quotes: in each stretch of the claim between quotes, the words from the first of these to the last
+     are taken as one quotation and must occur, word for word and in order (case and punctuation aside), in one
+     evidence string. When that is a single word, it must occur there next to the word before it or the word
+     after it in the claim: "Count: 2" is supported by "Count: 2", not by "2 notes".
+   The rest of the sentence is not checked. A claim with nothing of these three kinds, a claim with a negation
+   outside quotes (the rules cannot tell what it denies), and a checkpoint whose snapshot yielded no text are
+   NOT JUDGED: neither confirmed nor refuted.
 
-3. Mandatory Sabotaged Negative Control (enabled by default):
-   - constructs sabotaged evidence bundles (mutating a checkpoint/step claim to assert counterfactual screen
-     values/outcomes against the real screenshot/snapshot, swapping distinct checkpoints, and hollowing out step
-     actions) and verifies that BOTH the deterministic checker and any active external multimodal/cmd judge
-     reject the sabotaged claims. If the judge rubber-stamps the sabotage, `journey-qa` exits non-zero.
+3. Judgement of what the text rules leave:
+   - `--backend heuristic` (what `auto` selects with no `--cmd`/`JOURNEY_QA_CMD` and no
+     `JOURNEY_QA_ENABLE_API=1` with an API key) judges nothing further. No screenshot or video image is looked
+     at. Any NOT JUDGED claim fails the run, unless `--allow-unjudged` is given: then the run passes with a
+     warning and the report lists the claims under `unjudged`.
+   - `--backend gemini|anthropic|openai|cmd` sends the bundle (for the API backends, with up to eight checkpoint
+     PNGs; never video frames) to the model or command, whose verdict decides. Step 2's rejections come first.
+
+4. Negative control (on by default): sabotaged copies of the bundle that must not pass.
+   - `counterfactual-claim`: a checkpoint claim quoting text and numbers that are nowhere in the evidence;
+   - `hollow-step-actions`: a step with its actions emptied;
+   - `unsupported-fluent-claim`: a checkpoint claim replaced by a fluent false sentence with no quoted string,
+     number or keyword, which the text rules can only report as NOT JUDGED.
+   The first two must be rejected by the text rules; the first and third must also be rejected by a model or
+   cmd backend when one is active. With `heuristic` the third must come back NOT JUDGED. Anything else exits 1.
+   The control mutates claim text and action lists only, never a screenshot or the video.
 """
 import argparse
 import base64
@@ -46,6 +60,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 import zlib
@@ -71,8 +86,28 @@ STOPWORDS = {
     "where", "while", "window", "with", "without", "yet",
 }
 
-NEGATIVE_POLARITY = {"refused", "refusal", "rejected", "denied", "offline", "cancelled", "canceled", "invalid"}
-POSITIVE_POLARITY = {"approved", "co-signed", "cosigned", "attested"}
+NEGATIVE_POLARITY = {
+    "refused", "refusal", "rejected", "denied", "declined", "failed", "offline", "cancelled", "canceled", "invalid",
+}
+POSITIVE_POLARITY = {"approved", "co-signed", "cosigned", "attested", "accepted", "granted", "succeeded"}
+
+# A quoted string in a claim: "…", “…”, or '…' / ‘…’ opening and closing on a word boundary (so that the
+# apostrophes of "the app's users' notes" do not make one).
+QUOTED_RE = re.compile(
+    r'"([^"\n]+)"|“([^”\n]+)”'
+    r"|(?<![^\W_])'(?=\S)([^'\n]+)(?<=\S)'(?![^\W_])"
+    r"|(?<![^\W_])‘(?=\S)([^’\n]+)(?<=\S)’(?![^\W_])"
+)
+# A word: letters and digits, with a hyphen, apostrophe, full stop or comma only between them
+# ("co-signed", "bc1q-mallory", "leannative.com", "1,000"; "Count: 2" is two words).
+WORD_RE = re.compile(r"[^\W_]+(?:[-'’.,][^\W_]+)*")
+# A negation outside quotes: the text rules cannot tell what it denies, so such a claim is not judged.
+NEGATION_RE = re.compile(
+    r"(?<![^\W_])(?:no|not|never|none|neither|nor|without|cannot|absent|missing|gone|hidden|lacks?|lacking)(?![^\W_])"
+    r"|n['’]t(?![^\W_])",
+    re.IGNORECASE,
+)
+MODEL_BACKENDS = ("gemini", "anthropic", "openai", "cmd")
 
 VISION_OBJC_SOURCE = r"""
 #import <Foundation/Foundation.h>
@@ -98,7 +133,7 @@ int main(int argc, const char *argv[]) {
                 if (top.string.length > 0) [lines addObject:top.string];
             }
         }];
-        req.recognitionLevel = VNRequestRecognitionLevelAccurate;
+        req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
         req.usesLanguageCorrection = NO;
 
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
@@ -119,6 +154,10 @@ int main(int argc, const char *argv[]) {
 
 class QAFailure(Exception):
     """Raised when a bundle fails Journey QA or its negative control fails to trip."""
+
+    def __init__(self, message, report=None):
+        super().__init__(message)
+        self.report = report
 
 
 def png_info(path: Path):
@@ -330,29 +369,6 @@ def ocr_png_texts(png_path: Path, width: int, height: int, text_chunks: dict):
     return []
 
 
-def extract_quoted(text: str):
-    """Extracts explicitly double-quoted or single-quoted literals (>= 2 chars) from an English claim."""
-    out = []
-    for pat in (r'"([^"\n]{2,})"', r"'([^'\n]{2,})'"):
-        for m in re.finditer(pat, text):
-            val = m.group(1).strip()
-            if val and not val.endswith("s"):  # skip possessives if any slipped through
-                out.append(val)
-            elif val and pat.startswith('"'):
-                out.append(val)
-    return out
-
-
-def extract_numbers(text: str):
-    """Standalone numbers in a claim (e.g. '200', '250', '0')."""
-    # Strip hyphenated prefixes like '10-block' only if needed? No, '10' is still digits, so let's keep standalone
-    # integer/decimal tokens that are not part of hex/identifiers like '01-vault' or 'sha256'.
-    nums = []
-    for m in re.finditer(r"(?<![A-Za-z0-9_-])\d+(?:\.\d+)?(?![A-Za-z0-9_])", text):
-        nums.append(m.group(0))
-    return nums
-
-
 def content_tokens(text: str):
     tokens = []
     for tok in re.findall(r"[A-Za-z][A-Za-z0-9+−-]*", text):
@@ -362,14 +378,110 @@ def content_tokens(text: str):
     return tokens
 
 
-def number_present_in(num: str, corpus_text: str) -> bool:
-    escaped = re.escape(num)
-    # Match standalone number (allowing comma-formatted numbers or punctuation around it)
-    return re.search(rf"(?<![0-9]){escaped}(?![0-9])", corpus_text) is not None
-
-
 def is_verification_action(act: str) -> bool:
     return act.startswith(("see ", "seeNo ", "isEnabled ", "isDisabled "))
+
+
+def norm_text(text) -> str:
+    return " ".join(unicodedata.normalize("NFC", str(text)).split())
+
+
+def words_of(text: str):
+    return [w.casefold() for w in WORD_RE.findall(norm_text(text))]
+
+
+def split_claim(claim: str):
+    """A claim's quoted strings, and the stretches of it outside quotes."""
+    claim = norm_text(claim)
+    quotes, outside, pos = [], [], 0
+    for m in QUOTED_RE.finditer(claim):
+        outside.append(claim[pos:m.start()])
+        quotes.append(next(g for g in m.groups() if g is not None).strip())
+        pos = m.end()
+    outside.append(claim[pos:])
+    return [q for q in quotes if q], outside
+
+
+def quoted_in(quoted: str, evidence: str) -> bool:
+    """`quoted` occurs in `evidence` with the same case, not as part of a longer word or number."""
+    return re.search(rf"(?<![^\W_]){re.escape(norm_text(quoted))}(?![^\W_])", norm_text(evidence)) is not None
+
+
+def is_checkable(word: str) -> bool:
+    """A number (any word with a digit in it) or an approval/refusal word."""
+    return any(c.isdigit() for c in word) or word in POSITIVE_POLARITY or word in NEGATIVE_POLARITY
+
+
+def claim_support(claim: str, evidence, where: str):
+    """Checks one English claim against its own evidence strings (see the module docstring, 2).
+
+    Returns (problems, checked, unjudged_reason): `problems` are the things in the claim the evidence does not
+    support; `checked` counts the quoted strings, numbers and approval/refusal words that were looked for;
+    `unjudged_reason` is set when the rules can neither confirm nor refute the claim."""
+    quotes, outside = split_claim(claim)
+    ev_words = [words_of(e) for e in evidence]
+    all_words = {w for ws in ev_words for w in ws}
+    ev_pairs = {pair for ws in ev_words for pair in zip(ws, ws[1:])}
+    problems = []
+    checked = 0
+    if not evidence:
+        return [], 0, f"no text was recorded {where} to check it against"
+    for quoted in quotes:
+        checked += 1
+        if not any(quoted_in(quoted, e) for e in evidence):
+            problems.append(f"claimed quoted text {quoted!r} not found {where}")
+    for seg in outside:
+        ws = words_of(seg)
+        marks = [i for i, w in enumerate(ws) if is_checkable(w)]
+        if not marks:
+            continue
+        checked += len(marks)
+        first, last = marks[0], marks[-1]
+        span = ws[first:last + 1]
+        if len(span) > 1:
+            # everything from the first number/outcome word to the last is one quotation, compared word by word
+            shown = f"the words {' '.join(span)!r}"
+            supported = any(
+                ews[k:k + len(span)] == span for ews in ev_words for k in range(len(ews) - len(span) + 1)
+            )
+        else:
+            pairs = ([(ws[first - 1], span[0])] if first > 0 else []) + (
+                [(span[0], ws[first + 1])] if first + 1 < len(ws) else [])
+            shown = " or ".join(repr(" ".join(pair)) for pair in pairs) or f"{span[0]!r} alone"
+            supported = any(pair in ev_pairs for pair in pairs) if pairs else span in ev_words
+        if supported:
+            continue
+        absent = [w for w in span if any(c.isdigit() for c in w) and w not in all_words]
+        outcomes = [w for w in span if w in POSITIVE_POLARITY or w in NEGATIVE_POLARITY]
+        contradicted = None
+        for w in outcomes:
+            same, opposite = (
+                (POSITIVE_POLARITY, NEGATIVE_POLARITY) if w in POSITIVE_POLARITY else (NEGATIVE_POLARITY, POSITIVE_POLARITY)
+            )
+            if (all_words & opposite) and not (all_words & same):
+                contradicted = (w, "approval" if w in POSITIVE_POLARITY else "refusal/failure",
+                                "refusal/failure" if w in POSITIVE_POLARITY else "approval")
+                break
+        if absent:
+            problems.append(f"claimed number '{absent[0]}' not found {where}")
+        elif contradicted:
+            problems.append(
+                f"claim asserts {contradicted[1]} ('{contradicted[0]}') but the text {where} shows {contradicted[2]}"
+            )
+        else:
+            problems.append(
+                f"{shown} are not {where} together and in this order in one string"
+                if len(span) > 1 else
+                f"claimed {'number' if not outcomes else 'outcome'} '{span[0]}' is not {where} as the claim has it ({shown})"
+            )
+    if problems:
+        return problems, checked, None
+    negation = NEGATION_RE.search(" | ".join(outside))
+    if negation:
+        return [], checked, f"it contains a negation ({negation.group(0)!r}) and the text rules cannot tell what it denies"
+    if checked == 0:
+        return [], 0, "it has no quoted string, number or approval/refusal word to check"
+    return [], checked, None
 
 
 def resolve_paths(bundle_dir: Path, media_dir: Path = None, journeys_file: Path = None):
@@ -429,6 +541,20 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
     checkpoint_summaries = []
     total_steps = 0
     total_checkpoints = 0
+    unjudged = []
+    supported_claims = 0
+    ocr_pngs = 0
+
+    def judge_claim(jname, kind, name, claim, evidence, where):
+        nonlocal supported_claims
+        problems, _, reason = claim_support(claim, evidence, where)
+        label = f"checkpoint '{name}'" if kind == "checkpoint" else f"step '{name}'"
+        for problem in problems:
+            errors.append(f"journey '{jname}' {label}: {problem} (claim {claim!r}; text {where}: {evidence!r})")
+        if reason:
+            unjudged.append({"journey": jname, "kind": kind, "name": name, "claim": claim, "reason": reason})
+        elif not problems:
+            supported_claims += 1
 
     for j in journeys_data:
         if not isinstance(j, dict):
@@ -450,6 +576,13 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
         steps = j.get("steps") or []
         checkpoints = j.get("checkpoints") or []
         top_actions = j.get("actions") or []
+        if not steps and not checkpoints:
+            unjudged.append({
+                "journey": jname, "kind": "journey", "name": jname, "claim": "",
+                "reason": "it has no English step or checkpoint claims, so nothing was compared with the evidence",
+            })
+        top_claims = {str(cp.get("name") or "").strip(): str(cp.get("claim") or "").strip()
+                      for cp in checkpoints if isinstance(cp, dict)}
 
         all_journey_actions = list(top_actions)
         step_by_title = {}
@@ -477,13 +610,24 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                 all_journey_actions.extend(str(a) for a in acts)
             step_by_title[st_title] = st
 
-            # Quoted literals in step title must be grounded in the step's actions
-            acts_joined = "\n".join(str(a) for a in acts)
-            for quoted in extract_quoted(st_title):
-                if quoted.lower() not in acts_joined.lower():
+            # The step's claim against its own recorded actions. A `checkpoint` action only repeats a claim.
+            if st_title and isinstance(acts, list) and acts:
+                trace = [str(a) for a in acts if not str(a).startswith("checkpoint ")]
+                judge_claim(jname, "step", st_title, st_title, trace, "in the step's recorded actions")
+
+            # A checkpoint recorded under the step is the one audited below, with the same claim
+            for scp in st.get("checkpoints") or []:
+                scp_name = str((scp or {}).get("name") or "").strip()
+                scp_claim = str((scp or {}).get("claim") or "").strip()
+                if scp_name not in top_claims:
                     errors.append(
-                        f"journey '{jname}': step '{st_title}' claims quoted literal {quoted!r} "
-                        f"not grounded in step actions {acts!r}"
+                        f"journey '{jname}': step '{st_title}' records checkpoint '{scp_name}', "
+                        "which the journey's checkpoints do not list"
+                    )
+                elif top_claims[scp_name] != scp_claim:
+                    errors.append(
+                        f"journey '{jname}': checkpoint '{scp_name}' has two different claims "
+                        f"({top_claims[scp_name]!r} and, under step '{st_title}', {scp_claim!r})"
                     )
 
         if steps and not any(is_verification_action(a) for a in all_journey_actions):
@@ -547,7 +691,10 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                 try:
                     w, h, tchunks = png_info(png_path)
                     png_dims = (w, h)
-                    visible_texts.extend(ocr_png_texts(png_path, w, h, tchunks))
+                    png_texts = ocr_png_texts(png_path, w, h, tchunks)
+                    if png_texts and "visible_texts" not in tchunks:
+                        ocr_pngs += 1
+                    visible_texts.extend(png_texts)
                 except QAFailure as exc:
                     errors.append(str(exc))
 
@@ -565,51 +712,19 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                     visible_texts.append(t.strip())
 
             step_actions = (step_by_title.get(cp_step) or {}).get("actions") or all_journey_actions
-            action_corpus = "\n".join(str(a) for a in step_actions)
-            has_direct_screen_text = len(visible_texts) > 0
-            evidence_corpus = "\n".join(visible_texts) if has_direct_screen_text else action_corpus
-            evidence_lower = evidence_corpus.lower()
 
-            # 1. Explicit quoted strings in checkpoint claim MUST appear in evidence
-            for quoted in extract_quoted(cp_claim):
-                if quoted.lower() not in evidence_lower:
-                    errors.append(
-                        f"journey '{jname}' checkpoint '{cp_name}': claimed quoted text {quoted!r} "
-                        f"not found on screen ({visible_texts if has_direct_screen_text else step_actions})"
-                    )
+            # The claim against this checkpoint's own snapshot text, and nothing else in the bundle
+            if len(cp_claim.split()) >= 2:
+                judge_claim(jname, "checkpoint", cp_name, cp_claim, visible_texts, "on screen")
 
-            # 2. Explicit standalone numbers in checkpoint claim MUST appear in evidence
-            for num in extract_numbers(cp_claim):
-                if not number_present_in(num, evidence_corpus):
-                    errors.append(
-                        f"journey '{jname}' checkpoint '{cp_name}': claimed number '{num}' in {cp_claim!r} "
-                        f"not found on screen ({visible_texts if has_direct_screen_text else step_actions})"
-                    )
-
-            # 3. Polarity consistency (e.g. claim says 'approved' while screen shows refusal/error or vice versa)
-            claim_words = set(re.findall(r"[a-z]+(?:-[a-z]+)?", cp_claim.lower()))
-            ev_words = set(re.findall(r"[a-z]+(?:-[a-z]+)?", evidence_lower))
-            if (claim_words & POSITIVE_POLARITY) and not (claim_words & NEGATIVE_POLARITY):
-                if (ev_words & NEGATIVE_POLARITY) and not (ev_words & POSITIVE_POLARITY):
-                    errors.append(
-                        f"journey '{jname}' checkpoint '{cp_name}': claim asserts approval ({cp_claim!r}) "
-                        f"but screen shows refusal/failure ({visible_texts})"
-                    )
-            if (claim_words & NEGATIVE_POLARITY) and not (claim_words & POSITIVE_POLARITY):
-                if (ev_words & POSITIVE_POLARITY) and not (ev_words & NEGATIVE_POLARITY):
-                    errors.append(
-                        f"journey '{jname}' checkpoint '{cp_name}': claim asserts refusal/failure ({cp_claim!r}) "
-                        f"but screen shows approval ({visible_texts})"
-                    )
-
-            # 4. Content-token grounding against visible texts / actions
+            # No word of the claim on its screen at all: refuted, whatever else it says
+            screen_lower = "\n".join(visible_texts).lower()
             ctoks = content_tokens(cp_claim)
-            if ctoks and evidence_lower.strip():
-                matched = [tok for tok in ctoks if tok in evidence_lower]
-                if len(matched) == 0 and len(extract_numbers(cp_claim)) == 0:
+            if ctoks and screen_lower.strip() and not any(tok in screen_lower for tok in ctoks):
+                if not any(c.isdigit() for c in cp_claim):
                     errors.append(
                         f"journey '{jname}' checkpoint '{cp_name}': zero domain words from claim {cp_claim!r} "
-                        f"appear in screen evidence ({visible_texts if has_direct_screen_text else step_actions})"
+                        f"appear in screen evidence ({visible_texts})"
                     )
 
             checkpoint_summaries.append({
@@ -630,6 +745,9 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
         "checkpoints": total_checkpoints,
         "video": video_meta,
         "checkpoint_details": checkpoint_summaries,
+        "unjudged": unjudged,
+        "supported_claims": supported_claims,
+        "ocr_pngs": ocr_pngs,
     }
     return errors, summary
 
@@ -820,8 +938,7 @@ def select_backend(requested: str, cmd_override: str = None) -> str:
 
 
 def run_external_judge(backend: str, payload: dict, cmd_override: str = None):
-    if backend == "heuristic":
-        return True, []
+    """The verdict of a model or cmd backend. `heuristic` is not one: it judges nothing, and is never asked."""
     if backend == "cmd":
         cmd = cmd_override or os.environ.get("JOURNEY_QA_CMD")
         if not cmd:
@@ -836,9 +953,38 @@ def run_external_judge(backend: str, payload: dict, cmd_override: str = None):
     raise QAFailure(f"unknown backend: {backend}")
 
 
-def make_sabotaged_journeys(journeys_data):
-    """Constructs realistic sabotaged clones of `journeys_data` that any honest checker/judge MUST reject."""
+def set_checkpoint_claim(journey, name, claim):
+    """Rewrites a checkpoint's claim wherever journeys.json records it: the journey's list and the step's."""
+    for cp in journey.get("checkpoints") or []:
+        if cp.get("name") == name:
+            cp["claim"] = claim
+    for st in journey.get("steps") or []:
+        for scp in st.get("checkpoints") or []:
+            if scp.get("name") == name:
+                scp["claim"] = claim
+
+
+def fluent_false_claim(visible_texts):
+    """A fluent sentence that is false of a screen showing `visible_texts`, with no quoted string, number,
+    approval/refusal word or anything else the text rules check: only a judge of the screen can reject it."""
+    for text in visible_texts:
+        for word in re.findall(r"[^\W\d_]{4,}", str(text)):
+            low = word.lower()
+            if low not in STOPWORDS and low not in POSITIVE_POLARITY and low not in NEGATIVE_POLARITY:
+                return f"The word {low} is nowhere on this screen"
+    return "This screen is completely blank"
+
+
+def make_sabotaged_journeys(journeys_data, summary=None):
+    """Sabotaged clones of `journeys_data` that must not pass, as (label, journeys, test_external, target).
+
+    `target` is None when the text rules themselves must reject the clone, or the (journey, kind, name) of the
+    one claim that they can at most report as not judged."""
     variants = []
+    screens = {
+        (d.get("journey"), d.get("name")): d.get("visible_texts") or []
+        for d in ((summary or {}).get("checkpoint_details") or [])
+    }
 
     # Variant 1: Counterfactual checkpoint/step claim contradicting real screen state & numbers
     mutated = copy.deepcopy(journeys_data)
@@ -846,15 +992,11 @@ def make_sabotaged_journeys(journeys_data):
     for j in mutated:
         cps = j.get("checkpoints") or []
         if cps:
-            cp0 = cps[0]
-            cp0["claim"] = (
-                'Screen displays "SABOTAGED COUNTERFACTUAL VAULT BREACH 987654" '
-                "with balance 987654 of 999999"
+            set_checkpoint_claim(
+                j,
+                cps[0].get("name"),
+                'Screen displays "SABOTAGED COUNTERFACTUAL VAULT BREACH 987654" with balance 987654 of 999999',
             )
-            for st in j.get("steps") or []:
-                for scp in st.get("checkpoints") or []:
-                    if scp.get("name") == cp0.get("name"):
-                        scp["claim"] = cp0["claim"]
             changed_claim = True
             break
     if not changed_claim:
@@ -875,17 +1017,64 @@ def make_sabotaged_journeys(journeys_data):
                     j["screenshots"] = ["missing-shot"]
                 changed_claim = True
                 break
-    variants.append(("counterfactual-claim", mutated, True))
+    variants.append(("counterfactual-claim", mutated, True, None))
 
     # Variant 2: Hollow step (English claim with zero executed DSL actions)
     for j_idx, j in enumerate(journeys_data):
         if j.get("steps"):
             hollow = copy.deepcopy(journeys_data)
             hollow[j_idx]["steps"][0]["actions"] = []
-            variants.append(("hollow-step-actions", hollow, False))
+            variants.append(("hollow-step-actions", hollow, False, None))
             break
 
+    # Variant 3: a fluent false claim with nothing in it for the text rules to check
+    fluent = copy.deepcopy(journeys_data)
+    target = None
+    for j in fluent:
+        jname = j.get("name") or "<unnamed>"
+        for cp in j.get("checkpoints") or []:
+            name = cp.get("name")
+            set_checkpoint_claim(j, name, fluent_false_claim(screens.get((jname, name)) or []))
+            target = (jname, "checkpoint", name)
+            break
+        if target:
+            break
+    if target is None:
+        for j in fluent:
+            if j.get("steps"):
+                j["steps"][0]["title"] = "Everything in this step was done by somebody else"
+                target = (j.get("name") or "<unnamed>", "step", j["steps"][0]["title"])
+                break
+    if target is not None:
+        variants.append(("unsupported-fluent-claim", fluent, True, target))
+
     return variants
+
+
+def describe_unjudged(unjudged):
+    lines = []
+    for u in unjudged:
+        if u["kind"] == "journey":
+            lines.append(f"journey '{u['journey']}': {u['reason']}")
+        else:
+            what = f"checkpoint '{u['name']}'" if u["kind"] == "checkpoint" else "step"
+            lines.append(f"journey '{u['journey']}' {what}: {u['claim']!r}: {u['reason']}")
+    return lines
+
+
+def judgement_note(backend: str, summary: dict) -> str:
+    """What was and was not judged, in a sentence, for the report and the last line."""
+    if backend == "heuristic":
+        ocr = summary.get("ocr_pngs") or 0
+        beyond = f" beyond the text macOS OCR read in {ocr} PNG(s)" if ocr else ""
+        return (
+            "text rules only: quoted strings, numbers and approval/refusal words in the claims were matched "
+            "against the recorded text; the rest of each sentence was not checked, and the screenshots and "
+            f"video were NOT judged{beyond}"
+        )
+    sent = "the bundle JSON, which names the PNG paths, was given to the command" if backend == "cmd" else (
+        "up to eight checkpoint PNGs were sent with the claims and trace")
+    return f"text rules, then the {backend} backend's verdict: {sent}; no video frames were judged"
 
 
 def evaluate_bundle(
@@ -897,6 +1086,7 @@ def evaluate_bundle(
     require_video: bool = False,
     require_png: bool = False,
     negative_control: bool = True,
+    allow_unjudged: bool = False,
 ):
     jpath, shot_dirs, videos, coverage_path = resolve_paths(bundle_dir, media_dir, journeys_file)
     try:
@@ -905,6 +1095,7 @@ def evaluate_bundle(
         raise QAFailure(f"{jpath}: invalid JSON: {exc}")
 
     chosen_backend = select_backend(backend, cmd_override)
+    heuristic = chosen_backend == "heuristic"
     det_errors, summary = audit_deterministic(
         journeys_data,
         shot_dirs,
@@ -913,19 +1104,55 @@ def evaluate_bundle(
         require_video=require_video,
         require_png=require_png,
     )
+    text_unjudged = summary.get("unjudged") or []
+    report = {
+        "schema": "leannative.journey-qa-report/1",
+        "passed": False,
+        "backend": chosen_backend,
+        "judged_by": chosen_backend,
+        "judgement": judgement_note(chosen_backend, summary),
+        "images_judged": False if heuristic else (None if chosen_backend == "cmd" else True),
+        "video_judged": False,
+        "ocr_pngs": summary.get("ocr_pngs", 0),
+        "journeys": summary.get("journeys", 0),
+        "steps": summary.get("steps", 0),
+        "checkpoints": summary.get("checkpoints", 0),
+        "claims_supported_by_text_rules": summary.get("supported_claims", 0),
+        # what nothing judged: with a model or cmd backend the claims the text rules left are the backend's
+        "unjudged": text_unjudged if heuristic else [],
+        "left_to_backend": [] if heuristic else text_unjudged,
+        "allow_unjudged": allow_unjudged,
+        "video": summary.get("video"),
+        "negative_control": {"enabled": negative_control, "passed": None, "variants_tested": []},
+    }
+
+    def fail(message):
+        report["failure"] = message
+        raise QAFailure(message, report)
+
     if det_errors:
-        raise QAFailure("Journey QA failed:\n  - " + "\n  - ".join(det_errors))
+        fail("Journey QA failed:\n  - " + "\n  - ".join(det_errors))
 
-    payload = build_judge_payload(journeys_data, summary, videos)
-    ext_passed, ext_reasons = run_external_judge(chosen_backend, payload, cmd_override)
-    if not ext_passed:
-        raise QAFailure(
-            f"Journey QA rejected by {chosen_backend} backend:\n  - " + "\n  - ".join(ext_reasons or ["rejected"])
-        )
+    if heuristic:
+        if text_unjudged and not allow_unjudged:
+            fail(
+                f"Journey QA failed: {len(text_unjudged)} claim(s) NOT JUDGED. The heuristic backend matches "
+                "quoted strings, numbers and approval/refusal words against the recorded text and looks at no "
+                "image; it could neither confirm nor refute:\n  - "
+                + "\n  - ".join(describe_unjudged(text_unjudged))
+                + "\n  Make each claim checkable by quoting the on-screen text it is about (for a step, the text "
+                "its actions name), or configure a model backend (--backend gemini|anthropic|openai|cmd). "
+                "--allow-unjudged passes such a run with a warning and lists the claims in the report."
+            )
+    else:
+        payload = build_judge_payload(journeys_data, summary, videos)
+        ext_passed, ext_reasons = run_external_judge(chosen_backend, payload, cmd_override)
+        if not ext_passed:
+            fail(f"Journey QA rejected by {chosen_backend} backend:\n  - " + "\n  - ".join(ext_reasons or ["rejected"]))
 
-    neg_results = []
+    neg_results = report["negative_control"]["variants_tested"]
     if negative_control:
-        for label, bad_journeys, test_external in make_sabotaged_journeys(journeys_data):
+        for label, bad_journeys, test_external, target in make_sabotaged_journeys(journeys_data, summary):
             bad_errors, bad_summary = audit_deterministic(
                 bad_journeys,
                 shot_dirs,
@@ -934,33 +1161,32 @@ def evaluate_bundle(
                 require_video=False,
                 require_png=False,
             )
-            if not bad_errors:
-                raise QAFailure(
-                    f"negative control FAILED ({label}): deterministic auditor accepted a sabotaged bundle!"
+            not_judged = target is not None and any(
+                (u["journey"], u["kind"], u["name"]) == target for u in bad_summary.get("unjudged") or []
+            )
+            if not bad_errors and not not_judged:
+                report["negative_control"]["passed"] = False
+                fail(
+                    f"negative control FAILED ({label}): the text rules accepted a sabotaged bundle"
+                    + (" as supported, where they can only have left it not judged!" if target else "!")
                 )
-            if test_external and chosen_backend != "heuristic":
+            outcome = "rejected by the text rules" if bad_errors else "not judged by the text rules"
+            if test_external and not heuristic:
                 bad_payload = build_judge_payload(bad_journeys, bad_summary, videos)
                 bad_ext_passed, _ = run_external_judge(chosen_backend, bad_payload, cmd_override)
                 if bad_ext_passed:
-                    raise QAFailure(
-                        f"negative control FAILED ({label}): {chosen_backend} backend rubber-stamped a sabotaged claim!"
-                    )
-            neg_results.append({"variant": label, "rejected": True, "reasons": bad_errors[:2]})
+                    report["negative_control"]["passed"] = False
+                    fail(f"negative control FAILED ({label}): {chosen_backend} backend rubber-stamped a sabotaged claim!")
+                outcome += f", rejected by the {chosen_backend} backend"
+            elif not bad_errors:
+                # heuristic: a not-judged claim fails a run unless --allow-unjudged, which only ever reports it
+                outcome += " (so it fails the run, or under --allow-unjudged is listed as unjudged)"
+            reasons = bad_errors[:2] or [u["reason"] for u in bad_summary["unjudged"] if (u["journey"], u["kind"], u["name"]) == target]
+            neg_results.append({"variant": label, "rejected": bool(bad_errors), "outcome": outcome, "reasons": reasons})
+        report["negative_control"]["passed"] = True
 
-    return {
-        "schema": "leannative.journey-qa-report/1",
-        "passed": True,
-        "backend": chosen_backend,
-        "journeys": summary["journeys"],
-        "steps": summary["steps"],
-        "checkpoints": summary["checkpoints"],
-        "video": summary["video"],
-        "negative_control": {
-            "enabled": negative_control,
-            "passed": True if negative_control else None,
-            "variants_tested": neg_results,
-        },
-    }
+    report["passed"] = True
+    return report
 
 
 def parse_args(argv=None):
@@ -979,11 +1205,23 @@ def parse_args(argv=None):
     parser.add_argument("--require-video", action="store_true", help="Require a valid MP4 screen recording")
     parser.add_argument("--require-png", action="store_true", help="Require real PNG screenshots for all checkpoints")
     parser.add_argument(
+        "--allow-unjudged",
+        action="store_true",
+        help="With the heuristic backend, pass a run that has claims the text rules could not judge: a warning, "
+        "and the claims listed under `unjudged` in the report. Without it such a run fails.",
+    )
+    parser.add_argument(
         "--no-negative-control",
         action="store_true",
         help="Disable mandatory sabotaged negative control (internal recursion only)",
     )
     return parser.parse_args(argv)
+
+
+def write_report(path, report):
+    if path and report is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report, indent=2) + "\n")
 
 
 def main(argv=None) -> int:
@@ -998,21 +1236,30 @@ def main(argv=None) -> int:
             require_video=args.require_video,
             require_png=args.require_png,
             negative_control=not args.no_negative_control,
+            allow_unjudged=args.allow_unjudged,
         )
     except QAFailure as exc:
+        write_report(args.report, exc.report)
         print(f"journey-qa: FAILED: {exc}", file=sys.stderr)
         return 1
-    if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(json.dumps(report, indent=2) + "\n")
+    write_report(args.report, report)
+    control = report["negative_control"]
     neg_note = (
-        f", negative control tripped ({len(report['negative_control']['variants_tested'])} sabotaged variants rejected)"
-        if report["negative_control"]["enabled"]
-        else ""
+        f"; negative control: {len(control['variants_tested'])} sabotaged variants, none passed"
+        if control["enabled"]
+        else "; negative control off"
     )
+    verdict = "passed"
+    if report["unjudged"]:
+        verdict = f"passed with {len(report['unjudged'])} claim(s) NOT JUDGED (--allow-unjudged)"
+        print(
+            "journey-qa: WARNING: not judged, and passed only because of --allow-unjudged:\n  - "
+            + "\n  - ".join(describe_unjudged(report["unjudged"])),
+            file=sys.stderr,
+        )
     print(
-        f"journey-qa: passed ({report['journeys']} journeys, {report['steps']} steps, "
-        f"{report['checkpoints']} checkpoints, backend={report['backend']}{neg_note})"
+        f"journey-qa: {verdict} ({report['journeys']} journeys, {report['steps']} steps, "
+        f"{report['checkpoints']} checkpoints; backend={report['backend']}: {report['judgement']}{neg_note})"
     )
     return 0
 

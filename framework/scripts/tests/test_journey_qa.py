@@ -1,7 +1,8 @@
 """Unit tests for framework/native/ci/journey-qa (`make check`: python3 -I -m unittest discover -s scripts/tests).
 
-Exercises deterministic structural checks, wire-tree & PNG semantic grounding, MP4 timeline checks, `--backend cmd`
-judges, and the mandatory sabotaged negative control (including catching a rubber-stamping external judge).
+Exercises the structural checks, the text rules that tie each claim to its own evidence (wire tree, PNG text, the
+step's actions), MP4 header checks, `--backend cmd` judges, and the negative control (including a rubber-stamping
+external judge). test_journey_qa_falsified.py falsifies a passing bundle one way at a time.
 """
 import importlib.machinery
 import importlib.util
@@ -79,7 +80,7 @@ class JourneyQATests(unittest.TestCase):
                 "screenshots": ["01-approved"],
                 "steps": [
                     {
-                        "title": "Alice creates her vault and approves 200",
+                        "title": "Alice creates her vault and approves '200'",
                         "startMs": 10,
                         "endMs": 410,
                         "passed": True,
@@ -88,14 +89,14 @@ class JourneyQATests(unittest.TestCase):
                             'enter "200" into "Amount"',
                             'click "Approve with Face ID"',
                             'see "Window spend" is "200 of 250"',
-                            'checkpoint "01-approved" "Approved spend with 200 of 250 window spend"',
+                            'checkpoint "01-approved" "Status reads \'Approved spend #1\' and window spend reads \'200 of 250\'"',
                         ],
                         "checkpoints": [
                             {
                                 "name": "01-approved",
-                                "claim": "Approved spend with 200 of 250 window spend",
+                                "claim": "Status reads 'Approved spend #1' and window spend reads '200 of 250'",
                                 "atMs": 390,
-                                "step": "Alice creates her vault and approves 200",
+                                "step": "Alice creates her vault and approves '200'",
                             }
                         ],
                     }
@@ -103,9 +104,9 @@ class JourneyQATests(unittest.TestCase):
                 "checkpoints": [
                     {
                         "name": "01-approved",
-                        "claim": "Approved spend with 200 of 250 window spend",
+                        "claim": "Status reads 'Approved spend #1' and window spend reads '200 of 250'",
                         "atMs": 390,
-                        "step": "Alice creates her vault and approves 200",
+                        "step": "Alice creates her vault and approves '200'",
                     }
                 ],
             }
@@ -192,8 +193,11 @@ class JourneyQATests(unittest.TestCase):
             "reasons = []\n"
             "for cp in data.get('checkpoints', []):\n"
             "    corpus = ' '.join(cp.get('visible_texts', [])).lower()\n"
-            "    if 'sabotaged' in cp.get('claim', '').lower() and 'sabotaged' not in corpus:\n"
+            "    claim = cp.get('claim', '').lower()\n"
+            "    if 'sabotaged' in claim and 'sabotaged' not in corpus:\n"
             "        reasons.append('sabotaged claim not present in visible texts')\n"
+            "    if 'nowhere on this screen' in claim and claim.split()[2] in corpus:\n"
+            "        reasons.append('the word the claim says is nowhere is on the screen')\n"
             "print(json.dumps({'passed': len(reasons) == 0, 'reasons': reasons}))\n"
         )
         cmd = f'"{sys.executable}" "{honest_script}"'
@@ -201,6 +205,46 @@ class JourneyQATests(unittest.TestCase):
         self.assertTrue(report["passed"])
         self.assertEqual(report["backend"], "cmd")
         self.assertTrue(report["negative_control"]["passed"])
+
+        self.assertEqual(report["judged_by"], "cmd")
+        self.assertEqual(report["unjudged"], [])
+        self.assertEqual(
+            [v["variant"] for v in report["negative_control"]["variants_tested"]],
+            ["counterfactual-claim", "hollow-step-actions", "unsupported-fluent-claim"],
+        )
+
+    def test_cmd_judge_that_misses_the_fluent_false_claim_fails_the_negative_control(self):
+        # rejects the quoted counterfactual, but not a fluent false sentence with nothing quoted in it
+        script = self.base / "shallow_judge.py"
+        script.write_text(
+            "import json, sys\n"
+            "data = json.load(sys.stdin)\n"
+            "bad = any('sabotaged' in cp.get('claim', '').lower() for cp in data.get('checkpoints', []))\n"
+            "print(json.dumps({'passed': not bad, 'reasons': ['sabotaged'] if bad else []}))\n"
+        )
+        with self.assertRaisesRegex(
+            qa.QAFailure, r"negative control FAILED \(unsupported-fluent-claim\).*rubber-stamped"
+        ):
+            qa.evaluate_bundle(self.bundle, backend="cmd", cmd_override=f'"{sys.executable}" "{script}"')
+
+    def test_cmd_judge_decides_a_claim_the_text_rules_cannot_judge(self):
+        self.journeys[0]["checkpoints"][0]["claim"] = "The spend went through"
+        self.journeys[0]["steps"][0]["checkpoints"][0]["claim"] = "The spend went through"
+        (self.bundle / "journeys.json").write_text(json.dumps(self.journeys))
+        with self.assertRaisesRegex(qa.QAFailure, "NOT JUDGED"):
+            qa.evaluate_bundle(self.bundle, backend="heuristic")
+        script = self.base / "judge.py"
+        script.write_text(
+            "import json, sys\n"
+            "data = json.load(sys.stdin)\n"
+            "bad = any(w in cp.get('claim', '').lower() for cp in data.get('checkpoints', [])\n"
+            "          for w in ('sabotaged', 'nowhere'))\n"
+            "print(json.dumps({'passed': not bad, 'reasons': ['sabotaged'] if bad else []}))\n"
+        )
+        report = qa.evaluate_bundle(self.bundle, backend="cmd", cmd_override=f'"{sys.executable}" "{script}"')
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["unjudged"], [])
+        self.assertEqual([u["claim"] for u in report["left_to_backend"]], ["The spend went through"])
 
 
 if __name__ == "__main__":
