@@ -371,5 +371,20 @@ def onClickWith (modifier : String) (h : Html msg) : Html msg := decor { pointer
 /-- A text whose words can be selected and copied (`Decor.selectable`). -/
 def selectable (h : Html msg) : Html msg := decor { selectable := true } h
 
+/-- Every identifier (`Html.identified`) anywhere in the view tree, in depth-first order. -/
+def allIds : Html msg → List String
+  | .identified i h => i :: allIds h
+  | .decorated _ h => allIds h
+  | .col cs | .row cs | .list cs | .section _ _ cs | .screen _ _ cs _ _ _
+  | .toolbar cs _ | .tabs _ _ _ _ cs | .split _ cs | .sheet _ _ cs _ _
+  | .alert _ _ cs _ | .empty _ _ _ cs | .disclosure _ _ _ cs => allIdsList cs
+  | .text .. | .button .. | .field .. | .toggle .. | .divider | .spacer
+  | .input .. | .labeled .. | .picker .. | .progress .. | .icon ..
+  | .qr .. | .share .. | .link .. | .page .. | .stepper .. => []
+where
+  allIdsList : List (Html msg) → List String
+    | [] => []
+    | c :: cs => allIds c ++ allIdsList cs
+
 end Html
 end LeanNative

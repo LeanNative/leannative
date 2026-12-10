@@ -508,6 +508,10 @@ def Find.ofJson? (j : Json) : Option Find := do
     else if let some t := s "tab" then some (.tab t)
     else if let some b := s "alert" then some (.alert b)
     else if let some l := s "button" then some (.button l)
+    else if let some l := s "field" then some (.field l)
+    else if let some l := s "toggle" then some (.toggle l)
+    else if let some l := s "picker" then some (.picker l)
+    else if let some l := s "labeled" then some (.labeled l)
     else if let some t := s "nav" then some (.nav t)
     else if (j.getObjValAs? Bool "back").toOption == some true then some .back
     else if let some p := s "text" then some (.text p)
@@ -538,10 +542,14 @@ private def buttonLabelled (l : String) (e : Elem) : Bool :=
   | .button label _ _ => label == l
   | _ => false
 
-/-- The element `f` names in the scene, if it is there now. `openPicker`: the picker whose menu the last tap
-opened, whose options are `button`s until the next tap. -/
-partial def find (sc : Scene) (openPicker : Option (List Nat)) (f : Find) : Except String (Option Target) := do
-  let elems := sc.elements
+private def isInputWire : Wire → Bool
+  | .input .. | .field .. => true
+  | _ => false
+
+/-- The element `f` names in `elems` (drawn from `sc`), if it is there now. `openPicker`: the picker whose menu
+the last tap opened, whose options are `button`s until the next tap. -/
+partial def findInElems (elems : List Elem) (sc : Scene) (openPicker : Option (List Nat)) (topLevel : Bool)
+    (f : Find) : Except String (Option Target) := do
   match f with
   | .id i =>
     if let some e := elems.find? (·.id == some i) then return some (.elem e)
@@ -552,6 +560,7 @@ partial def find (sc : Scene) (openPicker : Option (List Nat)) (f : Find) : Exce
           return some (.stepperHalf e up)
     return none
   | .tab t =>
+    unless topLevel do throw s!"a tab ({t}) cannot be looked for inside another element"
     let some bar := sc.tabs | return none
     match bar.node with
     | .tabs labels _ _ _ =>
@@ -560,20 +569,44 @@ partial def find (sc : Scene) (openPicker : Option (List Nat)) (f : Find) : Exce
       | none => return none
     | _ => return none
   | .alert b =>
+    unless topLevel do throw s!"an alert button ({b}) cannot be looked for inside another element"
     unless sc.kind == .alert do return none
     return (elems.find? (buttonLabelled b)).map .elem
   | .button l =>
     if let some p := openPicker then
-      if let some picker := elems.find? (·.path == p) then
+      if let some picker := sc.elements.find? (·.path == p) then
         if let .picker _ options _ := picker.node then
           if let some i := options.idxOf? l then return some (.pickerOption picker i)
     return (elems.find? (buttonLabelled l)).map .elem
+  | .field label =>
+    if let some e := elems.find? (fun e => match e.node with | .input _ l _ _ _ => l == label | _ => false) then
+      return some (.elem e)
+    if let some e := elems.find? (fun e => match e.node with
+      | .input _ _ p _ _ => p == label
+      | .field p _ _ => p == label
+      | _ => false) then
+      return some (.elem e)
+    return (elems.find? fun e => e.id == some label && (isInputWire e.node || e.descendants.any (isInputWire ·.node))).map .elem
+  | .toggle label =>
+    if let some e := elems.find? (fun e => match e.node with | .toggle l _ => l == label | _ => false) then
+      return some (.elem e)
+    return (elems.find? fun e => e.id == some label && match (e.control?.getD e).node with | .toggle .. => true | _ => false).map .elem
+  | .picker label =>
+    if let some e := elems.find? (fun e => match e.node with | .picker l _ _ => l == label | _ => false) then
+      return some (.elem e)
+    return (elems.find? fun e => e.id == some label && match (e.control?.getD e).node with | .picker .. => true | _ => false).map .elem
+  | .labeled label =>
+    if let some e := elems.find? (fun e => match e.node with | .labeled l _ => l == label | _ => false) then
+      return some (.elem e)
+    return (elems.find? (·.id == some label)).map .elem
   | .nav t =>
+    unless topLevel do throw s!"a navigation bar ({t}) cannot be looked for inside another element"
     return (elems.find? fun e => match e.node with
       | .screen title .. => title == t
       | .sheet title .. => title == t
       | _ => false).map .elem
   | .back =>
+    unless topLevel do throw "the back button cannot be looked for inside another element"
     -- the screen's own back, else the first button of a leading or cancel toolbar (a sheet's Close)
     if let some s := elems.find? (fun e => match e.node with | .screen _ true .. => true | _ => false) then
       return some (.back s)
@@ -588,14 +621,15 @@ partial def find (sc : Scene) (openPicker : Option (List Nat)) (f : Find) : Exce
     return (elems.find? fun e => (own e.node).any (Regex.search re ·)).map .elem
   | .inside parent child =>
     let some p := elems.find? (·.id == some parent) | return none
-    let inside := p.descendants
-    match child with
-    | .id i => return (inside.find? (·.id == some i)).map .elem
-    | .button l =>
+    if let .button l := child then
       if (l == "Increment" || l == "Decrement") && (match p.node with | .stepper .. => true | _ => false) then
         return some (.stepperHalf p (l == "Increment"))
-      return (inside.find? (buttonLabelled l)).map .elem
-    | other => throw s!"a find inside {parent} must be an id or a button, not {other.describe}"
+    findInElems p.descendants sc openPicker false child
+
+/-- The element `f` names in the scene, if it is there now. `openPicker`: the picker whose menu the last tap
+opened, whose options are `button`s until the next tap. -/
+def find (sc : Scene) (openPicker : Option (List Nat)) (f : Find) : Except String (Option Target) :=
+  findInElems sc.elements sc openPicker true f
 
 /-- Whether the target would take a touch now. -/
 def Target.enabled : Target → Bool

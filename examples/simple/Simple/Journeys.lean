@@ -1,46 +1,64 @@
 import LeanNative.Journey
 import LeanNative.Journey.Wire
+import LeanNative.Journey.English
 import Simple.App
 
-/-! # Simple's journey: what a person does with it, from Lean on the host
+/-! # Simple's journey: an inline English story driven by visible UI labels
 
     APP_DIR=examples/simple APP_ROOT=Simple SCHEME=Simple \
       UI_JOURNEY="$PWD/examples/simple/.lake/build/bin/journeys" framework/native/ci/ui-tests
 
-or, with no simulator, against the app itself (LeanNative.Journey.Wire):
+or headless against the app's own `update` and `view` (LeanNative.Journey.Wire), emitting `SPEC.md`:
 
-    LEANNATIVE_DRIVER=wire examples/simple/.lake/build/bin/journeys <evidence directory>
+    examples/simple/.lake/build/bin/journeys --spec /tmp/simple-wire
 
-Each check is against the app's own `update`, and the screenshots are the website's (CI publishes them). -/
+Every step addresses only the visible English words on screen — no parallel `Ids.lean` catalog and no raw
+`waitUntil` polling closures — while still checking outcomes against `Simple.update`. -/
 
 namespace Simple.Journeys
-open LeanNative LeanNative.Journey
+open LeanNative LeanNative.Journey LeanNative.Journey.English
 
-/-- Count, greet, take two notes and clear them; then the link, the app's one capability: `open` goes to the
-shell (on a simulator Safari comes to the front, so the app is brought back), and the status shows its answer. -/
-def tour : Journey := ⟨"tour", do
-  launch
-  waitFor "count"
-  shot "simple-launch"
-  tap "inc" (times := 3); tap "dec"
-  let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
-  waitUntil 5 s!"the count reaches {counted.count}" do return (← text "count") == s!"Count: {counted.count}"
-  type "name" "Ada"
-  waitUntil 5 "the greeting" do return (← text "greeting") == "Hello, Ada"
-  shot "simple-counter"
-  for note in ["Buy milk", "Prove it in Lean"] do
-    type "draft" note
-    tap "addNote"
-  waitFor "note-1"
-  expectEq "the first note" (← text "note-0") "Buy milk"
-  shot "simple-notes"
-  tap "clearNotes"
-  expectGone "note-0"
-  tap "openSite"
-  activate
-  let opened := update (.host (.opened true)) (update .openSite app.init)
-  try waitUntil 10 s!"the status \"{opened.status}\"" do return (← text "status") == opened.status
-  catch e => failure s!"{e}; it says \"{← text "status"}\""⟩
+/-- Count, greet, jot down two notes and clear them, then exercise the app's one shell capability (`open`). -/
+def tour : Journey :=
+  journey "Counting, greeting, notes, and opening the site"
+    "A person launches Simple, counts up and down against the Lean model, types their name, jots down two notes and clears them, and asks the shell to open leannative.com."
+    (slug := "tour")
+  where
+    step "Launching starts at Count: 0 with nobody greeted and note actions disabled" do
+      launch
+      see "Count: 0"
+      see "Greeting" is "Nobody yet"
+      isDisabled "Add"
+      isDisabled "Clear"
+      checkpoint "simple-launch" "Simple at launch showing Count: 0 and Nobody yet"
+
+    step "Tapping +1 three times and −1 once matches the pure model update and greets Ada" do
+      click "+1" (times := 3)
+      click "−1"
+      let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
+      see s!"Count: {counted.count}"
+      enter "Ada" into "Name"
+      see "Greeting" is "Hello, Ada"
+      checkpoint "simple-counter" "Counter at Count: 2 and Greeting showing Hello, Ada"
+
+    step "Adding two notes lists them in order, and Clear removes them" do
+      for item in ["Buy milk", "Prove it in Lean"] do
+        enter item into "Note"
+        click "Add"
+      see "Buy milk"
+      see "Prove it in Lean"
+      see "2 notes"
+      checkpoint "simple-notes" "Notes list showing 2 notes, Buy milk, and Prove it in Lean"
+      click "Clear"
+      seeNo "Buy milk"
+      seeNo "Prove it in Lean"
+      isDisabled "Clear"
+
+    step "Opening leannative.com asks the shell capability and reports its answer" do
+      click "leannative.com"
+      activate
+      let opened := update (.host (.opened true)) (update .openSite app.init)
+      see "Status" is opened.status
 
 end Simple.Journeys
 

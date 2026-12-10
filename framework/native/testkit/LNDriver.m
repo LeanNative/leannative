@@ -100,10 +100,26 @@ static NSArray<LNHit *> *LNFlatten(LNNode root) {
 }
 
 static NSString *LNLabelOf(LNNode n) { return LNStripped(n.label ?: @""); }
+static BOOL LNIsTextInputType(XCUIElementType t) {
+    return t == XCUIElementTypeTextField || t == XCUIElementTypeSecureTextField || t == XCUIElementTypeTextView;
+}
+static NSString *LNValueStringOf(LNNode n) {
+    return [n.value isKindOfClass:NSString.class] ? LNStripped(n.value) : @"";
+}
 static NSString *LNTextOf(LNNode n) {
+    XCUIElementType t = n.elementType;
+    if (LNIsTextInputType(t)) {
+        NSString *val = LNValueStringOf(n);
+        if (val.length) return val;
+        return [n.placeholderValue isKindOfClass:NSString.class] ? LNStripped(n.placeholderValue) : @"";
+    }
+    if (t == XCUIElementTypeButton || t == XCUIElementTypeStaticText) {
+        NSString *val = LNValueStringOf(n);
+        if (val.length) return val;
+    }
     NSString *label = LNLabelOf(n);
     if (label.length) return label;
-    return [n.value isKindOfClass:NSString.class] ? LNStripped(n.value) : @"";
+    return LNValueStringOf(n);
 }
 static BOOL LNIsIn(LNHit *h, LNNode container) { return [h.ancestors containsObject:container]; }
 
@@ -113,6 +129,8 @@ static BOOL LNIsIn(LNHit *h, LNNode container) { return [h.ancestors containsObj
 @property (nonatomic, strong) LNNode root;
 @property (nonatomic, strong) NSArray<LNHit *> *hits;
 @property (nonatomic) NSUInteger snapshots;
+- (BOOL)hitPointOf:(LNHit *)h point:(CGPoint *)point;
+- (LNHit *)coverOf:(LNHit *)h at:(CGPoint)point;
 @end
 
 @implementation LNDriver
@@ -158,26 +176,18 @@ static BOOL LNIsIn(LNHit *h, LNNode container) { return [h.ancestors containsObj
     return [self first:^BOOL(LNHit *h) { return [h.node.identifier isEqualToString:identifier]; }];
 }
 
-/// The element `find` names in the current snapshot, and a name for it in errors; nil when it is not there.
-/// `*known` is NO for a find this driver does not understand.
-- (LNHit *)find:(NSDictionary *)find name:(NSString **)name known:(BOOL *)known {
+/// The element `find` names in the current snapshot (inside `container` when non-nil), and a name for it in
+/// errors; nil when it is not there. `*known` is NO for a find this driver does not understand.
+- (LNHit *)findIn:(LNNode)container spec:(NSDictionary *)find name:(NSString **)name known:(BOOL *)known {
     *known = YES;
-    if ([find[@"in"] isKindOfClass:NSString.class]) {
-        NSString *what = [find[@"id"] isKindOfClass:NSString.class] ? find[@"id"]
-                       : [find[@"button"] isKindOfClass:NSString.class] ? [NSString stringWithFormat:@"the button %@", find[@"button"]] : find.description;
-        *name = [NSString stringWithFormat:@"%@ in %@", what, find[@"in"]];
-        LNHit *parent = [self byIdentifier:find[@"in"]];
-        if (!parent) return nil;
-        if ([find[@"id"] isKindOfClass:NSString.class])
-            return [self firstIn:parent.node matching:^BOOL(LNHit *h) { return [h.node.identifier isEqualToString:find[@"id"]]; }];
-        if ([find[@"button"] isKindOfClass:NSString.class])
-            return [self firstIn:parent.node matching:^BOOL(LNHit *h) {
-                return h.node.elementType == XCUIElementTypeButton && [LNLabelOf(h.node) isEqualToString:find[@"button"]]; }];
-        *known = NO;
-        return nil;
+    LNHit *(^pick)(BOOL (^)(LNHit *)) = ^LNHit *(BOOL (^match)(LNHit *)) {
+        return container ? [self firstIn:container matching:match] : [self first:match];
+    };
+    if ([find[@"id"] isKindOfClass:NSString.class]) {
+        *name = find[@"id"];
+        return pick(^BOOL(LNHit *h) { return [h.node.identifier isEqualToString:find[@"id"]]; });
     }
-    if ([find[@"id"] isKindOfClass:NSString.class]) { *name = find[@"id"]; return [self byIdentifier:find[@"id"]]; }
-    if ([find[@"tab"] isKindOfClass:NSString.class]) {
+    if (!container && [find[@"tab"] isKindOfClass:NSString.class]) {
         NSString *title = find[@"tab"];
         *name = [NSString stringWithFormat:@"the %@ tab", title];
         BOOL (^titled)(LNHit *) = ^BOOL(LNHit *h) {
@@ -189,7 +199,7 @@ static BOOL LNIsIn(LNHit *h, LNNode container) { return [h.ancestors containsObj
         if (bar) return [self firstIn:bar.node matching:titled];
         return [self first:titled];
     }
-    if ([find[@"alert"] isKindOfClass:NSString.class]) {
+    if (!container && [find[@"alert"] isKindOfClass:NSString.class]) {
         *name = [NSString stringWithFormat:@"the alert's %@", find[@"alert"]];
         LNHit *alert = [self first:^BOOL(LNHit *h) { return h.node.elementType == XCUIElementTypeAlert; }];
         if (!alert) return nil;
@@ -197,18 +207,72 @@ static BOOL LNIsIn(LNHit *h, LNNode container) { return [h.ancestors containsObj
             return h.node.elementType == XCUIElementTypeButton && [LNLabelOf(h.node) isEqualToString:find[@"alert"]]; }];
     }
     if ([find[@"button"] isKindOfClass:NSString.class]) {
-        *name = [NSString stringWithFormat:@"the button %@", find[@"button"]];
-        return [self first:^BOOL(LNHit *h) {
-            return h.node.elementType == XCUIElementTypeButton && [LNLabelOf(h.node) isEqualToString:find[@"button"]]; }];
+        NSString *target = find[@"button"];
+        *name = [NSString stringWithFormat:@"the button %@", target];
+        // when a picker's UIMenu is open over the screen, prefer the uncovered button in front
+        LNHit *uncovered = pick(^BOOL(LNHit *h) {
+            if (h.node.elementType != XCUIElementTypeButton || ![LNLabelOf(h.node) isEqualToString:target]) return NO;
+            CGPoint p;
+            return [self hitPointOf:h point:&p] && ![self coverOf:h at:p];
+        });
+        if (uncovered) return uncovered;
+        return pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeButton && [LNLabelOf(h.node) isEqualToString:target]; });
     }
-    if ([find[@"nav"] isKindOfClass:NSString.class]) {
+    if ([find[@"field"] isKindOfClass:NSString.class]) {
+        NSString *target = find[@"field"];
+        *name = [NSString stringWithFormat:@"the %@ field", target];
+        LNHit *byLabel = pick(^BOOL(LNHit *h) {
+            return LNIsTextInputType(h.node.elementType) && [LNLabelOf(h.node) isEqualToString:target]; });
+        if (byLabel) return byLabel;
+        LNHit *byPlaceholder = pick(^BOOL(LNHit *h) {
+            NSString *ph = [h.node.placeholderValue isKindOfClass:NSString.class] ? LNStripped(h.node.placeholderValue) : @"";
+            return LNIsTextInputType(h.node.elementType) && [ph isEqualToString:target];
+        });
+        if (byPlaceholder) return byPlaceholder;
+        return pick(^BOOL(LNHit *h) {
+            return LNIsTextInputType(h.node.elementType) && [h.node.identifier isEqualToString:target]; });
+    }
+    if ([find[@"toggle"] isKindOfClass:NSString.class]) {
+        NSString *target = find[@"toggle"];
+        *name = [NSString stringWithFormat:@"the %@ toggle", target];
+        LNHit *byLabel = pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeSwitch && [LNLabelOf(h.node) isEqualToString:target]; });
+        if (byLabel) return byLabel;
+        return pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeSwitch && [h.node.identifier isEqualToString:target]; });
+    }
+    if ([find[@"picker"] isKindOfClass:NSString.class]) {
+        NSString *target = find[@"picker"];
+        *name = [NSString stringWithFormat:@"the %@ picker", target];
+        LNHit *byLabel = pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeButton && [LNLabelOf(h.node) isEqualToString:target]; });
+        if (byLabel) return byLabel;
+        return pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeButton && [h.node.identifier isEqualToString:target]; });
+    }
+    if ([find[@"labeled"] isKindOfClass:NSString.class]) {
+        NSString *target = find[@"labeled"];
+        *name = target;
+        LNHit *byPair = pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeStaticText && [h.node.value isKindOfClass:NSString.class] &&
+                   [LNLabelOf(h.node) isEqualToString:target];
+        });
+        if (byPair) return byPair;
+        LNHit *byLabel = pick(^BOOL(LNHit *h) {
+            return h.node.elementType == XCUIElementTypeStaticText && [LNLabelOf(h.node) isEqualToString:target];
+        });
+        if (byLabel) return byLabel;
+        return pick(^BOOL(LNHit *h) { return [h.node.identifier isEqualToString:target]; });
+    }
+    if (!container && [find[@"nav"] isKindOfClass:NSString.class]) {
         NSString *title = find[@"nav"];
         *name = [NSString stringWithFormat:@"the %@ navigation bar", title];
         return [self first:^BOOL(LNHit *h) {
             return h.node.elementType == XCUIElementTypeNavigationBar &&
                    ([h.node.identifier isEqualToString:title] || [LNLabelOf(h.node) isEqualToString:title]); }];
     }
-    if ([find[@"back"] isEqual:@YES]) {
+    if (!container && [find[@"back"] isEqual:@YES]) {
         // the navigation bar's first button; where a layout floats back outside any bar (iOS 27's iPhone Duo,
         // its tabs in a sidebar), the system's back button wherever it is
         *name = @"the back button";
@@ -223,13 +287,37 @@ static BOOL LNIsIn(LNHit *h, LNNode container) { return [h.ancestors containsObj
         *name = [NSString stringWithFormat:@"a text matching %@", find[@"text"]];
         NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:find[@"text"] options:0 error:nil];
         if (!re) { *known = NO; return nil; }
-        return [self first:^BOOL(LNHit *h) {
+        return pick(^BOOL(LNHit *h) {
             NSString *label = LNLabelOf(h.node);
-            return label.length && [re firstMatchInString:label options:0 range:NSMakeRange(0, label.length)] != nil; }];
+            if (label.length && [re firstMatchInString:label options:0 range:NSMakeRange(0, label.length)] != nil) return YES;
+            NSString *val = LNValueStringOf(h.node);
+            return val.length && [re firstMatchInString:val options:0 range:NSMakeRange(0, val.length)] != nil;
+        });
     }
     *name = [NSString stringWithFormat:@"%@", find];
     *known = NO;
     return nil;
+}
+
+- (LNHit *)find:(NSDictionary *)find name:(NSString **)name known:(BOOL *)known {
+    *known = YES;
+    if ([find[@"in"] isKindOfClass:NSString.class]) {
+        NSString *parentId = find[@"in"];
+        NSMutableDictionary *inner = [find mutableCopy];
+        [inner removeObjectForKey:@"in"];
+        NSString *innerName = nil;
+        LNHit *parent = [self byIdentifier:parentId];
+        if (!parent) {
+            // validate `inner` even when `parent` has not appeared yet
+            [self findIn:self.root spec:inner name:&innerName known:known];
+            *name = [NSString stringWithFormat:@"%@ in %@", innerName ?: inner.description, parentId];
+            return nil;
+        }
+        LNHit *hit = [self findIn:parent.node spec:inner name:&innerName known:known];
+        *name = [NSString stringWithFormat:@"%@ in %@", innerName ?: inner.description, parentId];
+        return hit;
+    }
+    return [self findIn:nil spec:find name:name known:known];
 }
 
 // -- geometry ---------------------------------------------------------------------------------------------
@@ -619,6 +707,9 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
         LNHit *h = [self appear:find name:&name known:&known until:[NSDate dateWithTimeIntervalSinceNow:MAX(0, timeout)]];
         if (!known) return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"%@: no such element (%@)", op, name]};
         if (!h) return [self refuse:[NSString stringWithFormat:@"%@ does not appear within %.0f s", name, timeout]];
+        if ([find[@"labeled"] isKindOfClass:NSString.class] && [LNLabelOf(h.node) isEqualToString:find[@"labeled"]]) {
+            return @{@"ok": @YES, @"text": LNValueStringOf(h.node)};
+        }
         return @{@"ok": @YES, @"text": LNTextOf(h.node)};
     }
     if ([op isEqualToString:@"state"]) {

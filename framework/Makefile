@@ -10,7 +10,7 @@ BIN  := lean/.lake/build/bin
 .PHONY: build axioms protocol native-support release scripts check
 
 build:
-	cd lean && lake build && lake build LeanNative.Journey LeanNative.Journey.Wire LeanNative.TagDeriving
+	cd lean && lake build && lake build LeanNative.Journey LeanNative.Journey.Wire LeanNative.Journey.English LeanNative.TagDeriving
 
 axioms:
 	scripts/check-axioms.sh lean LeanNative/Proofs.lean
@@ -36,10 +36,10 @@ protocol:
 # runtime itself (Native.runtime) with a `perform` that throws, and the record a run keeps.
 native-support:
 	cd lean && lake build background-run-test clients-test effect-scope-test manifest-test regex-test html-test \
-	  native-runtime-test record-test \
+	  native-runtime-test record-test english-journey-test \
 	  && .lake/build/bin/background-run-test && .lake/build/bin/clients-test && .lake/build/bin/effect-scope-test \
 	  && .lake/build/bin/manifest-test && .lake/build/bin/regex-test && .lake/build/bin/html-test \
-	  && .lake/build/bin/native-runtime-test && .lake/build/bin/record-test
+	  && .lake/build/bin/native-runtime-test && .lake/build/bin/record-test && .lake/build/bin/english-journey-test
 
 # The release tool (LeanNativeRelease) against openssl, plutil, codesign and clang on this Mac: tokens, the
 # policy, a small signed app through the bundle checks, and every App Store Connect step but `upload` against

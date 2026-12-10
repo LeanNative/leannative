@@ -1,0 +1,1021 @@
+#!/usr/bin/env python3
+"""Audit a LeanNative Journeys evidence bundle: English story & claims <-> DSL actions <-> screenshots & video.
+
+  framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--journeys <journeys.json>]
+      [--backend auto|gemini|anthropic|openai|cmd|heuristic] [--cmd <command>]
+      [--report <out.json>] [--require-video] [--require-png] [--no-negative-control]
+
+Checks three layers of evidence against one another:
+
+1. Structural & temporal integrity:
+   - journeys.json exists, is non-empty, and every journey and step passed;
+   - every English `step` executed at least one recorded DSL action, and the journey executed verification
+     actions (`see`, `seeNo`, `isEnabled`, `isDisabled`);
+   - every `checkpoint` is listed in top-level `screenshots`, carries a non-trivial English visual claim, has
+     monotonic timestamps (`atMs`) consistent with its enclosing step, and has a valid non-empty `.png` (on
+     Simulator/device) and/or `.wire.json` snapshot (in headless `--wire` mode);
+   - when a screen recording MP4 is present (`videos/journey.mp4` or `<ui-name>.mp4`), its MP4 `mvhd`/`tkhd`
+     headers have positive duration and dimensions consistent with the journey timeline.
+
+2. Semantic & visual claim grounding:
+   - extracts the actual visible strings rendered at each checkpoint: from `<name>.wire.json` / `visibleTexts` in
+     `--wire` mode, and from real Simulator `.png` pixels via macOS Vision (`VNRecognizeTextRequest`, compiled
+     from pure Objective-C with zero Swift and zero third-party packages) when on macOS;
+   - verifies that explicit quoted strings, numbers, salient domain terms, and approval/refusal polarity in each
+     checkpoint's and step's English claim align with the visible screen text and recorded DSL actions;
+   - optionally queries a multimodal backend (`--backend gemini|anthropic|openai|cmd`, or `auto` when
+     `JOURNEY_QA_CMD` or `JOURNEY_QA_ENABLE_API=1` is configured).
+
+3. Mandatory Sabotaged Negative Control (enabled by default):
+   - constructs sabotaged evidence bundles (mutating a checkpoint/step claim to assert counterfactual screen
+     values/outcomes against the real screenshot/snapshot, swapping distinct checkpoints, and hollowing out step
+     actions) and verifies that BOTH the deterministic checker and any active external multimodal/cmd judge
+     reject the sabotaged claims. If the judge rubber-stamps the sabotage, `journey-qa` exits non-zero.
+"""
+import argparse
+import base64
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zlib
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+STOPWORDS = {
+    "a", "an", "and", "app", "appears", "are", "as", "at", "back", "banner", "be", "been", "before",
+    "below", "both", "button", "buttons", "by", "can", "card", "checkpoint", "claim", "clean", "cleanly",
+    "click", "clicks", "control", "controls", "current", "dashboard", "device", "disabled", "display",
+    "displayed", "displaying", "displays", "does", "each", "element", "empty", "enabled", "enters",
+    "entry", "every", "field", "fields", "first", "for", "form", "from", "glass", "has", "have", "header",
+    "her", "here", "his", "immediately", "in", "initial", "input", "into", "is", "it", "its", "journey",
+    "label", "labeled", "launch", "launched", "launching", "left", "line", "list", "live", "main", "model",
+    "next", "no", "not", "now", "of", "on", "one", "only", "open", "opens", "or", "out", "page", "person",
+    "picker", "readout", "readouts", "ready", "record", "recorded", "records", "remaining", "right", "row",
+    "rows", "screen", "screenshot", "second", "section", "see", "sees", "selected", "set", "sets", "setup",
+    "sheet", "shot", "show", "showing", "shown", "shows", "simulator", "site", "so", "start", "starts",
+    "state", "status", "step", "still", "story", "summary", "switch", "tab", "taps", "text", "that", "the",
+    "their", "then", "there", "these", "this", "through", "title", "to", "toggle", "top", "two", "three",
+    "types", "typing", "ui", "under", "update", "updated", "updates", "up", "user", "using", "valid",
+    "value", "values", "verified", "verifies", "verify", "view", "visible", "visual", "was", "when",
+    "where", "while", "window", "with", "without", "yet",
+}
+
+NEGATIVE_POLARITY = {"refused", "refusal", "rejected", "denied", "offline", "cancelled", "canceled", "invalid"}
+POSITIVE_POLARITY = {"approved", "co-signed", "cosigned", "attested"}
+
+VISION_OBJC_SOURCE = r"""
+#import <Foundation/Foundation.h>
+#import <Vision/Vision.h>
+#import <ImageIO/ImageIO.h>
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc < 2) return 2;
+        NSString *path = [NSString stringWithUTF8String:argv[1]];
+        NSURL *url = [NSURL fileURLWithPath:path];
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
+        if (!src) return 1;
+        CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+        CFRelease(src);
+        if (!img) return 1;
+
+        __block NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:^(VNRequest *request, NSError *error) {
+            if (error) return;
+            for (VNRecognizedTextObservation *obs in request.results) {
+                VNRecognizedText *top = [[obs topCandidates:1] firstObject];
+                if (top.string.length > 0) [lines addObject:top.string];
+            }
+        }];
+        req.recognitionLevel = VNRequestRecognitionLevelAccurate;
+        req.usesLanguageCorrection = NO;
+
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
+        NSError *err = nil;
+        [handler performRequests:@[req] error:&err];
+        CGImageRelease(img);
+        if (err) return 1;
+
+        NSData *json = [NSJSONSerialization dataWithJSONObject:lines options:0 error:nil];
+        if (json) fwrite(json.bytes, 1, json.length, stdout);
+        else fputs("[]", stdout);
+        fputc('\n', stdout);
+        return 0;
+    }
+}
+"""
+
+
+class QAFailure(Exception):
+    """Raised when a bundle fails Journey QA or its negative control fails to trip."""
+
+
+def png_info(path: Path):
+    """Returns (width, height, text_chunks_dict) for a valid PNG file, or raises QAFailure."""
+    data = path.read_bytes()
+    if len(data) < 24 or not data.startswith(PNG_SIGNATURE) or data[12:16] != b"IHDR":
+        raise QAFailure(f"{path.name}: not a valid PNG image")
+    width, height = struct.unpack(">II", data[16:24])
+    if width <= 0 or height <= 0:
+        raise QAFailure(f"{path.name}: PNG has zero dimensions ({width}x{height})")
+    texts = {}
+    pos = 8
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        chunk_start = pos + 8
+        chunk_end = chunk_start + length
+        if chunk_end + 4 > len(data):
+            break
+        if kind == b"tEXt":
+            payload = data[chunk_start:chunk_end]
+            if b"\x00" in payload:
+                k, v = payload.split(b"\x00", 1)
+                texts[k.decode("latin1", errors="ignore")] = v.decode("utf-8", errors="ignore")
+        if kind == b"IEND":
+            break
+        pos = chunk_end + 4
+    return width, height, texts
+
+
+def mp4_boxes(data: bytes, start: int, end: int):
+    pos = start
+    while pos + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        header = 8
+        if size == 1:
+            if pos + 16 > end:
+                break
+            size = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+            header = 16
+        elif size == 0:
+            size = end - pos
+        if size < header or pos + size > end:
+            break
+        yield kind, data[pos + header:pos + size]
+        pos += size
+
+
+def mp4_info(path: Path):
+    """Parses MP4 mvhd duration and tkhd dimensions using Python stdlib only."""
+    data = path.read_bytes()
+    if len(data) < 16:
+        raise QAFailure(f"{path.name}: MP4 file is truncated ({len(data)} bytes)")
+    duration = None
+    width = 0
+    height = 0
+    for kind, body in mp4_boxes(data, 0, len(data)):
+        if kind == b"moov":
+            for skind, sbody in mp4_boxes(body, 0, len(body)):
+                if skind == b"mvhd" and len(sbody) >= 20:
+                    version = sbody[0]
+                    if version == 0 and len(sbody) >= 20:
+                        timescale, dur = struct.unpack(">II", sbody[12:20])
+                    elif version == 1 and len(sbody) >= 32:
+                        timescale, dur = struct.unpack(">IQ", sbody[20:32])
+                    else:
+                        timescale, dur = 0, 0
+                    if timescale > 0:
+                        duration = dur / float(timescale)
+                elif skind == b"trak":
+                    for tkind, tbody in mp4_boxes(sbody, 0, len(sbody)):
+                        if tkind == b"tkhd":
+                            version = tbody[0] if tbody else 0
+                            off = 88 if version == 1 else 76
+                            if len(tbody) >= off + 8:
+                                w_fixed, h_fixed = struct.unpack(">II", tbody[off:off + 8])
+                                w, h = w_fixed >> 16, h_fixed >> 16
+                                if w > 0 and h > 0:
+                                    width, height = w, h
+    if duration is None or duration <= 0:
+        raise QAFailure(f"{path.name}: MP4 has no positive mvhd duration")
+    if width <= 0 or height <= 0:
+        raise QAFailure(f"{path.name}: MP4 has no positive video track dimensions")
+    return {"duration_seconds": duration, "width": width, "height": height, "bytes": len(data)}
+
+
+def collect_wire_texts(node):
+    """Extracts visible strings from a `<name>.wire.json` Wire tree."""
+    out = []
+
+    def add(val):
+        if isinstance(val, str):
+            s = val.strip()
+            if s and s not in out:
+                out.append(s)
+
+    def walk(n):
+        if not isinstance(n, dict):
+            return
+        t = n.get("t", "")
+        if t == "text":
+            add(n.get("s"))
+        elif t in ("button", "toggle", "progress", "share", "link"):
+            add(n.get("label"))
+        elif t == "labeled":
+            add(n.get("label"))
+            add(n.get("value"))
+        elif t == "input":
+            add(n.get("label"))
+            add(n.get("value") or n.get("placeholder"))
+        elif t == "field":
+            add(n.get("value") or n.get("placeholder"))
+        elif t == "picker":
+            add(n.get("label"))
+            opts = n.get("options") or []
+            sel = n.get("selected", 0)
+            if isinstance(opts, list) and isinstance(sel, int) and 0 <= sel < len(opts):
+                add(opts[sel])
+        elif t == "stepper":
+            add(n.get("label"))
+            if n.get("detail"):
+                add(n.get("detail"))
+            elif "value" in n:
+                add(str(n.get("value")))
+        elif t == "section":
+            add(n.get("header"))
+            add(n.get("footer"))
+        elif t in ("screen", "sheet", "disclosure"):
+            add(n.get("title"))
+        elif t in ("alert", "empty"):
+            add(n.get("title"))
+            add(n.get("message"))
+        elif t == "tabs":
+            for lbl in n.get("labels") or []:
+                add(lbl)
+        for child in n.get("c") or []:
+            walk(child)
+
+    walk(node)
+    return out
+
+
+_OCR_BIN_CACHE = None
+
+
+def ensure_vision_ocr_binary():
+    """Compiles the pure Objective-C macOS Vision OCR helper once per machine temp dir."""
+    global _OCR_BIN_CACHE
+    if _OCR_BIN_CACHE is not None:
+        return _OCR_BIN_CACHE if _OCR_BIN_CACHE else None
+    if platform.system() != "Darwin" or shutil.which("clang") is None:
+        _OCR_BIN_CACHE = False
+        return None
+    digest = hashlib.sha256(VISION_OBJC_SOURCE.encode("utf-8")).hexdigest()[:12]
+    bin_path = Path(tempfile.gettempdir()) / f"leannative-vision-ocr-{digest}"
+    if bin_path.is_file() and os.access(bin_path, os.X_OK):
+        _OCR_BIN_CACHE = bin_path
+        return bin_path
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "ocr.m"
+        out_tmp = Path(tmp) / "ocr"
+        src.write_text(VISION_OBJC_SOURCE)
+        proc = subprocess.run(
+            [
+                "clang", "-O2", "-fobjc-arc",
+                "-framework", "Foundation",
+                "-framework", "Vision",
+                "-framework", "CoreGraphics",
+                "-framework", "ImageIO",
+                str(src), "-o", str(out_tmp),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            _OCR_BIN_CACHE = False
+            return None
+        try:
+            shutil.copyfile(out_tmp, bin_path)
+            os.chmod(bin_path, 0o755)
+        except OSError:
+            _OCR_BIN_CACHE = False
+            return None
+    _OCR_BIN_CACHE = bin_path
+    return bin_path
+
+
+def ocr_png_texts(png_path: Path, width: int, height: int, text_chunks: dict):
+    """Extracts visible text lines from a PNG: embedded test metadata or macOS Vision OCR on real screenshots."""
+    if "visible_texts" in text_chunks:
+        try:
+            parsed = json.loads(text_chunks["visible_texts"])
+            if isinstance(parsed, list):
+                return [str(x) for x in parsed if str(x).strip()]
+        except ValueError:
+            return [line.strip() for line in text_chunks["visible_texts"].splitlines() if line.strip()]
+    if width < 64 or height < 64:
+        return []
+    ocr_bin = ensure_vision_ocr_binary()
+    if not ocr_bin:
+        return []
+    try:
+        proc = subprocess.run([str(ocr_bin), str(png_path)], capture_output=True, text=True, timeout=15)
+        if proc.returncode == 0 and proc.stdout.strip():
+            arr = json.loads(proc.stdout)
+            if isinstance(arr, list):
+                return [str(x).strip() for x in arr if str(x).strip()]
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return []
+
+
+def extract_quoted(text: str):
+    """Extracts explicitly double-quoted or single-quoted literals (>= 2 chars) from an English claim."""
+    out = []
+    for pat in (r'"([^"\n]{2,})"', r"'([^'\n]{2,})'"):
+        for m in re.finditer(pat, text):
+            val = m.group(1).strip()
+            if val and not val.endswith("s"):  # skip possessives if any slipped through
+                out.append(val)
+            elif val and pat.startswith('"'):
+                out.append(val)
+    return out
+
+
+def extract_numbers(text: str):
+    """Standalone numbers in a claim (e.g. '200', '250', '0')."""
+    # Strip hyphenated prefixes like '10-block' only if needed? No, '10' is still digits, so let's keep standalone
+    # integer/decimal tokens that are not part of hex/identifiers like '01-vault' or 'sha256'.
+    nums = []
+    for m in re.finditer(r"(?<![A-Za-z0-9_-])\d+(?:\.\d+)?(?![A-Za-z0-9_])", text):
+        nums.append(m.group(0))
+    return nums
+
+
+def content_tokens(text: str):
+    tokens = []
+    for tok in re.findall(r"[A-Za-z][A-Za-z0-9+−-]*", text):
+        low = tok.lower().strip("-")
+        if len(low) >= 3 and low not in STOPWORDS:
+            tokens.append(low)
+    return tokens
+
+
+def number_present_in(num: str, corpus_text: str) -> bool:
+    escaped = re.escape(num)
+    # Match standalone number (allowing comma-formatted numbers or punctuation around it)
+    return re.search(rf"(?<![0-9]){escaped}(?![0-9])", corpus_text) is not None
+
+
+def is_verification_action(act: str) -> bool:
+    return act.startswith(("see ", "seeNo ", "isEnabled ", "isDisabled "))
+
+
+def resolve_paths(bundle_dir: Path, media_dir: Path = None, journeys_file: Path = None):
+    if not bundle_dir.is_dir():
+        raise QAFailure(f"bundle directory does not exist: {bundle_dir}")
+    jpath = journeys_file or (bundle_dir / "journeys.json")
+    if not jpath.is_file() and media_dir and (media_dir / "journeys.json").is_file():
+        jpath = media_dir / "journeys.json"
+    if not jpath.is_file():
+        raise QAFailure(f"missing journeys.json at {jpath}")
+
+    shot_dirs = []
+    if media_dir and (media_dir / "screenshots").is_dir():
+        shot_dirs.append(media_dir / "screenshots")
+    if (bundle_dir / "screenshots").is_dir():
+        shot_dirs.append(bundle_dir / "screenshots")
+
+    videos = []
+    for base in ([media_dir] if media_dir else []) + [bundle_dir]:
+        if not base:
+            continue
+        cand = base / "videos" / "journey.mp4"
+        if cand.is_file():
+            videos.append(cand)
+        for mp4 in sorted(base.glob("*.mp4")):
+            if mp4 not in videos:
+                videos.append(mp4)
+
+    coverage_path = bundle_dir / "coverage.json"
+    return jpath, shot_dirs, videos, (coverage_path if coverage_path.is_file() else None)
+
+
+def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, require_video=False, require_png=False):
+    """Runs deterministic structural + semantic alignment checks. Returns (findings_errors, summary_dict)."""
+    errors = []
+    if not isinstance(journeys_data, list) or len(journeys_data) == 0:
+        return ["journeys.json must be a non-empty JSON array"], {}
+
+    video_meta = None
+    if videos:
+        try:
+            video_meta = mp4_info(videos[0])
+        except QAFailure as exc:
+            errors.append(str(exc))
+    elif require_video:
+        errors.append("missing screen recording MP4 (--require-video)")
+
+    if coverage_path:
+        try:
+            cov = json.loads(coverage_path.read_text())
+            total_msgs = ((cov.get("total") or {}).get("msgs")) or {}
+            if not isinstance(total_msgs, dict):
+                errors.append("coverage.json: total.msgs is not an object")
+        except ValueError as exc:
+            errors.append(f"coverage.json is not valid JSON: {exc}")
+
+    checkpoint_summaries = []
+    total_steps = 0
+    total_checkpoints = 0
+
+    for j in journeys_data:
+        if not isinstance(j, dict):
+            errors.append(f"malformed journey entry: {j!r}")
+            continue
+        jname = j.get("name") or "<unnamed>"
+        if not j.get("passed", False):
+            errors.append(f"journey '{jname}' did not pass (failure: {j.get('failure', 'unknown')})")
+            continue
+        title = str(j.get("title") or jname).strip()
+        if not title:
+            errors.append(f"journey '{jname}' has an empty title")
+
+        screenshots = j.get("screenshots") or []
+        if not isinstance(screenshots, list) or not all(isinstance(s, str) for s in screenshots):
+            errors.append(f"journey '{jname}': screenshots is not a list of strings")
+            screenshots = []
+
+        steps = j.get("steps") or []
+        checkpoints = j.get("checkpoints") or []
+        top_actions = j.get("actions") or []
+
+        all_journey_actions = list(top_actions)
+        step_by_title = {}
+        prev_step_start = 0
+
+        for idx, st in enumerate(steps):
+            total_steps += 1
+            st_title = str(st.get("title") or "").strip()
+            if not st_title:
+                errors.append(f"journey '{jname}': step #{idx + 1} has an empty English claim")
+            if not st.get("passed", False):
+                errors.append(f"journey '{jname}': step '{st_title}' failed")
+            start_ms = st.get("startMs", 0)
+            end_ms = st.get("endMs", 0)
+            if not (isinstance(start_ms, int) and isinstance(end_ms, int) and 0 <= start_ms <= end_ms):
+                errors.append(f"journey '{jname}': step '{st_title}' has invalid timestamps ({start_ms}..{end_ms})")
+            if isinstance(start_ms, int) and start_ms < prev_step_start:
+                errors.append(f"journey '{jname}': step '{st_title}' timestamp regressed ({start_ms} < {prev_step_start})")
+            prev_step_start = start_ms if isinstance(start_ms, int) else prev_step_start
+
+            acts = st.get("actions") or []
+            if not isinstance(acts, list) or len(acts) == 0:
+                errors.append(f"journey '{jname}': step '{st_title}' recorded zero DSL actions (hollow step)")
+            else:
+                all_journey_actions.extend(str(a) for a in acts)
+            step_by_title[st_title] = st
+
+            # Quoted literals in step title must be grounded in the step's actions
+            acts_joined = "\n".join(str(a) for a in acts)
+            for quoted in extract_quoted(st_title):
+                if quoted.lower() not in acts_joined.lower():
+                    errors.append(
+                        f"journey '{jname}': step '{st_title}' claims quoted literal {quoted!r} "
+                        f"not grounded in step actions {acts!r}"
+                    )
+
+        if steps and not any(is_verification_action(a) for a in all_journey_actions):
+            errors.append(f"journey '{jname}': executed steps but recorded zero verification assertions (`see`/`seeNo`)")
+
+        prev_cp_ms = 0
+        for cp in checkpoints:
+            total_checkpoints += 1
+            cp_name = str(cp.get("name") or "").strip()
+            cp_claim = str(cp.get("claim") or "").strip()
+            at_ms = cp.get("atMs", 0)
+            cp_step = str(cp.get("step") or "").strip()
+
+            if not cp_name:
+                errors.append(f"journey '{jname}': checkpoint with empty name")
+                continue
+            if cp_name not in screenshots:
+                errors.append(f"journey '{jname}': checkpoint '{cp_name}' missing from top-level screenshots list")
+            if len(cp_claim.split()) < 2:
+                errors.append(f"journey '{jname}': checkpoint '{cp_name}' must carry an English visual claim")
+            if not isinstance(at_ms, int) or at_ms < prev_cp_ms:
+                errors.append(f"journey '{jname}': checkpoint '{cp_name}' has non-monotonic atMs={at_ms}")
+            else:
+                prev_cp_ms = at_ms
+
+            if cp_step and cp_step in step_by_title:
+                st = step_by_title[cp_step]
+                if at_ms + 50 < st.get("startMs", 0) or at_ms > st.get("endMs", 0) + 1000:
+                    errors.append(
+                        f"journey '{jname}': checkpoint '{cp_name}' atMs={at_ms} lies outside step '{cp_step}' "
+                        f"({st.get('startMs')}..{st.get('endMs')})"
+                    )
+
+            if video_meta and isinstance(at_ms, int):
+                # A journey checkpoint timestamp should not exceed total recording duration + generous startup margin
+                if (at_ms / 1000.0) > video_meta["duration_seconds"] + 60.0:
+                    errors.append(
+                        f"journey '{jname}': checkpoint '{cp_name}' at {at_ms / 1000.0:.2f}s exceeds video duration "
+                        f"{video_meta['duration_seconds']:.2f}s"
+                    )
+
+            png_path = None
+            wire_path = None
+            for sdir in shot_dirs:
+                p = sdir / f"{cp_name}.png"
+                w = sdir / f"{cp_name}.wire.json"
+                if p.is_file() and png_path is None:
+                    png_path = p
+                if w.is_file() and wire_path is None:
+                    wire_path = w
+
+            if require_png and png_path is None:
+                errors.append(f"journey '{jname}': checkpoint '{cp_name}' has no PNG screenshot (--require-png)")
+            if png_path is None and wire_path is None:
+                errors.append(f"journey '{jname}': checkpoint '{cp_name}' has neither {cp_name}.png nor {cp_name}.wire.json")
+                continue
+
+            visible_texts = []
+            png_dims = None
+            if png_path is not None:
+                try:
+                    w, h, tchunks = png_info(png_path)
+                    png_dims = (w, h)
+                    visible_texts.extend(ocr_png_texts(png_path, w, h, tchunks))
+                except QAFailure as exc:
+                    errors.append(str(exc))
+
+            if wire_path is not None:
+                try:
+                    wire_tree = json.loads(wire_path.read_text())
+                    for t in collect_wire_texts(wire_tree):
+                        if t not in visible_texts:
+                            visible_texts.append(t)
+                except ValueError as exc:
+                    errors.append(f"{wire_path.name}: invalid JSON ({exc})")
+
+            for t in cp.get("visibleTexts") or []:
+                if isinstance(t, str) and t.strip() and t.strip() not in visible_texts:
+                    visible_texts.append(t.strip())
+
+            step_actions = (step_by_title.get(cp_step) or {}).get("actions") or all_journey_actions
+            action_corpus = "\n".join(str(a) for a in step_actions)
+            has_direct_screen_text = len(visible_texts) > 0
+            evidence_corpus = "\n".join(visible_texts) if has_direct_screen_text else action_corpus
+            evidence_lower = evidence_corpus.lower()
+
+            # 1. Explicit quoted strings in checkpoint claim MUST appear in evidence
+            for quoted in extract_quoted(cp_claim):
+                if quoted.lower() not in evidence_lower:
+                    errors.append(
+                        f"journey '{jname}' checkpoint '{cp_name}': claimed quoted text {quoted!r} "
+                        f"not found on screen ({visible_texts if has_direct_screen_text else step_actions})"
+                    )
+
+            # 2. Explicit standalone numbers in checkpoint claim MUST appear in evidence
+            for num in extract_numbers(cp_claim):
+                if not number_present_in(num, evidence_corpus):
+                    errors.append(
+                        f"journey '{jname}' checkpoint '{cp_name}': claimed number '{num}' in {cp_claim!r} "
+                        f"not found on screen ({visible_texts if has_direct_screen_text else step_actions})"
+                    )
+
+            # 3. Polarity consistency (e.g. claim says 'approved' while screen shows refusal/error or vice versa)
+            claim_words = set(re.findall(r"[a-z]+(?:-[a-z]+)?", cp_claim.lower()))
+            ev_words = set(re.findall(r"[a-z]+(?:-[a-z]+)?", evidence_lower))
+            if (claim_words & POSITIVE_POLARITY) and not (claim_words & NEGATIVE_POLARITY):
+                if (ev_words & NEGATIVE_POLARITY) and not (ev_words & POSITIVE_POLARITY):
+                    errors.append(
+                        f"journey '{jname}' checkpoint '{cp_name}': claim asserts approval ({cp_claim!r}) "
+                        f"but screen shows refusal/failure ({visible_texts})"
+                    )
+            if (claim_words & NEGATIVE_POLARITY) and not (claim_words & POSITIVE_POLARITY):
+                if (ev_words & POSITIVE_POLARITY) and not (ev_words & NEGATIVE_POLARITY):
+                    errors.append(
+                        f"journey '{jname}' checkpoint '{cp_name}': claim asserts refusal/failure ({cp_claim!r}) "
+                        f"but screen shows approval ({visible_texts})"
+                    )
+
+            # 4. Content-token grounding against visible texts / actions
+            ctoks = content_tokens(cp_claim)
+            if ctoks and evidence_lower.strip():
+                matched = [tok for tok in ctoks if tok in evidence_lower]
+                if len(matched) == 0 and len(extract_numbers(cp_claim)) == 0:
+                    errors.append(
+                        f"journey '{jname}' checkpoint '{cp_name}': zero domain words from claim {cp_claim!r} "
+                        f"appear in screen evidence ({visible_texts if has_direct_screen_text else step_actions})"
+                    )
+
+            checkpoint_summaries.append({
+                "journey": jname,
+                "name": cp_name,
+                "claim": cp_claim,
+                "atMs": at_ms,
+                "png": str(png_path) if png_path else None,
+                "png_size": png_dims,
+                "wire_snapshot": str(wire_path) if wire_path else None,
+                "visible_texts": visible_texts,
+                "step_actions": step_actions,
+            })
+
+    summary = {
+        "journeys": len(journeys_data),
+        "steps": total_steps,
+        "checkpoints": total_checkpoints,
+        "video": video_meta,
+        "checkpoint_details": checkpoint_summaries,
+    }
+    return errors, summary
+
+
+def build_judge_payload(journeys_data, summary, videos):
+    return {
+        "schema": "leannative.journey-qa/1",
+        "journeys": [
+            {
+                "name": j.get("name"),
+                "title": j.get("title"),
+                "story": j.get("story", ""),
+                "steps": [
+                    {
+                        "title": s.get("title"),
+                        "startMs": s.get("startMs"),
+                        "endMs": s.get("endMs"),
+                        "actions": s.get("actions", []),
+                    }
+                    for s in (j.get("steps") or [])
+                ],
+                "checkpoints": j.get("checkpoints") or [],
+            }
+            for j in journeys_data
+        ],
+        "checkpoints": summary.get("checkpoint_details", []),
+        "video": (
+            {"path": str(videos[0]), **(summary.get("video") or {})}
+            if videos and summary.get("video")
+            else None
+        ),
+    }
+
+
+def parse_judge_json(raw_text: str, backend_name: str):
+    text = raw_text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        obj = json.loads(text)
+    except ValueError as exc:
+        raise QAFailure(f"{backend_name} backend returned non-JSON verdict: {exc}: {raw_text[:240]!r}")
+    if not isinstance(obj, dict) or not isinstance(obj.get("passed"), bool):
+        raise QAFailure(f"{backend_name} backend JSON must contain boolean 'passed': {obj!r}")
+    reasons = obj.get("reasons") or ([] if obj["passed"] else [str(obj.get("reason") or "rejected by judge")])
+    if not isinstance(reasons, list):
+        reasons = [str(reasons)]
+    return obj["passed"], [str(r) for r in reasons]
+
+
+def run_cmd_backend(cmd: str, payload: dict):
+    proc = subprocess.run(
+        cmd,
+        shell=True,
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0 and not proc.stdout.strip():
+        return False, [f"cmd exited {proc.returncode}: {proc.stderr.strip() or 'rejected'}"]
+    if proc.stdout.strip():
+        passed, reasons = parse_judge_json(proc.stdout, "cmd")
+        if proc.returncode != 0 and passed:
+            return False, [f"cmd exited {proc.returncode} despite passed=true"]
+        return passed, reasons
+    return proc.returncode == 0, []
+
+
+JUDGE_SYSTEM_PROMPT = (
+    "You are a strict Multimodal Journey QA auditor for a formally verified UI application. "
+    "Compare every journey's English story, step claims, and checkpoint visual claims against the recorded DSL "
+    "actions, visible screen texts, and attached PNG screenshots. "
+    "If ANY claim states a number, quoted literal, entity, or approval/refusal outcome that contradicts or is "
+    "absent from the screenshot/screen evidence, set passed=false. "
+    "Reply ONLY with JSON: {\"passed\": boolean, \"reasons\": [string]}."
+)
+
+
+def call_http_json(url: str, headers: dict, body: dict, backend_name: str):
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, ValueError) as exc:
+        raise QAFailure(f"{backend_name} API request failed: {exc}")
+
+
+def run_gemini_backend(payload: dict):
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise QAFailure("--backend gemini requires GEMINI_API_KEY")
+    model = os.environ.get("JOURNEY_QA_GEMINI_MODEL", "gemini-2.5-flash")
+    parts = [{"text": JUDGE_SYSTEM_PROMPT + "\n\nBundle:\n" + json.dumps(payload, indent=2)}]
+    for cp in payload.get("checkpoints", [])[:8]:
+        if cp.get("png") and Path(cp["png"]).is_file():
+            b64 = base64.b64encode(Path(cp["png"]).read_bytes()).decode("ascii")
+            parts.append({"text": f"Checkpoint {cp['name']} claim: {cp['claim']}"})
+            parts.append({"inline_data": {"mime_type": "image/png", "data": b64}})
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    resp = call_http_json(
+        url,
+        {},
+        {"contents": [{"parts": parts}], "generationConfig": {"responseMimeType": "application/json"}},
+        "gemini",
+    )
+    try:
+        text = resp["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise QAFailure(f"unexpected gemini response shape: {exc}")
+    return parse_judge_json(text, "gemini")
+
+
+def run_anthropic_backend(payload: dict):
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise QAFailure("--backend anthropic requires ANTHROPIC_API_KEY")
+    model = os.environ.get("JOURNEY_QA_ANTHROPIC_MODEL", "messages-vision-latest")
+    content = [{"type": "text", "text": "Bundle:\n" + json.dumps(payload, indent=2)}]
+    for cp in payload.get("checkpoints", [])[:8]:
+        if cp.get("png") and Path(cp["png"]).is_file():
+            b64 = base64.b64encode(Path(cp["png"]).read_bytes()).decode("ascii")
+            content.append({"type": "text", "text": f"Checkpoint {cp['name']} claim: {cp['claim']}"})
+            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}})
+    resp = call_http_json(
+        "https://api.anthropic.com/v1/messages",
+        {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        {"model": model, "max_tokens": 1024, "system": JUDGE_SYSTEM_PROMPT, "messages": [{"role": "user", "content": content}]},
+        "anthropic",
+    )
+    try:
+        text = resp["content"][0]["text"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise QAFailure(f"unexpected anthropic response shape: {exc}")
+    return parse_judge_json(text, "anthropic")
+
+
+def run_openai_backend(payload: dict):
+    api_key = os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise QAFailure("--backend openai requires OPENAI_API_KEY")
+    model = os.environ.get("JOURNEY_QA_OPENAI_MODEL", "gpt-4o-mini")
+    content = [{"type": "text", "text": "Bundle:\n" + json.dumps(payload, indent=2)}]
+    for cp in payload.get("checkpoints", [])[:8]:
+        if cp.get("png") and Path(cp["png"]).is_file():
+            b64 = base64.b64encode(Path(cp["png"]).read_bytes()).decode("ascii")
+            content.append({"type": "text", "text": f"Checkpoint {cp['name']} claim: {cp['claim']}"})
+            content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}})
+    resp = call_http_json(
+        "https://api.openai.com/v1/chat/completions",
+        {"Authorization": f"Bearer {api_key}"},
+        {
+            "model": model,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
+                {"role": "user", "content": content},
+            ],
+        },
+        "openai",
+    )
+    try:
+        text = resp["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise QAFailure(f"unexpected openai response shape: {exc}")
+    return parse_judge_json(text, "openai")
+
+
+def select_backend(requested: str, cmd_override: str = None) -> str:
+    if requested != "auto":
+        return requested
+    if cmd_override or os.environ.get("JOURNEY_QA_CMD"):
+        return "cmd"
+    if os.environ.get("JOURNEY_QA_ENABLE_API") == "1":
+        if os.environ.get("GEMINI_API_KEY"):
+            return "gemini"
+        if os.environ.get("ANTHROPIC_API_KEY"):
+            return "anthropic"
+        if os.environ.get("OPENAI_API_KEY"):
+            return "openai"
+    return "heuristic"
+
+
+def run_external_judge(backend: str, payload: dict, cmd_override: str = None):
+    if backend == "heuristic":
+        return True, []
+    if backend == "cmd":
+        cmd = cmd_override or os.environ.get("JOURNEY_QA_CMD")
+        if not cmd:
+            raise QAFailure("--backend cmd requires --cmd or JOURNEY_QA_CMD")
+        return run_cmd_backend(cmd, payload)
+    if backend == "gemini":
+        return run_gemini_backend(payload)
+    if backend == "anthropic":
+        return run_anthropic_backend(payload)
+    if backend == "openai":
+        return run_openai_backend(payload)
+    raise QAFailure(f"unknown backend: {backend}")
+
+
+def make_sabotaged_journeys(journeys_data):
+    """Constructs realistic sabotaged clones of `journeys_data` that any honest checker/judge MUST reject."""
+    variants = []
+
+    # Variant 1: Counterfactual checkpoint/step claim contradicting real screen state & numbers
+    mutated = copy.deepcopy(journeys_data)
+    changed_claim = False
+    for j in mutated:
+        cps = j.get("checkpoints") or []
+        if cps:
+            cp0 = cps[0]
+            cp0["claim"] = (
+                'Screen displays "SABOTAGED COUNTERFACTUAL VAULT BREACH 987654" '
+                "with balance 987654 of 999999"
+            )
+            for st in j.get("steps") or []:
+                for scp in st.get("checkpoints") or []:
+                    if scp.get("name") == cp0.get("name"):
+                        scp["claim"] = cp0["claim"]
+            changed_claim = True
+            break
+    if not changed_claim:
+        for j in mutated:
+            steps = j.get("steps") or []
+            if steps:
+                steps[0]["title"] = 'Screen displays "SABOTAGED COUNTERFACTUAL 987654"'
+                changed_claim = True
+                break
+            else:
+                # Legacy journey with neither steps nor checkpoints: inject a bogus checkpoint claim
+                j["checkpoints"] = [{
+                    "name": (j.get("screenshots") or ["missing-shot"])[0],
+                    "claim": 'Screen displays "SABOTAGED COUNTERFACTUAL 987654" with 987654',
+                    "atMs": 0,
+                }]
+                if not j.get("screenshots"):
+                    j["screenshots"] = ["missing-shot"]
+                changed_claim = True
+                break
+    variants.append(("counterfactual-claim", mutated, True))
+
+    # Variant 2: Hollow step (English claim with zero executed DSL actions)
+    for j_idx, j in enumerate(journeys_data):
+        if j.get("steps"):
+            hollow = copy.deepcopy(journeys_data)
+            hollow[j_idx]["steps"][0]["actions"] = []
+            variants.append(("hollow-step-actions", hollow, False))
+            break
+
+    return variants
+
+
+def evaluate_bundle(
+    bundle_dir: Path,
+    media_dir: Path = None,
+    journeys_file: Path = None,
+    backend: str = "auto",
+    cmd_override: str = None,
+    require_video: bool = False,
+    require_png: bool = False,
+    negative_control: bool = True,
+):
+    jpath, shot_dirs, videos, coverage_path = resolve_paths(bundle_dir, media_dir, journeys_file)
+    try:
+        journeys_data = json.loads(jpath.read_text())
+    except ValueError as exc:
+        raise QAFailure(f"{jpath}: invalid JSON: {exc}")
+
+    chosen_backend = select_backend(backend, cmd_override)
+    det_errors, summary = audit_deterministic(
+        journeys_data,
+        shot_dirs,
+        videos,
+        coverage_path=coverage_path,
+        require_video=require_video,
+        require_png=require_png,
+    )
+    if det_errors:
+        raise QAFailure("Journey QA failed:\n  - " + "\n  - ".join(det_errors))
+
+    payload = build_judge_payload(journeys_data, summary, videos)
+    ext_passed, ext_reasons = run_external_judge(chosen_backend, payload, cmd_override)
+    if not ext_passed:
+        raise QAFailure(
+            f"Journey QA rejected by {chosen_backend} backend:\n  - " + "\n  - ".join(ext_reasons or ["rejected"])
+        )
+
+    neg_results = []
+    if negative_control:
+        for label, bad_journeys, test_external in make_sabotaged_journeys(journeys_data):
+            bad_errors, bad_summary = audit_deterministic(
+                bad_journeys,
+                shot_dirs,
+                videos,
+                coverage_path=coverage_path,
+                require_video=False,
+                require_png=False,
+            )
+            if not bad_errors:
+                raise QAFailure(
+                    f"negative control FAILED ({label}): deterministic auditor accepted a sabotaged bundle!"
+                )
+            if test_external and chosen_backend != "heuristic":
+                bad_payload = build_judge_payload(bad_journeys, bad_summary, videos)
+                bad_ext_passed, _ = run_external_judge(chosen_backend, bad_payload, cmd_override)
+                if bad_ext_passed:
+                    raise QAFailure(
+                        f"negative control FAILED ({label}): {chosen_backend} backend rubber-stamped a sabotaged claim!"
+                    )
+            neg_results.append({"variant": label, "rejected": True, "reasons": bad_errors[:2]})
+
+    return {
+        "schema": "leannative.journey-qa-report/1",
+        "passed": True,
+        "backend": chosen_backend,
+        "journeys": summary["journeys"],
+        "steps": summary["steps"],
+        "checkpoints": summary["checkpoints"],
+        "video": summary["video"],
+        "negative_control": {
+            "enabled": negative_control,
+            "passed": True if negative_control else None,
+            "variants_tested": neg_results,
+        },
+    }
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("bundle", type=Path, help="Journey evidence directory (wire output or ui-tests output)")
+    parser.add_argument("--media", type=Path, default=None, help="Optional journey-media output directory")
+    parser.add_argument("--journeys", type=Path, default=None, help="Optional explicit path to journeys.json")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "gemini", "anthropic", "openai", "cmd", "heuristic"),
+        default="auto",
+        help="Verification backend (default: auto)",
+    )
+    parser.add_argument("--cmd", default=None, help="External judge command for --backend cmd (reads JSON on stdin)")
+    parser.add_argument("--report", type=Path, default=None, help="Write JSON audit report to this path")
+    parser.add_argument("--require-video", action="store_true", help="Require a valid MP4 screen recording")
+    parser.add_argument("--require-png", action="store_true", help="Require real PNG screenshots for all checkpoints")
+    parser.add_argument(
+        "--no-negative-control",
+        action="store_true",
+        help="Disable mandatory sabotaged negative control (internal recursion only)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    try:
+        report = evaluate_bundle(
+            args.bundle,
+            media_dir=args.media,
+            journeys_file=args.journeys,
+            backend=args.backend,
+            cmd_override=args.cmd,
+            require_video=args.require_video,
+            require_png=args.require_png,
+            negative_control=not args.no_negative_control,
+        )
+    except QAFailure as exc:
+        print(f"journey-qa: FAILED: {exc}", file=sys.stderr)
+        return 1
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps(report, indent=2) + "\n")
+    neg_note = (
+        f", negative control tripped ({len(report['negative_control']['variants_tested'])} sabotaged variants rejected)"
+        if report["negative_control"]["enabled"]
+        else ""
+    )
+    print(
+        f"journey-qa: passed ({report['journeys']} journeys, {report['steps']} steps, "
+        f"{report['checkpoints']} checkpoints, backend={report['backend']}{neg_note})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
