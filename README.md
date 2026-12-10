@@ -249,8 +249,10 @@ by their visible VoiceOver English labels (`enter "Ada" into "Name"`, `click "+1
 `checkpoint …`) with no `Ids.lean` catalog or `waitUntil` loops, and check outcomes directly against the app's own
 `update` (see `examples/simple/Simple/Journeys.lean` and [docs/JOURNEYS.md](docs/JOURNEYS.md)). The same executable
 produces four outputs: headless wire runs with `coverage.json` (`--wire`), deterministic living Markdown
-(`--spec` / `SPEC.md`), Simulator runs and media (`ui-tests` + `journey-media`), and three-way evidence audits
-with mandatory sabotaged negative controls (`framework/native/ci/journey-qa`). Three workflow inputs cover what an
+(`--spec` / `SPEC.md`), Simulator runs and media (`ui-tests` + `journey-media`), and evidence audits
+(`framework/native/ci/journey-qa`; its default backend compares English claims with trace text by string and
+keyword rules, does not judge screenshot or video images, and passes checkpoints rewritten to be false, see
+[#113](https://github.com/LeanNative/leannative/issues/113)). Three workflow inputs cover what an
 app with journeys and a test mode otherwise writes for itself; the app keeps only its fixture, the `ui-before` /
 `ui-after` hooks:
 
@@ -365,7 +367,7 @@ paragraph after it.
 
 ```
 README.md, PROTOCOL.md      this file; the wire protocol (nodes, events, seq, errors)
-ROADMAP.md                  near-term and 2027 milestones (pixel QA, post-link binary measurement, Mac Catalyst workbench)
+ROADMAP.md                  near-term and 2027 milestones (planned: pixel QA, post-link binary measurement, Mac Catalyst workbench)
 Makefile                    check: the framework's checks
 docs/JOURNEYS.md            visible-English VoiceOver selectors, hybrid English DSL, --spec, and journey-qa
 docs/ISSUES.md              issues moved from posix4e/elmlean
