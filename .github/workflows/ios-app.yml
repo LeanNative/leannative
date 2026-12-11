@@ -1,23 +1,26 @@
 name: LeanNative iOS app
-# Builds and tests a LeanNative app (README.md, "Continuous integration for an app") in three jobs that start
-# at once: `lean` builds the Lean and runs every `tests` command at the same time; `app` builds the iOS app
-# for the simulator (Debug) and runs the UI tests; `release` (with release-builds) makes the Release builds,
-# simulator and device, and checks them. Each builds the Lean itself, on top of the latest build cached from
-# main (`lean` saves it there: a pull request restores main's and adds no entry of its own; the toolchain is
-# not cached, elan installs it in half a minute), so nothing passes between them and a rerun of any works
-# alone. A simulator a job needs is created once the iOS build it tests is done: a cold boot and the first
-# launch after it are minutes of CPU on a hosted runner's three cores, so a build beside it slows by about as
-# much as it would save (README.md). The scripts it runs are LeanNative's own, from the
-# app's resolved LeanNative package (<app-dir>/.lake/packages/leannative/framework/native/ci), so they are the
-# commit the app pins; `leannative` must name that commit, and both jobs fail if the app's lake-manifest.json
-# pins another.
+# Builds and tests a LeanNative app (README.md, "Continuous integration for an app") in a single sequential job:
+# checks out once, restores/builds the Lean packages once (main saves the cache; pull requests restore main's
+# without adding entries; the toolchain is installed by elan in half a minute), runs `prepare`, then runs all
+# `tests` (and optional `wire-journey`) at once in fail-fast order; builds the Debug iOS simulator app once and
+# checks it for Swift; runs UI tests/journeys on a throwaway simulator, generates `journey-media`, and runs
+# `after-ui`; then (with `release-builds`) builds Release for simulator (running `release-check` and
+# `test-mode-check` against the Debug app already built) and unsigned Release for device, publishes the
+# artifact when everything passed, and preserves evidence.
+#
+# Running in one job avoids repeating checkout, cache restore, `lake build`, `prepare`, and the Debug simulator
+# build across separate jobs, and eliminates cross-job runner contention on a single self-hosted Mac. A
+# simulator is created only after the iOS build it tests finishes (booting a simulator under xcodebuild slows
+# the build on hosted three-core runners). The scripts it runs are LeanNative's own, from the app's resolved
+# LeanNative package (<app-dir>/.lake/packages/leannative/framework/native/ci), so they match the commit the
+# app pins; `leannative` must name that commit, and the job fails if the app's lake-manifest.json pins another.
 #
 #   uses: LeanNative/leannative/.github/workflows/ios-app.yml@<commit>
 #   with: { leannative: <commit>, lean-packages: …, app-dir: …, app-root: …, scheme: …, … }
 #
 # Commands given as inputs run with bash in the repository root, the app's Lean on the PATH, CI_RESULTS set
-# to the job's evidence directory and LEANNATIVE_CI to the scripts' directory (also as ELMLEAN_CI, deprecated, until
-# v0.3.0).
+# to the job's evidence directory and LEANNATIVE_CI to the scripts' directory (also as ELMLEAN_CI, deprecated,
+# until v0.3.0).
 on:
   workflow_call:
     inputs:
@@ -30,17 +33,13 @@ on:
         type: string
         required: false
       runs-on:
-        description: The macOS runner label for the jobs
+        description: The macOS runner label for the job
         type: string
         default: macos-26
-      app-runs-on:
-        description: "Another label for `app` (a smaller runner, say: the UI tests drive one simulator); default `runs-on`"
-        type: string
-        default: ''
       timeout-minutes:
-        description: Each job's limit
+        description: The job's timeout in minutes
         type: number
-        default: 60
+        default: 90
       lean-packages:
         description: The app's Lake packages, space-separated, in build order; their .lake directories are cached
         type: string
@@ -66,11 +65,11 @@ on:
         type: string
         default: ''
       prepare:
-        description: A command each job runs after the Lean build (data the app bundles, say)
+        description: A command run once after the Lean build (data the app bundles, say)
         type: string
         default: ''
       tests:
-        description: "Lines `<directory> <command>`: all run at once in `lean`, after the build (framework/native/ci/run-tests); any failure fails the job"
+        description: "Lines `<directory> <command>`: all run at once after the Lean build (framework/native/ci/run-tests); any failure fails the job"
         type: string
         default: ''
       release-check:
@@ -79,7 +78,7 @@ on:
         default: ''
       test-mode-env:
         description: >-
-          KEY=VALUE lines that switch the app's test mode on: set, `app` checks that the Release simulator build
+          KEY=VALUE lines that switch the app's test mode on: set, checks that the Release simulator build
           ignores them and the Debug build does not (framework/native/ci/test-mode-check)
         type: string
         default: ''
@@ -122,18 +121,10 @@ on:
           (`journeys counting typing`) to run only those
         type: string
         default: ''
-      ui-journey-shards:
-        description: >-
-          A JSON array of strings, each the journey names one runner runs (`["counting typing", "settings"]`):
-          `app` runs once for each, at the same time, and a `media` job joins their evidence into one
-          journey-media (one video, the parts one after another) and runs after-ui and publish. Empty, one
-          `app` runs every journey ui-journey names
-        type: string
-        default: ''
       wire-journey:
         description: >-
           The journeys executable (and journey names), run headless against the app itself
-          (framework/native/ci/wire-journeys, LEANNATIVE_DRIVER=wire) as one more line of `lean`'s tests, with
+          (framework/native/ci/wire-journeys, LEANNATIVE_DRIVER=wire) as one more line of `tests`, with
           ui-before and ui-after as its hooks: evidence in wire-journeys/
         type: string
         default: ''
@@ -149,16 +140,16 @@ on:
         default: ''
       release-builds:
         description: >-
-          The `release` job: the Release simulator build (and release-check and the test-mode check, on it
-          and a Debug one) and the unsigned Release device build. Off, there is no `release` job
+          Build Release for simulator (running release-check and test-mode-check against the Debug build) and
+          unsigned Release for devices
         type: boolean
         default: true
       after-ui:
-        description: A command run once the UI tests have passed (media from their evidence, say)
+        description: A command run once the UI tests (and journey-media, if set) have passed
         type: string
         default: ''
       publish-name:
-        description: An artifact uploaded from `app` when everything passed
+        description: An artifact uploaded when the entire job passes
         type: string
         default: ''
       publish-path:
@@ -166,6 +157,7 @@ on:
         type: string
         default: ''
       publish-retention-days:
+        description: Retention in days for the published artifact
         type: number
         default: 90
 permissions:
@@ -180,7 +172,8 @@ env:
   LEANNATIVE_CI: ${{ github.workspace }}/${{ inputs.app-dir }}/.lake/packages/leannative/framework/native/ci
   ELMLEAN_CI: ${{ github.workspace }}/${{ inputs.app-dir }}/.lake/packages/leannative/framework/native/ci
 jobs:
-  lean:
+  ci:
+    name: ci
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
@@ -188,14 +181,20 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
       - name: The app pins this LeanNative
         env:
           WANT: ${{ inputs.leannative || inputs.elmlean }}
-        run: &pin |
+        run: |
+          set -euo pipefail
+          # Homebrew's own directory, for this step and the later ones: a runner started as a service has the
+          # system's PATH, without it, and then neither ffmpeg nor brew nor bitcoind is found
           for d in /opt/homebrew/bin /usr/local/bin; do
             case ":$PATH:" in *":$d:"*) continue ;; esac
             if [ -d "$d" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
           done
+          echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/ci" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/leannative-ci/ci"
           [ -n "$WANT" ] || { echo "::error::the workflow needs leannative: <commit>"; exit 1; }
           found=$(/usr/bin/python3 - "$APP_DIR/lake-manifest.json" <<'PY'
           import json, sys
@@ -204,6 +203,17 @@ jobs:
           )
           echo "lake-manifest.json: leannative $found; workflow: leannative $WANT"
           [ "$found" = "$WANT" ] || { echo "::error::$APP_DIR/lake-manifest.json pins LeanNative at '$found', but the workflow is called with leannative: $WANT"; exit 1; }
+
+      # a minute of downloads, done by the time the media step needs it (which waits for ffmpeg.done)
+      - name: ffmpeg, installing while the app builds
+        if: inputs.ui-tests && inputs.journey-media != ''
+        run: |
+          set -euo pipefail
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then echo 0 > "$RUNNER_TEMP/ffmpeg.done"; exit 0; fi
+          # shellcheck disable=SC2016 # the inner bash expands them
+          nohup bash -c 'HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > "$RUNNER_TEMP/ffmpeg.log" 2>&1; echo $? > "$RUNNER_TEMP/ffmpeg.done"' \
+            </dev/null >/dev/null 2>&1 &
+
       - name: The cache key
         id: key
         env:
@@ -212,7 +222,7 @@ jobs:
         # miss restores the newest entry with the same deps, else with any (a bumped pin keeps the rest of the
         # build), and Lake rebuilds what changed. Not ~/.elan: the toolchain is 700 MB of every entry zstd'd and
         # elan installs it in half a minute.
-        run: &key |
+        run: |
           set -euo pipefail
           paths=()
           deps=()
@@ -229,6 +239,7 @@ jobs:
             echo 'restore-keys<<KEYS'; echo "leannative-$RUNS_ON-$deps_hash-"; echo "leannative-$RUNS_ON-"; echo KEYS
             echo 'paths<<PATHS'; printf '%s\n' "${paths[@]}"; echo PATHS
           } >> "$GITHUB_OUTPUT"
+
       - name: Restore the Lean builds (main's latest; saved after `lake build`, on main only)
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -236,8 +247,9 @@ jobs:
           path: ${{ steps.key.outputs.paths }}
           key: ${{ steps.key.outputs.key }}
           restore-keys: ${{ steps.key.outputs.restore-keys }}
+
       - name: elan and the Lean toolchain
-        run: &elan |
+        run: |
           set -euo pipefail
           if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
             ELAN_INIT="$(mktemp)"
@@ -254,11 +266,13 @@ jobs:
             have=$("$ELAN" toolchain list)
             awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
           done
-          echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/$GITHUB_JOB" >> "$GITHUB_ENV"
+
       - name: lake build
-        run: &build |
+        run: |
+          set -euo pipefail
           (cd "$APP_DIR" && lake env true)
           "$LEANNATIVE_CI/lake-build"
+
       # a pull request's run restores main's build and adds no entry: each is the whole build, and the cache
       # holds 10 GB a repository
       - name: Save the Lean builds
@@ -267,11 +281,13 @@ jobs:
         with:
           path: ${{ steps.key.outputs.paths }}
           key: ${{ steps.key.outputs.key }}
+
       - name: Prepare
         if: inputs.prepare != ''
         env:
           COMMAND: ${{ inputs.prepare }}
-        run: &prepare bash -c "$COMMAND" 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/prepare.log" .
+        run: bash -c "$COMMAND" 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/prepare.log" .
+
       - name: Tests, all at once
         if: inputs.tests != '' || inputs.wire-journey != ''
         env:
@@ -287,80 +303,14 @@ jobs:
           fi
           export TESTS
           "$LEANNATIVE_CI/run-tests"
-      - name: Preserve the evidence
-        if: always()
-        # a copy kept for a person to look at, not a check: an upload that fails (the account's artifact storage
-        # full, GitHub's service down) is a warning on a job whose checks passed, not a failure of it
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: lean-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/leannative-ci/lean/
-            !${{ runner.temp }}/leannative-ci/lean/**/private/
-          if-no-files-found: warn
-          retention-days: 14
 
-  app:
-    name: "${{ matrix.shard && format('app: {0}', matrix.shard) || 'app' }}"
-    runs-on: ${{ inputs.app-runs-on || inputs.runs-on }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    strategy:
-      # each part's evidence even when another fails
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.ui-journey-shards || '[""]') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      # a minute of downloads, done by the time the media step needs it (which waits for ffmpeg.done)
-      - name: ffmpeg, installing while the app builds
-        if: inputs.ui-tests && inputs.journey-media != '' && matrix.shard == ''
-        run: &ffmpeg |
-          # Homebrew's own directory, for this step and the later ones: a runner started as a service has the
-          # system's PATH, without it, and then neither ffmpeg nor brew is found (a restarted laptop runner
-          # failed the media step with "brew: command not found")
-          for d in /opt/homebrew/bin /usr/local/bin; do
-            case ":$PATH:" in *":$d:"*) continue ;; esac
-            if [ -x "$d/brew" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
-          done
-          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then echo 0 > "$RUNNER_TEMP/ffmpeg.done"; exit 0; fi
-          # shellcheck disable=SC2016 # the inner bash expands them
-          nohup bash -c 'HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > "$RUNNER_TEMP/ffmpeg.log" 2>&1; echo $? > "$RUNNER_TEMP/ffmpeg.done"' \
-            </dev/null >/dev/null 2>&1 &
-      - name: The app pins this LeanNative
-        env:
-          WANT: ${{ inputs.leannative || inputs.elmlean }}
-        run: *pin
-      - name: The cache key
-        id: key
-        env:
-          RUNS_ON: ${{ inputs.runs-on }}
-        run: *key
-      - name: Restore the Lean builds (main's latest; `lean` saves them)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.key.outputs.paths }}
-          key: ${{ steps.key.outputs.key }}
-          restore-keys: ${{ steps.key.outputs.restore-keys }}
-      - name: elan and the Lean toolchain
-        run: *elan
-      - name: lake build
-        run: *build
-      - name: Prepare
-        if: inputs.prepare != ''
-        env:
-          COMMAND: ${{ inputs.prepare }}
-        run: *prepare
       - name: The simulator build, Debug
         run: |
           set -euo pipefail
           export DERIVED_DATA="$CI_RESULTS/DerivedData"
-          mkdir -p "$CI_RESULTS"
           BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LEANNATIVE_CI/build-ios" Debug iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+
       - name: UI tests
         if: inputs.ui-tests
         env:
@@ -370,28 +320,26 @@ jobs:
           UI_AFTER: ${{ inputs.ui-after }}
           UI_ARGS: ${{ inputs.ui-args }}
           JOURNEY_EXE: ${{ inputs.ui-journey }}
-          SHARD: ${{ matrix.shard }}
           # the Debug build has just prepared the sources and project
           UI_PREPARED: '1'
         run: |
           set -euo pipefail
           if [ -n "$JOURNEY_EXE" ]; then
             exe=${JOURNEY_EXE%% *}; names=${JOURNEY_EXE#"$exe"}
-            # this runner's part of the journeys
-            [ -z "$SHARD" ] || names=" $SHARD"
             (cd "$APP_DIR" && lake build "$exe")
             UI_JOURNEY="$(cd "$APP_DIR" && pwd)/.lake/build/bin/$exe$names"
             export UI_JOURNEY
           fi
           # shellcheck disable=SC2086 # UI_ARGS are words
           DERIVED_DATA="$CI_RESULTS/DerivedData" UI_OUT="$CI_RESULTS/$UI_NAME" "$LEANNATIVE_CI/ui-tests" $UI_ARGS
+
       - name: The journeys' media
-        if: inputs.ui-tests && inputs.journey-media != '' && matrix.shard == ''
+        if: inputs.ui-tests && inputs.journey-media != ''
         env:
           MEDIA: ${{ inputs.journey-media }}
           MEDIA_ARGS: ${{ inputs.journey-media-args }}
           UI_NAME: ${{ inputs.ui-name }}
-        run: &media |
+        run: |
           set -euo pipefail
           # the recording is well over 25 MiB: its browser copy needs ffmpeg, and media without it is a failure.
           # It has been installing since the job began; installed here when that failed.
@@ -404,92 +352,45 @@ jobs:
             echo "::error::journey-media needs ffmpeg and ffprobe"; exit 1
           fi
           rm -rf "$MEDIA"
-          # one run, or the parts the media job downloaded (PARTS: their UI-tests directories, in order)
-          read -r -a runs <<< "${PARTS:-$CI_RESULTS/$UI_NAME}"
           # shellcheck disable=SC2086 # MEDIA_ARGS are words
-          "$LEANNATIVE_CI/journey-media" "${runs[@]}" "$MEDIA" $MEDIA_ARGS
+          "$LEANNATIVE_CI/journey-media" "$CI_RESULTS/$UI_NAME" "$MEDIA" $MEDIA_ARGS
+
       - name: After the UI tests
-        if: inputs.ui-tests && inputs.after-ui != '' && matrix.shard == ''
+        if: inputs.ui-tests && inputs.after-ui != ''
         env:
           COMMAND: ${{ inputs.after-ui }}
-        run: &after-ui bash -c "$COMMAND" 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/after-ui.log" .
-      - name: Publish
-        if: success() && inputs.publish-name != '' && matrix.shard == ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ inputs.publish-name }}
-          path: ${{ inputs.publish-path }}
-          if-no-files-found: error
-          retention-days: ${{ inputs.publish-retention-days }}
-          overwrite: true
-      - name: Preserve the evidence
-        if: always()
-        # a copy kept for a person to look at, not a check: an upload that fails (the account's artifact storage
-        # full, GitHub's service down) is a warning on a job whose checks passed, not a failure of it. Except a
-        # part's: the media job downloads the parts' evidence, so there it must fail where it went missing
-        continue-on-error: ${{ matrix.shard == '' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          # a part's is app-<run>-<attempt>-part-<index>, which the media job downloads, whichever attempts made them
-          name: app-${{ github.run_id }}-${{ github.run_attempt }}${{ matrix.shard && format('-part-{0}', strategy.job-index) || '' }}
-          path: |
-            ${{ runner.temp }}/leannative-ci/app/
-            !${{ runner.temp }}/leannative-ci/app/DerivedData/
-            !${{ runner.temp }}/leannative-ci/app/**/private/
-          if-no-files-found: warn
-          retention-days: 14
-
-
-  media:
-    # the parts' media, after-ui and publish, once every part has passed
-    if: inputs.ui-tests && inputs.ui-journey-shards != ''
-    needs: app
-    runs-on: ${{ inputs.app-runs-on || inputs.runs-on }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    env:
-      # the pinned commit's scripts, checked out on their own: this job builds no Lean
-      LEANNATIVE_CI: ${{ github.workspace }}/.leannative/framework/native/ci
-      ELMLEAN_CI: ${{ github.workspace }}/.leannative/framework/native/ci
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: ffmpeg, installing while the parts download
-        if: inputs.journey-media != ''
-        run: *ffmpeg
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: LeanNative/leannative
-          ref: ${{ inputs.leannative || inputs.elmlean }}
-          path: .leannative
-      - name: The parts' evidence
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          # every attempt's: "Re-run failed jobs" leaves a part that passed under the attempt that ran it
-          pattern: app-${{ github.run_id }}-*-part-*
-          path: ${{ runner.temp }}/leannative-ci/media/parts
-      - name: The parts, in order, each its newest attempt
-        env:
-          SHARDS: ${{ inputs.ui-journey-shards }}
           UI_NAME: ${{ inputs.ui-name }}
+        run: bash -c "$COMMAND" 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/after-ui.log" .
+
+      - name: The simulator build, Release (and checks against Debug)
+        if: inputs.release-builds
+        env:
+          RELEASE_CHECK: ${{ inputs.release-check }}
+          TEST_MODE_ENV: ${{ inputs.test-mode-env }}
+          TEST_MODE_MARKER: ${{ inputs.test-mode-marker }}
+          RELEASE_MARKER: ${{ inputs.release-marker }}
+          UI_DEVICE_TYPE: ${{ inputs.ui-device-type }}
         run: |
           set -euo pipefail
-          parts=$("$LEANNATIVE_CI/newest-parts" "$RUNNER_TEMP/leannative-ci/media/parts" "$SHARDS" "$UI_NAME")
-          { echo "PARTS=$parts"; echo "CI_RESULTS=$RUNNER_TEMP/leannative-ci/media"; } >> "$GITHUB_ENV"
-      - name: The journeys' media
-        if: inputs.journey-media != ''
-        env:
-          MEDIA: ${{ inputs.journey-media }}
-          MEDIA_ARGS: ${{ inputs.journey-media-args }}
-          UI_NAME: ${{ inputs.ui-name }}
-        run: *media
-      - name: After the UI tests
-        if: inputs.after-ui != ''
-        env:
-          COMMAND: ${{ inputs.after-ui }}
-        run: *after-ui
+          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          P="$DERIVED_DATA/Build/Products"
+          BUILD_LOG="$CI_RESULTS/Release-iossim.log" "$LEANNATIVE_CI/build-ios" Release iossim
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$P/Release-iphonesimulator/$SCHEME.app"
+          if [ -n "$RELEASE_CHECK" ]; then
+            $RELEASE_CHECK "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
+          fi
+          if [ -n "$TEST_MODE_ENV" ]; then
+            "$LEANNATIVE_CI/test-mode-check" "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
+          fi
+
+      - name: The device build, Release (unsigned)
+        if: inputs.release-builds
+        run: |
+          set -euo pipefail
+          export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
+          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+
       - name: Publish
         if: success() && inputs.publish-name != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -500,68 +401,6 @@ jobs:
           retention-days: ${{ inputs.publish-retention-days }}
           overwrite: true
 
-  release:
-    if: inputs.release-builds
-    runs-on: ${{ inputs.runs-on }}
-    timeout-minutes: ${{ inputs.timeout-minutes }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: The app pins this LeanNative
-        env:
-          WANT: ${{ inputs.leannative || inputs.elmlean }}
-        run: *pin
-      - name: The cache key
-        id: key
-        env:
-          RUNS_ON: ${{ inputs.runs-on }}
-        run: *key
-      - name: Restore the Lean builds (main's latest; `lean` saves them)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.key.outputs.paths }}
-          key: ${{ steps.key.outputs.key }}
-          restore-keys: ${{ steps.key.outputs.restore-keys }}
-      - name: elan and the Lean toolchain
-        run: *elan
-      - name: lake build
-        run: *build
-      - name: Prepare
-        if: inputs.prepare != ''
-        env:
-          COMMAND: ${{ inputs.prepare }}
-        run: *prepare
-      - name: The simulator builds, Release (and Debug, for the checks)
-        env:
-          RELEASE_CHECK: ${{ inputs.release-check }}
-          TEST_MODE_ENV: ${{ inputs.test-mode-env }}
-          TEST_MODE_MARKER: ${{ inputs.test-mode-marker }}
-          RELEASE_MARKER: ${{ inputs.release-marker }}
-          UI_DEVICE_TYPE: ${{ inputs.ui-device-type }}
-          CONFIGS: ${{ (inputs.release-check != '' || inputs.test-mode-env != '') && 'Debug Release' || 'Release' }}
-        run: |
-          set -euo pipefail
-          export DERIVED_DATA="$CI_RESULTS/DerivedData"
-          P="$DERIVED_DATA/Build/Products"
-          mkdir -p "$CI_RESULTS"
-          for config in $CONFIGS; do
-            BUILD_LOG="$CI_RESULTS/$config-iossim.log" "$LEANNATIVE_CI/build-ios" "$config" iossim
-            "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/$config-iossim.log" "$P/$config-iphonesimulator/$SCHEME.app"
-          done
-          if [ -n "$RELEASE_CHECK" ]; then
-            $RELEASE_CHECK "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
-          fi
-          if [ -n "$TEST_MODE_ENV" ]; then
-            "$LEANNATIVE_CI/test-mode-check" "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
-          fi
-      - name: The device build, Release (unsigned)
-        run: |
-          set -euo pipefail
-          export DERIVED_DATA="$CI_RESULTS/DerivedData"
-          BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
-          "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
       - name: Preserve the evidence
         if: always()
         # a copy kept for a person to look at, not a check: an upload that fails (the account's artifact storage
@@ -569,10 +408,10 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: release-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ci-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/leannative-ci/release/
-            !${{ runner.temp }}/leannative-ci/release/DerivedData/
-            !${{ runner.temp }}/leannative-ci/release/**/private/
+            ${{ runner.temp }}/leannative-ci/ci/
+            !${{ runner.temp }}/leannative-ci/ci/DerivedData/
+            !${{ runner.temp }}/leannative-ci/ci/**/private/
           if-no-files-found: warn
           retention-days: 14

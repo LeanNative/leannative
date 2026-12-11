@@ -23,8 +23,7 @@ Only a run whose every test passed is published: anything else (failed, skipped,
 bundle and the log disagreeing) fails with the exporter's reasons. The tested commit is the one ui-tests
 recorded as the journeys ran (run.json); --sha must match it, and this checkout's HEAD is never used.
 
-Several <journey-out> directories are the parts of one journeys run (ios-app.yml's ui-journey-shards: each
-runner ran some of the journeys), published as if one run had made them: every part must have passed, at
+Several <journey-out> directories are the parts of one journeys run (when split across multiple runs), published as if one run had made them: every part must have passed, at
 the same commit, in the same CI run (in any of its attempts: "Re-run failed jobs" keeps the parts that passed,
 and the run URL is the newest attempt's), on the same simulator model and OS. The journeys are listed in the
 order of the parts, test_seconds is their sum, a screenshot two parts took (01-onboarding) is the first
