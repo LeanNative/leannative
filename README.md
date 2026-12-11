@@ -250,9 +250,9 @@ by their visible VoiceOver English labels (`enter "Ada" into "Name"`, `click "+1
 `update` (see `examples/simple/Simple/Journeys.lean` and [docs/JOURNEYS.md](docs/JOURNEYS.md)). The same executable
 produces four outputs: headless wire runs with `coverage.json` (`--wire`), deterministic living Markdown
 (`--spec` / `SPEC.md`), Simulator runs and media (`ui-tests` + `journey-media`), and evidence audits
-(`framework/native/ci/journey-qa`; its default backend compares English claims with trace text by string and
-keyword rules, does not judge screenshot or video images, and passes checkpoints rewritten to be false, see
-[#113](https://github.com/LeanNative/leannative/issues/113)). Three workflow inputs cover what an
+(`framework/native/ci/journey-qa`; its default backend matches the quoted strings, numbers and approval/refusal
+words of each English claim against that claim's own snapshot text or step trace, does not judge screenshot or
+video images, and fails a run with a claim it cannot judge unless `--allow-unjudged` is given). Three workflow inputs cover what an
 app with journeys and a test mode otherwise writes for itself; the app keeps only its fixture, the `ui-before` /
 `ui-after` hooks:
 

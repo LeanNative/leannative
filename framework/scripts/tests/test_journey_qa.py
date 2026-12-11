@@ -1,16 +1,20 @@
 """Unit tests for framework/native/ci/journey-qa (`make check`: python3 -I -m unittest discover -s scripts/tests).
 
-Exercises deterministic structural checks, wire-tree & PNG semantic grounding, MP4 timeline checks, `--backend cmd`
-judges, and the mandatory sabotaged negative control (including catching a rubber-stamping external judge).
+Exercises the structural checks, the text rules that tie each claim to its own evidence (wire tree, PNG text, the
+step's actions), MP4 header checks, `--backend cmd` judges, and the negative control (including a rubber-stamping
+external judge). test_journey_qa_falsified.py falsifies a passing bundle one way at a time.
 """
 import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import platform
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 QA_SCRIPT = Path(__file__).resolve().parents[2] / "native" / "ci" / "journey-qa"
@@ -79,7 +83,7 @@ class JourneyQATests(unittest.TestCase):
                 "screenshots": ["01-approved"],
                 "steps": [
                     {
-                        "title": "Alice creates her vault and approves 200",
+                        "title": "Alice creates her vault and approves '200'",
                         "startMs": 10,
                         "endMs": 410,
                         "passed": True,
@@ -88,14 +92,14 @@ class JourneyQATests(unittest.TestCase):
                             'enter "200" into "Amount"',
                             'click "Approve with Face ID"',
                             'see "Window spend" is "200 of 250"',
-                            'checkpoint "01-approved" "Approved spend with 200 of 250 window spend"',
+                            'checkpoint "01-approved" "Status reads \'Approved spend #1\' and window spend reads \'200 of 250\'"',
                         ],
                         "checkpoints": [
                             {
                                 "name": "01-approved",
-                                "claim": "Approved spend with 200 of 250 window spend",
+                                "claim": "Status reads 'Approved spend #1' and window spend reads '200 of 250'",
                                 "atMs": 390,
-                                "step": "Alice creates her vault and approves 200",
+                                "step": "Alice creates her vault and approves '200'",
                             }
                         ],
                     }
@@ -103,9 +107,9 @@ class JourneyQATests(unittest.TestCase):
                 "checkpoints": [
                     {
                         "name": "01-approved",
-                        "claim": "Approved spend with 200 of 250 window spend",
+                        "claim": "Status reads 'Approved spend #1' and window spend reads '200 of 250'",
                         "atMs": 390,
-                        "step": "Alice creates her vault and approves 200",
+                        "step": "Alice creates her vault and approves '200'",
                     }
                 ],
             }
@@ -192,14 +196,247 @@ class JourneyQATests(unittest.TestCase):
             "reasons = []\n"
             "for cp in data.get('checkpoints', []):\n"
             "    corpus = ' '.join(cp.get('visible_texts', [])).lower()\n"
-            "    if 'sabotaged' in cp.get('claim', '').lower() and 'sabotaged' not in corpus:\n"
+            "    claim = cp.get('claim', '').lower()\n"
+            "    if 'sabotaged' in claim and 'sabotaged' not in corpus:\n"
             "        reasons.append('sabotaged claim not present in visible texts')\n"
+            "    if 'nowhere on this screen' in claim and claim.split()[2] in corpus:\n"
+            "        reasons.append('the word the claim says is nowhere is on the screen')\n"
             "print(json.dumps({'passed': len(reasons) == 0, 'reasons': reasons}))\n"
         )
         cmd = f'"{sys.executable}" "{honest_script}"'
         report = qa.evaluate_bundle(self.bundle, backend="cmd", cmd_override=cmd, negative_control=True)
         self.assertTrue(report["passed"])
         self.assertEqual(report["backend"], "cmd")
+        self.assertTrue(report["negative_control"]["passed"])
+
+        self.assertEqual(report["judged_by"], "cmd")
+        self.assertEqual(report["unjudged"], [])
+        self.assertEqual(
+            [v["variant"] for v in report["negative_control"]["variants_tested"]],
+            ["counterfactual-claim", "hollow-step-actions", "unsupported-fluent-claim"],
+        )
+
+    def test_cmd_judge_that_misses_the_fluent_false_claim_fails_the_negative_control(self):
+        # rejects the quoted counterfactual, but not a fluent false sentence with nothing quoted in it
+        script = self.base / "shallow_judge.py"
+        script.write_text(
+            "import json, sys\n"
+            "data = json.load(sys.stdin)\n"
+            "bad = any('sabotaged' in cp.get('claim', '').lower() for cp in data.get('checkpoints', []))\n"
+            "print(json.dumps({'passed': not bad, 'reasons': ['sabotaged'] if bad else []}))\n"
+        )
+        with self.assertRaisesRegex(
+            qa.QAFailure, r"negative control FAILED \(unsupported-fluent-claim\).*rubber-stamped"
+        ):
+            qa.evaluate_bundle(self.bundle, backend="cmd", cmd_override=f'"{sys.executable}" "{script}"')
+
+    def test_cmd_judge_decides_a_claim_the_text_rules_cannot_judge(self):
+        self.journeys[0]["checkpoints"][0]["claim"] = "The spend went through"
+        self.journeys[0]["steps"][0]["checkpoints"][0]["claim"] = "The spend went through"
+        (self.bundle / "journeys.json").write_text(json.dumps(self.journeys))
+        with self.assertRaisesRegex(qa.QAFailure, "NOT JUDGED"):
+            qa.evaluate_bundle(self.bundle, backend="heuristic")
+        script = self.base / "judge.py"
+        script.write_text(
+            "import json, sys\n"
+            "data = json.load(sys.stdin)\n"
+            "bad = any(w in cp.get('claim', '').lower() for cp in data.get('checkpoints', [])\n"
+            "          for w in ('sabotaged', 'nowhere'))\n"
+            "print(json.dumps({'passed': not bad, 'reasons': ['sabotaged'] if bad else []}))\n"
+        )
+        report = qa.evaluate_bundle(self.bundle, backend="cmd", cmd_override=f'"{sys.executable}" "{script}"')
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["unjudged"], [])
+        self.assertEqual([u["claim"] for u in report["left_to_backend"]], ["The spend went through"])
+
+    def _clear_ocr_caches(self):
+        qa._OCR_BIN_CACHE.clear()
+        qa._OCR_BIN_ERRORS.clear()
+        qa._OCR_TEXT_CACHE.clear()
+
+    def test_vision_ocr_compile_failure_is_reported(self):
+        self._clear_ocr_caches()
+        self.addCleanup(self._clear_ocr_caches)
+        broken_src = qa.VISION_OBJC_SOURCE.replace(
+            "VNRequestTextRecognitionLevelAccurate",
+            "VNRequestRecognitionLevelAccurate",
+        )
+        self.assertNotEqual(broken_src, qa.VISION_OBJC_SOURCE)
+
+        sim_dir = self.base / "sim-broken-ocr"
+        (sim_dir / "screenshots").mkdir(parents=True)
+        (sim_dir / "screenshots" / "01-approved.png").write_bytes(make_png(64, 64))
+        (sim_dir / "journeys.json").write_text(json.dumps(self.journeys, indent=2))
+
+        pattern = r"(?s)failed to compile.*VNRequestRecognitionLevelAccurate"
+        with mock.patch.object(qa, "VISION_OBJC_SOURCE", broken_src):
+            if platform.system() == "Darwin":
+                with self.assertRaisesRegex(qa.QAFailure, pattern):
+                    qa.ensure_vision_ocr_binary()
+                with self.assertRaisesRegex(qa.QAFailure, pattern):
+                    qa.evaluate_bundle(sim_dir, backend="heuristic", require_png=True)
+            else:
+                fake_fail = subprocess.CompletedProcess(
+                    ["clang"], 1, stdout="", stderr="ocr.m:25:32: error: use of undeclared identifier 'VNRequestRecognitionLevelAccurate'"
+                )
+                with (
+                    mock.patch.object(qa.platform, "system", return_value="Darwin"),
+                    mock.patch.object(qa.shutil, "which", return_value="/usr/bin/clang"),
+                    mock.patch.object(qa.subprocess, "run", return_value=fake_fail),
+                ):
+                    with self.assertRaisesRegex(qa.QAFailure, pattern):
+                        qa.ensure_vision_ocr_binary()
+                    with self.assertRaisesRegex(qa.QAFailure, pattern):
+                        qa.evaluate_bundle(sim_dir, backend="heuristic", require_png=True)
+
+    def test_vision_ocr_timeout_and_nonzero_exit_are_reported_and_results_cached(self):
+        self._clear_ocr_caches()
+        self.addCleanup(self._clear_ocr_caches)
+        png_path = self.base / "shot.png"
+        png_path.write_bytes(make_png(64, 64))
+        fake_bin = self.base / "leannative-vision-ocr"
+
+        with mock.patch.object(qa, "ensure_vision_ocr_binary", return_value=fake_bin):
+            with mock.patch.object(
+                qa.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired([str(fake_bin), str(png_path)], qa.OCR_TIMEOUT_SECONDS),
+            ):
+                with self.assertRaisesRegex(qa.QAFailure, f"timed out after {qa.OCR_TIMEOUT_SECONDS}s"):
+                    qa.ocr_png_texts(png_path, 64, 64, {})
+
+            with mock.patch.object(
+                qa.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([str(fake_bin)], 1, stdout="", stderr="Vision OCR failed: boom"),
+            ):
+                with self.assertRaisesRegex(qa.QAFailure, r"exit 1.*boom"):
+                    qa.ocr_png_texts(png_path, 64, 64, {})
+
+            ok_proc = subprocess.CompletedProcess([str(fake_bin)], 0, stdout='["Count: 0", "Nobody yet"]\n', stderr="")
+            with mock.patch.object(qa.subprocess, "run", return_value=ok_proc) as run_mock:
+                first = qa.ocr_png_texts(png_path, 64, 64, {})
+                second = qa.ocr_png_texts(png_path, 64, 64, {})
+                self.assertEqual(first, ["Count: 0", "Nobody yet"])
+                self.assertEqual(second, ["Count: 0", "Nobody yet"])
+                self.assertEqual(run_mock.call_count, 1)
+
+    @unittest.skipUnless(platform.system() == "Darwin", "macOS Vision OCR only")
+    def test_vision_ocr_helper_compiles_and_reads_real_png_on_macos(self):
+        ocr_bin = qa.ensure_vision_ocr_binary()
+        self.assertIsNotNone(ocr_bin)
+        self.assertEqual(ocr_bin.name, "leannative-vision-ocr")
+
+        # Render a real PNG containing visible text using pure headless Objective-C (CoreGraphics + CoreText + ImageIO)
+        render_src = self.base / "render.m"
+        render_bin = self.base / "render"
+        render_src.write_text(
+            "#import <Foundation/Foundation.h>\n"
+            "#import <CoreGraphics/CoreGraphics.h>\n"
+            "#import <CoreText/CoreText.h>\n"
+            "#import <ImageIO/ImageIO.h>\n"
+            "static void drawLine(CGContextRef ctx, NSString *text, CGFloat x, CGFloat y) {\n"
+            "    CTFontRef font = CTFontCreateWithName(CFSTR(\"Helvetica-Bold\"), 44.0, NULL);\n"
+            "    NSDictionary *attrs = @{(__bridge id)kCTFontAttributeName: (__bridge id)font};\n"
+            "    NSAttributedString *as = [[NSAttributedString alloc] initWithString:text attributes:attrs];\n"
+            "    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)as);\n"
+            "    CGContextSetTextPosition(ctx, x, y);\n"
+            "    CTLineDraw(line, ctx);\n"
+            "    CFRelease(line);\n"
+            "    CFRelease(font);\n"
+            "}\n"
+            "int main(int argc, const char *argv[]) {\n"
+            "    @autoreleasepool {\n"
+            "        if (argc < 2) return 2;\n"
+            "        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();\n"
+            "        CGContextRef ctx = CGBitmapContextCreate(NULL, 640, 240, 8, 0, cs, kCGImageAlphaPremultipliedLast);\n"
+            "        CGColorSpaceRelease(cs);\n"
+            "        CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);\n"
+            "        CGContextFillRect(ctx, CGRectMake(0, 0, 640, 240));\n"
+            "        CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);\n"
+            "        drawLine(ctx, @\"Count: 0\", 40, 150);\n"
+            "        drawLine(ctx, @\"Nobody yet\", 40, 70);\n"
+            "        CGImageRef img = CGBitmapContextCreateImage(ctx);\n"
+            "        CGContextRelease(ctx);\n"
+            "        NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[1]]];\n"
+            "        CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR(\"public.png\"), 1, NULL);\n"
+            "        CGImageDestinationAddImage(dst, img, NULL);\n"
+            "        BOOL ok = CGImageDestinationFinalize(dst);\n"
+            "        CFRelease(dst);\n"
+            "        CGImageRelease(img);\n"
+            "        return ok ? 0 : 1;\n"
+            "    }\n"
+            "}\n"
+        )
+        cp = subprocess.run(
+            [
+                "clang", "-O2", "-fobjc-arc",
+                "-framework", "Foundation", "-framework", "CoreGraphics",
+                "-framework", "CoreText", "-framework", "ImageIO",
+                str(render_src), "-o", str(render_bin),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(cp.returncode, 0, cp.stderr)
+
+        sim_dir = self.base / "sim-real-ocr"
+        (sim_dir / "screenshots").mkdir(parents=True)
+        png_path = sim_dir / "screenshots" / "simple-launch.png"
+        rp = subprocess.run([str(render_bin), str(png_path)], capture_output=True, text=True)
+        self.assertEqual(rp.returncode, 0, rp.stderr)
+
+        journeys = [
+            {
+                "name": "tour",
+                "title": "Real Vision OCR launch screen",
+                "story": "Launch shows Count: 0 and Nobody yet.",
+                "passed": True,
+                "seconds": 0.5,
+                "screenshots": ["simple-launch"],
+                "steps": [
+                    {
+                        "title": "Launching starts at Count: 0 with 'Nobody yet'",
+                        "startMs": 0,
+                        "endMs": 500,
+                        "passed": True,
+                        "actions": [
+                            "launch",
+                            'see "Count: 0"',
+                            'see "Greeting" is "Nobody yet"',
+                            'checkpoint "simple-launch" "The counter reads \'Count: 0\' and the greeting reads \'Nobody yet\'"',
+                        ],
+                        "checkpoints": [
+                            {
+                                "name": "simple-launch",
+                                "claim": "The counter reads 'Count: 0' and the greeting reads 'Nobody yet'",
+                                "atMs": 450,
+                                "step": "Launching starts at Count: 0 with 'Nobody yet'",
+                            }
+                        ],
+                    }
+                ],
+                "checkpoints": [
+                    {
+                        "name": "simple-launch",
+                        "claim": "The counter reads 'Count: 0' and the greeting reads 'Nobody yet'",
+                        "atMs": 450,
+                        "step": "Launching starts at Count: 0 with 'Nobody yet'",
+                    }
+                ],
+            }
+        ]
+        (sim_dir / "journeys.json").write_text(json.dumps(journeys, indent=2))
+
+        report = qa.evaluate_bundle(
+            sim_dir,
+            backend="heuristic",
+            require_png=True,
+            negative_control=True,
+        )
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["ocr_pngs"], 1)
+        self.assertEqual(report["unjudged"], [])
         self.assertTrue(report["negative_control"]["passed"])
 
 

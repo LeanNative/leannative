@@ -4,10 +4,10 @@ A LeanNative journey (`LeanNative.Journey`) is a Lean program that runs on the h
 same labels a person and VoiceOver see. Every step checks outcomes against the app's own pure Lean `update`, with
 no parallel `Ids.lean` catalog and no hand-rolled `waitUntil` polling loops. One journey executable produces four
 outputs: a headless wire run with coverage, a living Markdown specification (`SPEC.md`), a Simulator run with
-screenshots and video, and an automated evidence audit (`journey-qa`). With its default backend the audit compares
-the English claims with recorded text by string and keyword rules; it does not judge the screenshot or video
-images, and it passes checkpoints rewritten to be false
-([#113](https://github.com/LeanNative/leannative/issues/113)). See section 4 below.
+screenshots and video, and an automated evidence audit (`journey-qa`). With its default backend the audit matches
+the quoted strings, numbers and approval/refusal words of each English claim against that claim's own recorded
+text; it does not judge the screenshot or video images, and a claim with nothing it can check fails the run as
+not judged rather than passing. See section 4 below.
 
 ## Visible-English VoiceOver selectors
 
@@ -94,31 +94,31 @@ def tour : Journey :=
       see "Greeting" is "Nobody yet"
       isDisabled "Add"
       isDisabled "Clear"
-      checkpoint "simple-launch" "Simple at launch showing Count: 0 and Nobody yet"
+      checkpoint "simple-launch" "The counter reads 'Count: 0' and the greeting reads 'Nobody yet'"
 
-    step "Tapping +1 three times and −1 once matches the pure model update and greets Ada" do
+    step "Tapping '+1' three times and '−1' once matches the pure model update, and typing 'Ada' greets her" do
       click "+1" (times := 3)
       click "−1"
       let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
       see s!"Count: {counted.count}"
       enter "Ada" into "Name"
       see "Greeting" is "Hello, Ada"
-      checkpoint "simple-counter" "Counter at Count: 2 and Greeting showing Hello, Ada"
+      checkpoint "simple-counter" "The counter reads 'Count: 2' and the greeting reads 'Hello, Ada'"
 
-    step "Adding two notes lists them in order, and Clear removes them" do
+    step "Adding 'Buy milk' and 'Prove it in Lean' lists them in order, and 'Clear' removes them" do
       for item in ["Buy milk", "Prove it in Lean"] do
         enter item into "Note"
         click "Add"
       see "Buy milk"
       see "Prove it in Lean"
       see "2 notes"
-      checkpoint "simple-notes" "Notes list showing 2 notes, Buy milk, and Prove it in Lean"
+      checkpoint "simple-notes" "The notes read '2 notes', 'Buy milk' and 'Prove it in Lean'"
       click "Clear"
       seeNo "Buy milk"
       seeNo "Prove it in Lean"
       isDisabled "Clear"
 
-    step "Opening leannative.com asks the shell capability and reports its answer" do
+    step "Opening 'leannative.com' asks the shell capability and reports its answer" do
       click "leannative.com"
       activate
       let opened := update (.host (.opened true)) (update .openSite app.init)
@@ -141,7 +141,7 @@ produce four independent artifacts:
 | **1. Headless wire + coverage** | `<exe> --wire <dir>` or `APP_DIR=… framework/native/ci/wire-journeys journeys` | `journeys.json`, `screenshots/<name>.wire.json` (visible wire trees), and `coverage.json` (`total`, `neverMsgs`, `neverCmds`, per-journey `msgs`/`cmds`/`caps`) |
 | **2. Living Markdown spec** | `<exe> --spec [--spec-out SPEC.md] [--spec-stdout] [dir]` | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
 | **3. Simulator UI tests + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests` then `journey-media` | `journeys.json`, real `screenshots/<name>.png`, `.xcresult`, browser-ready MP4, and `journey-provenance.json` (version 2, SHA-256 verified) |
-| **4. QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Default backend: checks bundle structure and compares English claims with DSL trace and snapshot text by string/keyword rules, then runs two negative controls (`leannative.journey-qa-report/1`). The three-way audit including screenshot images needs an external model backend to be configured |
+| **4. QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Default backend: checks bundle structure, requires each English claim to be supported by its own snapshot text or step trace (a claim it cannot judge fails the run unless `--allow-unjudged`), then runs three negative controls (`leannative.journey-qa-report/1`). Judging screenshot images needs an external model backend to be configured |
 
 ### 1. Headless wire run (`--wire` and `coverage.json`)
 
@@ -187,41 +187,74 @@ framework/native/ci/journey-qa "$SIM_RUN" --media "$MEDIA_DIR" --require-png --r
 
 What `journey-qa` checks depends on the backend. The default backend (`heuristic`, which is what `--backend auto`
 selects unless `--cmd` / `JOURNEY_QA_CMD` is set, or `JOURNEY_QA_ENABLE_API=1` is set together with an API key)
-runs only the deterministic checks in items 1–3 below. It compares the English step and checkpoint claims with the
-DSL trace text and the recorded visible strings by string and keyword rules. It does not look at the screenshot or
-video images: PNG and MP4 files are checked for valid headers only, except that on macOS text recognised in a PNG
-by OCR is added to the strings compared. It passes checkpoints rewritten to be false when the false claim has no
-quoted string or number missing from that text and no approval/refusal keyword the text contradicts
-([#113](https://github.com/LeanNative/leannative/issues/113)). The three-way audit of English claims ↔ DSL trace ↔
-screenshot images runs only when an external model backend is configured (`--backend gemini|anthropic|openai` with
-the matching API key, or `--backend cmd`). The API backends are sent up to eight checkpoint PNGs together with the
-claims and trace; a `cmd` judge receives the bundle JSON, which names the PNG paths. No backend is sent video
-frames; for the MP4 only the path, duration, and dimensions are passed on.
+runs only the text rules in items 1–2 below. It does not look at the screenshot or video images: PNG and MP4 files
+are checked for valid headers only, except that on macOS the text Vision OCR reads in a PNG is part of that
+checkpoint's text. A claim passes only when the rules can tie it to its own evidence; a claim they can neither
+confirm nor refute is reported as NOT JUDGED, and with the heuristic backend that fails the run. The last line and
+the report say so each time:
 
-The deterministic checks are:
+```
+journey-qa: passed (1 journeys, 4 steps, 3 checkpoints; backend=heuristic: text rules only: quoted strings,
+numbers and approval/refusal words in the claims were matched against the recorded text; the rest of each sentence
+was not checked, and the screenshots and video were NOT judged; negative control: 3 sabotaged variants, none passed)
+```
+
+The audit of English claims against the screenshot images runs only when an external model backend is configured
+(`--backend gemini|anthropic|openai` with the matching API key, or `--backend cmd`). The text rules run first and
+their rejections stand; the backend's verdict then decides, including for the claims the rules left unjudged
+(`left_to_backend` in the report). The API backends are sent up to eight checkpoint PNGs together with the claims
+and trace; a `cmd` judge (`--cmd <command>` or `JOURNEY_QA_CMD`) receives the bundle JSON on stdin, which names the
+PNG paths. No backend is sent video frames; for the MP4 only the path, duration, and dimensions are passed on.
 
 1. **Structural and temporal integrity.** Checks that `journeys.json` exists and every journey and step passed;
    every `step` executed at least one recorded DSL action and the journey executed verification assertions (`see`,
-   `seeNo`, `isEnabled`, `isDisabled`); every `checkpoint` appears in top-level `screenshots`, carries a non-trivial
-   claim, has monotonic `atMs` within its enclosing step, and has a valid non-empty `.png` or `.wire.json`; and any
-   MP4 recording has positive `mvhd` duration and `tkhd` dimensions consistent with the run.
-2. **Text claim grounding.** Collects the visible strings recorded at each checkpoint — from
-   `<name>.wire.json` / `visibleTexts` in wire mode, and from Simulator `.png` files via macOS Vision OCR
-   (`VNRecognizeTextRequest`, compiled from pure Objective-C with no Swift and no third-party packages) on macOS —
-   and checks that every quoted string and number in a checkpoint claim occurs in that text (or, when no screen text
-   was collected, in the step's DSL action text), that an approval or refusal keyword in the claim is not
-   contradicted by the opposite keyword there, and that at least one domain word of a claim without numbers occurs
-   there. Quoted strings in a step title must occur in that step's DSL actions. A custom external judge can also be plugged in with
-   `--backend cmd --cmd <command>` (or `JOURNEY_QA_CMD`, reading bundle JSON on stdin); run
-   `framework/native/ci/journey-qa --help` for all backend options.
-3. **Negative controls.** Enabled by default on every run. `journey-qa` clones the passing bundle into two
+   `seeNo`, `isEnabled`, `isDisabled`); every `checkpoint` appears in top-level `screenshots`, carries a claim, has
+   monotonic `atMs` within its enclosing step, has the same claim where its step records it, and has a valid
+   non-empty `.png` or `.wire.json`; and any MP4 recording has a positive `mvhd` duration and `tkhd` dimensions.
+2. **Claim support.** Each claim is compared with its own evidence and nothing else in the bundle. A checkpoint's
+   evidence is the text of its own snapshot: `<name>.wire.json` and `visibleTexts` in wire mode, and for a Simulator
+   `.png` the text macOS Vision OCR reads in it (`VNRecognizeTextRequest`, compiled from pure Objective-C with no
+   Swift and no third-party packages). On macOS, a helper build failure or OCR error/timeout fails the run rather
+   than silently yielding no text; the helper is installed under a fixed executable name (`leannative-vision-ocr`)
+   so macOS keeps its compiled Vision model cache across runs (after the first one-time on-device compilation for a
+   machine and macOS build, OCR finishes in a fraction of a second per screenshot). A step's evidence is its own
+   recorded DSL actions, apart from `checkpoint`
+   actions, which only repeat claims. Three kinds of thing in a claim are checked:
+   - a quoted string (`"…"` or `'…'`) must occur with the same case in one evidence string, on word boundaries;
+   - numbers (any word with a digit in it) and approval/refusal words (`approved`, `refused`, `rejected`, …)
+     outside quotes: in each stretch of the claim between quotes, the words from the first of these to the last
+     are taken as one quotation and must occur word for word and in order, case and punctuation aside, in one
+     evidence string. A single such word must occur there next to the word before it or after it in the claim, so
+     `Count: 2` is supported by a screen showing "Count: 2" and not by one showing "2 notes".
+
+   Any of these that the evidence does not support fails the run, with every backend. The rest of the sentence is
+   not checked: `'Clear' is disabled` is supported by a screen that shows "Clear". Three kinds of claim are NOT
+   JUDGED: one with no quoted string, number or approval/refusal word; one with a negation outside quotes (`not`,
+   `no`, `without`, …), since the rules cannot tell what it denies; and a checkpoint whose snapshot yielded no
+   text (a PNG where OCR did not run or read nothing; the DSL trace does not stand in for the screen). A journey
+   with no steps or checkpoints is not judged either.
+
+   With the heuristic backend a run with a NOT JUDGED claim exits 1, naming the claims. Make the claim checkable
+   by quoting the on-screen text it is about (`checkpoint "simple-counter" "The counter reads 'Count: 2' and the
+   greeting reads 'Hello, Ada'"`), or configure a model backend. `--allow-unjudged` instead passes the run with a
+   warning; the report then has `"judged_by": "heuristic"` and the claims under `"unjudged"`, and the last line
+   reads `passed with N claim(s) NOT JUDGED (--allow-unjudged)`. This repository's CI does not set it.
+3. **Negative controls.** Enabled by default on every run. `journey-qa` clones the passing bundle into three
    sabotaged variants: `counterfactual-claim` replaces the first checkpoint's claim with a fixed sentence quoting
-   the text "SABOTAGED COUNTERFACTUAL VAULT BREACH 987654" and the numbers 987654 and 999999, and
-   `hollow-step-actions` empties the recorded DSL actions of the first step. The deterministic auditor must reject
-   both, and an external backend, when one is active, must reject `counterfactual-claim`; otherwise `journey-qa`
-   exits 1. The control sabotages only the claim text and the action list, never a screenshot or the video. It
-   therefore shows that the checker rejects a claim quoting text and numbers that appear nowhere in the evidence,
-   and a step with no actions. It does not show that the checker rejects a plausible false claim (#113).
+   the text "SABOTAGED COUNTERFACTUAL VAULT BREACH 987654" and the numbers 987654 and 999999;
+   `hollow-step-actions` empties the recorded DSL actions of the first step; `unsupported-fluent-claim` replaces
+   the first checkpoint's claim with "The word *w* is nowhere on this screen", *w* being a word that is on it: a
+   fluent false sentence with nothing for the text rules to check. The text rules must reject the first two and
+   must report the third as not judged, never as supported. A model or cmd backend, when one is active, must
+   reject the first and the third. Otherwise `journey-qa` exits 1. The control sabotages only claim text and the
+   action list, never a screenshot or the video, and it has no variant that swaps two checkpoints' claims or
+   flips approval to refusal: such a change can be true of a bundle, so those are tested on a fixed bundle in
+   `framework/scripts/tests/test_journey_qa_falsified.py` instead.
+
+The report (`--report`, schema `leannative.journey-qa-report/1`, written for a failed run too) records `backend`,
+`judged_by`, `judgement` (the sentence above), `images_judged`, `video_judged`, `ocr_pngs`,
+`claims_supported_by_text_rules`, `unjudged`, `left_to_backend`, `allow_unjudged`, and each negative-control
+variant's outcome. Run `framework/native/ci/journey-qa --help` for all options.
 
 ## Framework tests
 
@@ -232,3 +265,7 @@ The framework's own checks (`make check`, `cd framework/lean && lake test`) run:
   disambiguation, `--spec` / `--spec-out` byte identity, and step-prefixed failure diagnostics.
 - `framework/scripts/tests/test_journey_qa.py`: verifies `journey-qa` pass cases, structural and claim failures,
   hollow-step rejection, and negative-control enforcement against both honest and rubber-stamp external judges.
+- `framework/scripts/tests/test_journey_qa_falsified.py`: falsifies a passing three-screen bundle one way at a
+  time (a quoted value or number changed, approval and refusal flipped, a fluent false sentence, two checkpoints'
+  claims swapped, a step's actions emptied) and checks that the heuristic backend rejects each or reports it not
+  judged and fails, and what `--allow-unjudged` records.

@@ -358,6 +358,13 @@ jobs:
           set -euo pipefail
           (cd "$APP_DIR" && lake build journeys)
           UI_OUT="$RUNNER_TEMP/journeys-wire" framework/native/ci/wire-journeys journeys
+      # simple's journey is written in English claims (LeanNative.Journey.English): each must be supported by the
+      # text of its own snapshot or its step's actions, and none left unjudged (no --allow-unjudged)
+      - name: The headless journeys' English claims against their evidence (journey-qa, heuristic backend)
+        if: matrix.example == 'simple'
+        run: |
+          python3 -I framework/native/ci/journey-qa "$RUNNER_TEMP/journeys-wire" --backend heuristic \
+            --report "$RUNNER_TEMP/journeys-wire/journey-qa.json"
       - name: Save the Lean builds (on main only)
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -30,31 +30,31 @@ def tour : Journey :=
       see "Greeting" is "Nobody yet"
       isDisabled "Add"
       isDisabled "Clear"
-      checkpoint "simple-launch" "Simple at launch showing Count: 0 and Nobody yet"
+      checkpoint "simple-launch" "The counter reads 'Count: 0' and the greeting reads 'Nobody yet'"
 
-    step "Tapping +1 three times and −1 once matches the pure model update and greets Ada" do
+    step "Tapping '+1' three times and '−1' once matches the pure model update, and typing 'Ada' greets her" do
       click "+1" (times := 3)
       click "−1"
       let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
       see s!"Count: {counted.count}"
       enter "Ada" into "Name"
       see "Greeting" is "Hello, Ada"
-      checkpoint "simple-counter" "Counter at Count: 2 and Greeting showing Hello, Ada"
+      checkpoint "simple-counter" "The counter reads 'Count: 2' and the greeting reads 'Hello, Ada'"
 
-    step "Adding two notes lists them in order, and Clear removes them" do
+    step "Adding 'Buy milk' and 'Prove it in Lean' lists them in order, and 'Clear' removes them" do
       for item in ["Buy milk", "Prove it in Lean"] do
         enter item into "Note"
         click "Add"
       see "Buy milk"
       see "Prove it in Lean"
       see "2 notes"
-      checkpoint "simple-notes" "Notes list showing 2 notes, Buy milk, and Prove it in Lean"
+      checkpoint "simple-notes" "The notes read '2 notes', 'Buy milk' and 'Prove it in Lean'"
       click "Clear"
       seeNo "Buy milk"
       seeNo "Prove it in Lean"
       isDisabled "Clear"
 
-    step "Opening leannative.com asks the shell capability and reports its answer" do
+    step "Opening 'leannative.com' asks the shell capability and reports its answer" do
       click "leannative.com"
       activate
       let opened := update (.host (.opened true)) (update .openSite app.init)
