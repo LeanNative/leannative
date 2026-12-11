@@ -86,58 +86,160 @@ def runStep (claim : String) (body : UI Unit) : UI Unit := do
     sayProgress d.logToStderr s!"  ✗ {claim} ({formatTenths (endMs - startMs)} s): {rawErr}"
     failure s!"step {(Json.str claim).compress}: {rawErr}"
 
-/-- Extracts all non-empty visible strings from a `Wire.toJson` snapshot in depth-first order. -/
+private def jsonHidden (j : Json) : Bool :=
+  (j.getObjValAs? Bool "hidden").toOption == some true ||
+  (j.getObjValAs? Bool "visible").toOption == some false
+
+private def jsonTag (j : Json) : String :=
+  (j.getObjValAs? String "t").toOption.getD ""
+
+private def jsonIsOverlay (j : Json) : Bool :=
+  let t := jsonTag j
+  t == "sheet" || t == "alert"
+
+/-- Visible structural children of a `Wire.toJson` node: excludes collapsed disclosure bodies,
+unselected tabs, and unshown split columns. -/
+private def visibleWireChildren (j : Json) : Array Json :=
+  if jsonHidden j then #[]
+  else
+    let kids := (j.getObjValAs? (Array Json) "c").toOption.getD #[]
+    match jsonTag j with
+    | "disclosure" =>
+      if (j.getObjValAs? Bool "expanded").toOption == some true then kids else #[]
+    | "tabs" =>
+      let sel := (j.getObjValAs? Nat "selected").toOption.getD 0
+      match kids[sel]? with
+      | some k => #[k]
+      | none => #[]
+    | "split" =>
+      let shown := (j.getObjValAs? Nat "shown").toOption.getD 0
+      match kids[shown]? with
+      | some k => #[k]
+      | none => #[]
+    | _ => kids
+
+/-- First-level visible overlays (`sheet` / `alert`) presented inside `j`, mirroring `Wire.Elem.overlays`. -/
+private partial def visibleWireOverlays (j : Json) : Array Json := Id.run do
+  let mut out : Array Json := #[]
+  for k in visibleWireChildren j do
+    if jsonHidden k then continue
+    if jsonIsOverlay k then
+      out := out.push k
+    else
+      for o in visibleWireOverlays k do
+        out := out.push o
+  return out
+
+/-- Resolves a `Wire.toJson` snapshot to the active visible presentation and uncovered tab-bar labels,
+mirroring `LeanNative.Journey.Wire.scene`. -/
+private partial def resolveVisibleScene (j : Json) : Array String × Json :=
+  let (tabLabels, base) := selectBase j #[]
+  descend base tabLabels
+where
+  selectBase (cur : Json) (tabs : Array String) : Array String × Json :=
+    if jsonHidden cur then (tabs, cur)
+    else
+      let kids := (cur.getObjValAs? (Array Json) "c").toOption.getD #[]
+      match jsonTag cur with
+      | "tabs" =>
+        let ls := (cur.getObjValAs? (Array String) "labels").toOption.getD #[]
+        let sel := (cur.getObjValAs? Nat "selected").toOption.getD 0
+        match kids[sel]? with
+        | some k => selectBase k ls
+        | none => (ls, cur)
+      | "split" =>
+        let shown := (cur.getObjValAs? Nat "shown").toOption.getD 0
+        match kids[shown]? with
+        | some k => selectBase k tabs
+        | none => (tabs, cur)
+      | _ => (tabs, cur)
+  descend (cur : Json) (tabs : Array String) : Array String × Json :=
+    let os := visibleWireOverlays cur
+    match os.find? (fun o => jsonTag o == "alert") with
+    | some a => (#[], a)
+    | none =>
+      match os.back? with
+      | some s => descend s #[]
+      | none => (tabs, cur)
+
+/-- List-row action buttons (`decor.swipe`, `decor.menu`, `decor.pointer`) are hidden in UIKit
+(`Render.lean`'s `LNRowActions`: `hidden = YES`, `accessibilityElementsHidden = YES`). -/
+private def isHiddenListAction (inList : Bool) (j : Json) : Bool :=
+  if !inList || jsonTag j != "button" then false
+  else
+    match j.getObjVal? "decor" with
+    | .error _ => false
+    | .ok decor =>
+      let swipe := (decor.getObjValAs? String "swipe").toOption.getD "none"
+      let inMenu := (decor.getObjValAs? Bool "menu").toOption.getD false
+      let pointer := (decor.getObjValAs? String "pointer").toOption.getD ""
+      (swipe == "leading" || swipe == "trailing") || inMenu || !pointer.isEmpty
+
+/-- Extracts all non-empty visible strings from a `Wire.toJson` snapshot in depth-first order, skipping
+off-screen and hidden nodes (unselected tabs, unshown split columns, screens covered by sheets/alerts,
+collapsed disclosure bodies, hidden list-row swipe/menu/pointer actions, and masked secure input values). -/
 partial def collectWireTexts (j : Json) : Array String := Id.run do
-  let mut acc : Array String := #[]
   let pushUnique (arr : Array String) (s : String) : Array String :=
     let t := s.trimAscii.toString
     if t.isEmpty || arr.contains t then arr else arr.push t
-  let str? (k : String) : Option String := (j.getObjValAs? String k).toOption
-  let tag := (str? "t").getD ""
-  match tag with
-  | "text" =>
-    if let some s := str? "s" then acc := pushUnique acc s
-  | "button" | "toggle" | "progress" | "share" | "link" =>
-    if let some l := str? "label" then acc := pushUnique acc l
-  | "labeled" =>
-    if let some l := str? "label" then acc := pushUnique acc l
-    if let some v := str? "value" then acc := pushUnique acc v
-  | "input" =>
-    if let some l := str? "label" then acc := pushUnique acc l
-    let v := (str? "value").getD ""
-    let p := (str? "placeholder").getD ""
-    acc := pushUnique acc (if v.isEmpty then p else v)
-  | "field" =>
-    let v := (str? "value").getD ""
-    let p := (str? "placeholder").getD ""
-    acc := pushUnique acc (if v.isEmpty then p else v)
-  | "picker" =>
-    if let some l := str? "label" then acc := pushUnique acc l
-    let opts := ((j.getObjValAs? (Array String) "options").toOption).getD #[]
-    let sel := ((j.getObjValAs? Nat "selected").toOption).getD 0
-    if let some chosen := opts[sel]? then acc := pushUnique acc chosen
-  | "stepper" =>
-    if let some l := str? "label" then acc := pushUnique acc l
-    let d := (str? "detail").getD ""
-    if !d.isEmpty then acc := pushUnique acc d
-    else if let some v := (j.getObjValAs? Nat "value").toOption then acc := pushUnique acc s!"{v}"
-  | "section" =>
-    if let some h := str? "header" then acc := pushUnique acc h
-    if let some f := str? "footer" then acc := pushUnique acc f
-  | "screen" | "sheet" | "disclosure" =>
-    if let some t := str? "title" then acc := pushUnique acc t
-  | "alert" | "empty" =>
-    if let some t := str? "title" then acc := pushUnique acc t
-    if let some m := str? "message" then acc := pushUnique acc m
-  | "tabs" =>
-    let ls := ((j.getObjValAs? (Array String) "labels").toOption).getD #[]
-    for l in ls do acc := pushUnique acc l
-  | _ => pure ()
-  if let .ok kids := j.getObjValAs? (Array Json) "c" then
-    for k in kids do
-      for s in collectWireTexts k do
-        acc := pushUnique acc s
-  return acc
+  let rec walk (inList : Bool) (n : Json) (acc : Array String) : Array String := Id.run do
+    if jsonHidden n || isHiddenListAction inList n then return acc
+    let mut acc := acc
+    let str? (k : String) : Option String := (n.getObjValAs? String k).toOption
+    let tag := jsonTag n
+    match tag with
+    | "text" =>
+      if let some s := str? "s" then acc := pushUnique acc s
+    | "button" | "toggle" | "progress" | "share" | "link" =>
+      if let some l := str? "label" then acc := pushUnique acc l
+    | "labeled" =>
+      if let some l := str? "label" then acc := pushUnique acc l
+      if let some v := str? "value" then acc := pushUnique acc v
+    | "input" =>
+      if let some l := str? "label" then acc := pushUnique acc l
+      let kind := (str? "kind").getD "plain"
+      let v := (str? "value").getD ""
+      let p := (str? "placeholder").getD ""
+      if kind == "secure" then
+        if v.isEmpty then acc := pushUnique acc p
+      else
+        acc := pushUnique acc (if v.isEmpty then p else v)
+    | "field" =>
+      let v := (str? "value").getD ""
+      let p := (str? "placeholder").getD ""
+      acc := pushUnique acc (if v.isEmpty then p else v)
+    | "picker" =>
+      if let some l := str? "label" then acc := pushUnique acc l
+      let opts := ((n.getObjValAs? (Array String) "options").toOption).getD #[]
+      let sel := ((n.getObjValAs? Nat "selected").toOption).getD 0
+      if let some chosen := opts[sel]? then acc := pushUnique acc chosen
+    | "stepper" =>
+      if let some l := str? "label" then acc := pushUnique acc l
+      let d := (str? "detail").getD ""
+      if !d.isEmpty then acc := pushUnique acc d
+      else if let some v := (n.getObjValAs? Nat "value").toOption then acc := pushUnique acc s!"{v}"
+    | "section" =>
+      if let some h := str? "header" then acc := pushUnique acc h
+      if let some f := str? "footer" then acc := pushUnique acc f
+    | "screen" | "sheet" | "disclosure" =>
+      if let some t := str? "title" then acc := pushUnique acc t
+    | "alert" | "empty" =>
+      if let some t := str? "title" then acc := pushUnique acc t
+      if let some m := str? "message" then acc := pushUnique acc m
+    | "tabs" =>
+      let ls := ((n.getObjValAs? (Array String) "labels").toOption).getD #[]
+      for l in ls do acc := pushUnique acc l
+    | _ => pure ()
+    let childInList := inList || tag == "list"
+    for k in visibleWireChildren n do
+      if !jsonIsOverlay k then
+        acc := walk childInList k acc
+    return acc
+  if jsonHidden j then return #[]
+  let (tabLabels, active) := resolveVisibleScene j
+  let mut acc : Array String := #[]
+  for l in tabLabels do acc := pushUnique acc l
+  return walk false active acc
 
 /-- Captures a screenshot (`<name>.png` on Simulator, `<name>.wire.json` in `Mode.wire`) paired with an English
 visual QA claim, recording `{ name, claim, atMs }` in `journeys.json` while keeping `"screenshots"` intact. -/
@@ -165,7 +267,7 @@ def checkpoint (name : String) (claim : String) : UI Unit := do
   d.checkpoints.modify (·.push cp)
   if let some st ← d.activeStep.get then
     d.activeStep.set (some { st with checkpoints := st.checkpoints.push cp })
-  recordAction s!"checkpoint {(Json.str name).compress} {(Json.str claim).compress}"
+  -- Do not record `checkpoint` as a step DSL action: a step containing only checkpoints is hollow.
 
 /-- Launches the app with explicit environment variables (`launch` without arguments also works directly). -/
 def launchEnv (env : List (String × String)) : UI Unit :=
@@ -302,10 +404,12 @@ private def toggleStateOf (j : Json) : Option Bool :=
     | some "0" | some "false" => some false
     | _ => none
 
-/-- Sets toggle `target` to `on` (inspecting current state via `describe` and tapping iff `current != on`). -/
+/-- Sets toggle `target` to `on` (inspecting current state via `describe`, tapping iff `current != on`,
+and failing if the toggle does not reach the requested state within timeout). -/
 def setToggle [IntoToggle α] (target : α) (on : Bool) (within : Float := 10.0) : UI Unit := do
   let verb := if on then "turnOn" else "turnOff"
-  recordAction s!"{verb} {IntoToggle.describeTarget target}"
+  let desc := IntoToggle.describeTarget target
+  recordAction s!"{verb} {desc}"
   let f := IntoToggle.toFind target
   waitFor f within
   let info ← describe f
@@ -313,23 +417,39 @@ def setToggle [IntoToggle α] (target : α) (on : Bool) (within : Float := 10.0)
   | some cur =>
     if cur != on then
       tap f
+      let want := if on then "on" else "off"
+      let confirmWithin := max 0.0 (min within 3.0)
       let step ← retryStepSecs
-      let deadline := (← IO.monoMsNow) + 3000
-      repeat
+      let deadline := (← IO.monoMsNow) + (confirmWithin * 1000).toUInt64.toNat
+      let checkNow : UI (Except String Unit) := do
         let after ← describe f
-        if toggleStateOf after == some on then return
-        if (← IO.monoMsNow) ≥ deadline then break
+        match toggleStateOf after with
+        | some now =>
+          if now == on then return .ok ()
+          else
+            let got := if now then "on" else "off"
+            return .error s!"expected {desc} to turn {want}, but it stayed {got} after {confirmWithin} s"
+        | none =>
+          return .error s!"expected {desc} to turn {want}, but its toggle state could not be read after {confirmWithin} s"
+      repeat
+        match ← checkNow with
+        | .ok () => return
+        | .error _ => pure ()
+        if (← IO.monoMsNow) ≥ deadline then
+          match ← checkNow with
+          | .ok () => return
+          | .error err => failure err
         pause step
   | none =>
-    failure s!"{IntoToggle.describeTarget target} is not a toggle switch"
+    failure s!"{desc} is not a toggle switch"
 
 /-- Turns on toggle `target` (`turnOn "Auto backup"`). -/
-def turnOn [IntoToggle α] (target : α) : UI Unit :=
-  setToggle target true
+def turnOn [IntoToggle α] (target : α) (within : Float := 10.0) : UI Unit :=
+  setToggle target true within
 
 /-- Turns off toggle `target` (`turnOff "Auto backup"`). -/
-def turnOff [IntoToggle α] (target : α) : UI Unit :=
-  setToggle target false
+def turnOff [IntoToggle α] (target : α) (within : Float := 10.0) : UI Unit :=
+  setToggle target false within
 
 /-- Opens picker `target` and chooses `option` (`choose "Fast" from "Fee"`). -/
 def chooseFrom [IntoPicker α] (option : String) (target : α) : UI Unit := do
