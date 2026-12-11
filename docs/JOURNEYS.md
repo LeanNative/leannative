@@ -214,7 +214,11 @@ PNG paths. No backend is sent video frames; for the MP4 only the path, duration,
 2. **Claim support.** Each claim is compared with its own evidence and nothing else in the bundle. A checkpoint's
    evidence is the text of its own snapshot: `<name>.wire.json` and `visibleTexts` in wire mode, and for a Simulator
    `.png` the text macOS Vision OCR reads in it (`VNRecognizeTextRequest`, compiled from pure Objective-C with no
-   Swift and no third-party packages). A step's evidence is its own recorded DSL actions, apart from `checkpoint`
+   Swift and no third-party packages). On macOS, a helper build failure or OCR error/timeout fails the run rather
+   than silently yielding no text; the helper is installed under a fixed executable name (`leannative-vision-ocr`)
+   so macOS keeps its compiled Vision model cache across runs (after the first one-time on-device compilation for a
+   machine and macOS build, OCR finishes in a fraction of a second per screenshot). A step's evidence is its own
+   recorded DSL actions, apart from `checkpoint`
    actions, which only repeat claims. Three kinds of thing in a claim are checked:
    - a quoted string (`"…"` or `'…'`) must occur with the same case in one evidence string, on word boundaries;
    - numbers (any word with a digit in it) and approval/refusal words (`approved`, `refused`, `rejected`, …)

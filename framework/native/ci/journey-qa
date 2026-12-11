@@ -113,21 +113,35 @@ VISION_OBJC_SOURCE = r"""
 #import <Foundation/Foundation.h>
 #import <Vision/Vision.h>
 #import <ImageIO/ImageIO.h>
+#include <stdio.h>
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 2) return 2;
+        if (argc < 2) {
+            fputs("usage: leannative-vision-ocr <image-path>\n", stderr);
+            return 2;
+        }
         NSString *path = [NSString stringWithUTF8String:argv[1]];
         NSURL *url = [NSURL fileURLWithPath:path];
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)url, NULL);
-        if (!src) return 1;
+        if (!src) {
+            fprintf(stderr, "cannot open image: %s\n", argv[1]);
+            return 1;
+        }
         CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
         CFRelease(src);
-        if (!img) return 1;
+        if (!img) {
+            fprintf(stderr, "cannot decode image: %s\n", argv[1]);
+            return 1;
+        }
 
         __block NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        __block NSError *cbErr = nil;
         VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:^(VNRequest *request, NSError *error) {
-            if (error) return;
+            if (error) {
+                cbErr = error;
+                return;
+            }
             for (VNRecognizedTextObservation *obs in request.results) {
                 VNRecognizedText *top = [[obs topCandidates:1] firstObject];
                 if (top.string.length > 0) [lines addObject:top.string];
@@ -138,13 +152,23 @@ int main(int argc, const char *argv[]) {
 
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
         NSError *err = nil;
-        [handler performRequests:@[req] error:&err];
+        BOOL ok = [handler performRequests:@[req] error:&err];
         CGImageRelease(img);
-        if (err) return 1;
+        NSError *finalErr = err ?: cbErr;
+        if (!ok || finalErr) {
+            fprintf(stderr, "Vision OCR failed: %s\n",
+                    finalErr ? finalErr.localizedDescription.UTF8String : "unknown error");
+            return 1;
+        }
 
-        NSData *json = [NSJSONSerialization dataWithJSONObject:lines options:0 error:nil];
-        if (json) fwrite(json.bytes, 1, json.length, stdout);
-        else fputs("[]", stdout);
+        NSError *jsonErr = nil;
+        NSData *json = [NSJSONSerialization dataWithJSONObject:lines options:0 error:&jsonErr];
+        if (!json) {
+            fprintf(stderr, "JSON serialization failed: %s\n",
+                    jsonErr ? jsonErr.localizedDescription.UTF8String : "unknown error");
+            return 1;
+        }
+        fwrite(json.bytes, 1, json.length, stdout);
         fputc('\n', stdout);
         return 0;
     }
@@ -299,25 +323,52 @@ def collect_wire_texts(node):
     return out
 
 
-_OCR_BIN_CACHE = None
+# On macOS, the first Accurate VNRecognizeTextRequest run for a given executable basename + OS build
+# AOT-compiles Vision's neural text-recognition models via Espresso/ANE into
+# ~/Library/Caches/<basename>/com.apple.e5rt.e5bundlecache/<OSBuild>/ (~25-30s on Apple Silicon, longer
+# on a cold virtualized CI runner). Keeping a fixed executable basename preserves that cache across
+# helper rebuilds and temp-dir cleanups, and a generous timeout prevents killing the compiler mid-flight
+# (which left the cache empty so every subsequent run stalled again). Once cached, OCR takes ~0.1-0.2s/PNG.
+OCR_HELPER_NAME = "leannative-vision-ocr"
+OCR_TIMEOUT_SECONDS = 120
+
+_OCR_BIN_CACHE = {}   # source_digest -> Path
+_OCR_BIN_ERRORS = {}  # source_digest -> error message
+_OCR_TEXT_CACHE = {}  # (bin_path_str, png_sha256_bytes) -> list[str]
 
 
 def ensure_vision_ocr_binary():
-    """Compiles the pure Objective-C macOS Vision OCR helper once per machine temp dir."""
-    global _OCR_BIN_CACHE
-    if _OCR_BIN_CACHE is not None:
-        return _OCR_BIN_CACHE if _OCR_BIN_CACHE else None
-    if platform.system() != "Darwin" or shutil.which("clang") is None:
-        _OCR_BIN_CACHE = False
+    """Compiles the pure Objective-C macOS Vision OCR helper once per source digest.
+
+    Installs the binary under a digest-versioned directory with the fixed basename `leannative-vision-ocr`
+    so macOS reuses ~/Library/Caches/leannative-vision-ocr/com.apple.e5rt.e5bundlecache/ across runs.
+    Returns None on non-macOS hosts; raises QAFailure on macOS if clang is missing or compilation fails.
+    """
+    if platform.system() != "Darwin":
         return None
     digest = hashlib.sha256(VISION_OBJC_SOURCE.encode("utf-8")).hexdigest()[:12]
-    bin_path = Path(tempfile.gettempdir()) / f"leannative-vision-ocr-{digest}"
+    cached = _OCR_BIN_CACHE.get(digest)
+    if cached is not None:
+        if cached.is_file() and os.access(cached, os.X_OK):
+            return cached
+        del _OCR_BIN_CACHE[digest]
+    if digest in _OCR_BIN_ERRORS:
+        raise QAFailure(_OCR_BIN_ERRORS[digest])
+
+    bin_dir = Path(tempfile.gettempdir()) / f"{OCR_HELPER_NAME}-{digest}"
+    bin_path = bin_dir / OCR_HELPER_NAME
     if bin_path.is_file() and os.access(bin_path, os.X_OK):
-        _OCR_BIN_CACHE = bin_path
+        _OCR_BIN_CACHE[digest] = bin_path
         return bin_path
+
+    if shutil.which("clang") is None:
+        msg = "macOS Vision OCR helper could not be built: `clang` was not found on PATH"
+        _OCR_BIN_ERRORS[digest] = msg
+        raise QAFailure(msg)
+
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "ocr.m"
-        out_tmp = Path(tmp) / "ocr"
+        out_tmp = Path(tmp) / OCR_HELPER_NAME
         src.write_text(VISION_OBJC_SOURCE)
         proc = subprocess.run(
             [
@@ -332,15 +383,32 @@ def ensure_vision_ocr_binary():
             text=True,
         )
         if proc.returncode != 0:
-            _OCR_BIN_CACHE = False
-            return None
+            detail = (proc.stderr or proc.stdout or "").strip()
+            msg = (
+                f"macOS Vision OCR helper failed to compile (clang exited {proc.returncode})"
+                + (f":\n{detail}" if detail else "")
+            )
+            _OCR_BIN_ERRORS[digest] = msg
+            raise QAFailure(msg)
+        staged = None
         try:
-            shutil.copyfile(out_tmp, bin_path)
-            os.chmod(bin_path, 0o755)
-        except OSError:
-            _OCR_BIN_CACHE = False
-            return None
-    _OCR_BIN_CACHE = bin_path
+            if bin_dir.is_file() or bin_dir.is_symlink():
+                bin_dir.unlink()
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            staged = bin_dir / f".{OCR_HELPER_NAME}.{os.getpid()}.tmp"
+            shutil.copyfile(out_tmp, staged)
+            os.chmod(staged, 0o755)
+            os.replace(staged, bin_path)
+        except OSError as exc:
+            if staged is not None:
+                try:
+                    staged.unlink()
+                except OSError:
+                    pass
+            msg = f"macOS Vision OCR helper could not be installed at {bin_path}: {exc}"
+            _OCR_BIN_ERRORS[digest] = msg
+            raise QAFailure(msg)
+    _OCR_BIN_CACHE[digest] = bin_path
     return bin_path
 
 
@@ -359,14 +427,38 @@ def ocr_png_texts(png_path: Path, width: int, height: int, text_chunks: dict):
     if not ocr_bin:
         return []
     try:
-        proc = subprocess.run([str(ocr_bin), str(png_path)], capture_output=True, text=True, timeout=15)
-        if proc.returncode == 0 and proc.stdout.strip():
-            arr = json.loads(proc.stdout)
-            if isinstance(arr, list):
-                return [str(x).strip() for x in arr if str(x).strip()]
-    except (OSError, subprocess.SubprocessError, ValueError):
-        pass
-    return []
+        png_digest = hashlib.sha256(png_path.read_bytes()).digest()
+    except OSError as exc:
+        raise QAFailure(f"{png_path.name}: could not read PNG for OCR: {exc}")
+    cache_key = (str(ocr_bin), png_digest)
+    if cache_key in _OCR_TEXT_CACHE:
+        return list(_OCR_TEXT_CACHE[cache_key])
+    try:
+        proc = subprocess.run(
+            [str(ocr_bin), str(png_path)],
+            capture_output=True,
+            text=True,
+            timeout=OCR_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise QAFailure(f"{png_path.name}: macOS Vision OCR timed out after {OCR_TIMEOUT_SECONDS}s")
+    except OSError as exc:
+        raise QAFailure(f"{png_path.name}: failed to run macOS Vision OCR helper: {exc}")
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise QAFailure(
+            f"{png_path.name}: macOS Vision OCR failed (exit {proc.returncode})"
+            + (f": {detail}" if detail else "")
+        )
+    try:
+        arr = json.loads(proc.stdout)
+    except ValueError as exc:
+        raise QAFailure(f"{png_path.name}: macOS Vision OCR returned invalid JSON: {exc}")
+    if not isinstance(arr, list):
+        raise QAFailure(f"{png_path.name}: macOS Vision OCR returned non-list JSON")
+    lines = [str(x).strip() for x in arr if str(x).strip()]
+    _OCR_TEXT_CACHE[cache_key] = lines
+    return list(lines)
 
 
 def content_tokens(text: str):
@@ -696,7 +788,9 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                         ocr_pngs += 1
                     visible_texts.extend(png_texts)
                 except QAFailure as exc:
-                    errors.append(str(exc))
+                    msg = str(exc)
+                    if msg not in errors:
+                        errors.append(msg)
 
             if wire_path is not None:
                 try:
