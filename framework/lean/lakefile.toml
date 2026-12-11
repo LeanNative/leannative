@@ -7,6 +7,7 @@
 # and builds into an iOS app with framework/native (see framework/native/README.md).
 name = "leannative"
 defaultTargets = ["LeanNative", "LeanNativeShell", "leannative-shell"]
+testDriver = "leannative_test"
 
 [[lean_lib]]
 name = "LeanNative"
@@ -91,3 +92,13 @@ root = "LeanNativeRelease.Main"
 [[lean_exe]]
 name = "release-test"
 root = "LeanNativeTest.Release"
+
+# The English Journey DSL, visible-English selectors, VoiceOver ObjC labels, and `--spec` (`lake test` & `make check`).
+[[lean_exe]]
+name = "english-journey-test"
+root = "LeanNativeTest.English"
+
+# Unified Lake test runner (`lake test`).
+[[lean_exe]]
+name = "leannative_test"
+root = "LeanNativeTest.All"

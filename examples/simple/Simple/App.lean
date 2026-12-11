@@ -57,20 +57,20 @@ def view (m : Model) : Html Msg :=
   .screen "Simple" none
     [ .list
       [ .section "Counter" "The count lives in the Lean model; the buttons send messages to `update`."
-          [ .identified "count" (.text s!"Count: {m.count}" .title)
-          , .row [ .identified "dec" (.button "−1" .plain (some .dec)), .spacer
-                 , .identified "inc" (.button "+1" .primary (some .inc)) ] ]
+          [ .text s!"Count: {m.count}" .title
+          , .row [ .button "−1" .plain (some .dec), .spacer
+                 , .button "+1" .primary (some .inc) ] ]
       , .section "Greeting" ""
-          [ .identified "name" (.input .plain "Name" "Who is here" m.name Msg.name none)
-          , .identified "greeting" (.text (greeting m) .body) ]
+          [ .input .plain "Name" "Who is here" m.name Msg.name none
+          , .labeled "Greeting" (greeting m) ]
       , .section "Notes" s!"{m.notes.length} {if m.notes.length == 1 then "note" else "notes"}"
-          ([ .identified "draft" (.input .plain "Note" "Something to remember" m.draft Msg.draft none)
-           , .row [ .identified "addNote" (.button "Add" .primary (if m.draft.trimAscii.isEmpty then none else some .addNote)), .spacer
-                  , .identified "clearNotes" (.button "Clear" .plain (if m.notes.isEmpty then none else some .clearNotes)) ] ]
-           ++ m.notes.zipIdx.map fun (n, i) => .identified s!"note-{i}" (.text n .body))
+          ([ .input .plain "Note" "Something to remember" m.draft Msg.draft none
+           , .row [ .button "Add" .primary (if m.draft.trimAscii.isEmpty then none else some .addNote), .spacer
+                  , .button "Clear" .plain (if m.notes.isEmpty then none else some .clearNotes) ] ]
+           ++ m.notes.map fun n => .text n .body)
       , .section "The shell" "One capability: `open`, the only one this app's manifest lists."
-          [ .identified "openSite" (.button "leannative.com" .plain (some .openSite))
-          , .identified "status" (.text m.status .caption) ] ] ]
+          [ .button "leannative.com" .plain (some .openSite)
+          , .labeled "Status" m.status ] ] ]
 
 def perform (c : Cmd) (fx : Effects Host) : IO Unit :=
   match c with

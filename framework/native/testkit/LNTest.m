@@ -56,7 +56,16 @@ BOOL LNAppears(XCUIElement *element, NSTimeInterval timeout) {
 }
 
 NSString *LNText(XCUIElement *element) {
-    NSString *text = element.label.length ? element.label : ([element.value isKindOfClass:NSString.class] ? element.value : @"");
+    NSString *val = [element.value isKindOfClass:NSString.class] ? element.value : @"";
+    XCUIElementType t = element.elementType;
+    NSString *text;
+    if (t == XCUIElementTypeTextField || t == XCUIElementTypeSecureTextField || t == XCUIElementTypeTextView) {
+        text = val.length ? val : (element.placeholderValue ?: @"");
+    } else if ((t == XCUIElementTypeButton || t == XCUIElementTypeStaticText) && val.length) {
+        text = val;
+    } else {
+        text = element.label.length ? element.label : val;
+    }
     return [text stringByReplacingOccurrencesOfString:@"​" withString:@""];
 }
 

@@ -579,6 +579,7 @@ def renderBefore : List Stmt := [
         .l "// an input takes a row's free space, as in SwiftUI: neither the control nor its (often empty) label may",
         .l "// hold the box to its own width",
         .l "UIView *control = f.field ?: (UIView *)f.area;",
+        .l "control.accessibilityLabel = label.length ? label : placeholder;",
         .l "[control setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];",
         .l "[f.label setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];",
         .l "id traits = control;",
@@ -606,6 +607,8 @@ def renderBefore : List Stmt := [
         .l "LNSetText(f.label, label);",
         .l "f.label.hidden = label.length == 0;",
         .l "if (f.field) f.field.placeholder = placeholder; else f.placeholder.text = placeholder;",
+        .l "UIView *control = f.field ?: (UIView *)f.area;",
+        .l "control.accessibilityLabel = label.length ? label : placeholder;",
         .l "f.submits = submits;",
         b "if (![f hasMarkedText] && (![value isEqualToString:f.serverValue] || (![value isEqualToString:f.text] && [f.text isEqualToString:f.lastSent]))) {" [
             .l "f.serverValue = value;",
