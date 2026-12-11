@@ -573,10 +573,11 @@ partial def findInElems (elems : List Elem) (sc : Scene) (openPicker : Option (L
     unless sc.kind == .alert do return none
     return (elems.find? (buttonLabelled b)).map .elem
   | .button l =>
-    if let some p := openPicker then
-      if let some picker := sc.elements.find? (·.path == p) then
-        if let .picker _ options _ := picker.node then
-          if let some i := options.idxOf? l then return some (.pickerOption picker i)
+    if topLevel then
+      if let some p := openPicker then
+        if let some picker := elems.find? (·.path == p) then
+          if let .picker _ options _ := picker.node then
+            if let some i := options.idxOf? l then return some (.pickerOption picker i)
     return (elems.find? (buttonLabelled l)).map .elem
   | .field label =>
     if let some e := elems.find? (fun e => match e.node with | .input _ l _ _ _ => l == label | _ => false) then
@@ -624,7 +625,7 @@ partial def findInElems (elems : List Elem) (sc : Scene) (openPicker : Option (L
     if let .button l := child then
       if (l == "Increment" || l == "Decrement") && (match p.node with | .stepper .. => true | _ => false) then
         return some (.stepperHalf p (l == "Increment"))
-    findInElems p.descendants sc openPicker false child
+    findInElems p.descendants sc none false child
 
 /-- The element `f` names in the scene, if it is there now. `openPicker`: the picker whose menu the last tap
 opened, whose options are `button`s until the next tap. -/

@@ -268,7 +268,7 @@ def mp4_info(path: Path):
 
 
 def collect_wire_texts(node):
-    """Extracts visible strings from a `<name>.wire.json` Wire tree."""
+    """Extracts visible strings from a `<name>.wire.json` Wire tree, skipping off-screen and hidden nodes."""
     out = []
 
     def add(val):
@@ -277,8 +277,89 @@ def collect_wire_texts(node):
             if s and s not in out:
                 out.append(s)
 
-    def walk(n):
-        if not isinstance(n, dict):
+    def is_hidden(n):
+        return isinstance(n, dict) and (n.get("hidden") is True or n.get("visible") is False)
+
+    def is_overlay(n):
+        return isinstance(n, dict) and n.get("t") in ("sheet", "alert")
+
+    def visible_children(n):
+        if not isinstance(n, dict) or is_hidden(n):
+            return []
+        kids = n.get("c")
+        if not isinstance(kids, list):
+            return []
+        t = n.get("t", "")
+        if t == "disclosure":
+            return kids if n.get("expanded") is True else []
+        if t == "tabs":
+            sel = n.get("selected", 0)
+            if isinstance(sel, int) and not isinstance(sel, bool) and 0 <= sel < len(kids):
+                return [kids[sel]]
+            return []
+        if t == "split":
+            shown = n.get("shown", 0)
+            if isinstance(shown, int) and not isinstance(shown, bool) and 0 <= shown < len(kids):
+                return [kids[shown]]
+            return []
+        return kids
+
+    def visible_overlays(n):
+        found = []
+        for k in visible_children(n):
+            if is_hidden(k):
+                continue
+            if is_overlay(k):
+                found.append(k)
+            else:
+                found.extend(visible_overlays(k))
+        return found
+
+    def select_base(cur, tab_labels):
+        if not isinstance(cur, dict) or is_hidden(cur):
+            return tab_labels, cur
+        t = cur.get("t", "")
+        kids = cur.get("c") if isinstance(cur.get("c"), list) else []
+        if t == "tabs":
+            ls = [l for l in (cur.get("labels") or []) if isinstance(l, str)]
+            sel = cur.get("selected", 0)
+            if isinstance(sel, int) and not isinstance(sel, bool) and 0 <= sel < len(kids):
+                return select_base(kids[sel], ls)
+            return ls, cur
+        if t == "split":
+            shown = cur.get("shown", 0)
+            if isinstance(shown, int) and not isinstance(shown, bool) and 0 <= shown < len(kids):
+                return select_base(kids[shown], tab_labels)
+            return tab_labels, cur
+        return tab_labels, cur
+
+    def resolve_scene(root):
+        tab_labels, base = select_base(root, [])
+        cur = base
+        while True:
+            overlays = visible_overlays(cur)
+            alerts = [o for o in overlays if o.get("t") == "alert"]
+            if alerts:
+                return [], alerts[0]
+            if overlays:
+                tab_labels = []
+                cur = overlays[-1]
+                continue
+            return tab_labels, cur
+
+    def is_hidden_list_action(in_list, n):
+        if not in_list or n.get("t") != "button":
+            return False
+        decor = n.get("decor")
+        if not isinstance(decor, dict):
+            return False
+        swipe = decor.get("swipe")
+        in_menu = decor.get("menu") is True
+        pointer = decor.get("pointer")
+        return swipe in ("leading", "trailing") or in_menu or (isinstance(pointer, str) and bool(pointer))
+
+    def walk(n, in_list=False):
+        if not isinstance(n, dict) or is_hidden(n) or is_hidden_list_action(in_list, n):
             return
         t = n.get("t", "")
         if t == "text":
@@ -290,7 +371,11 @@ def collect_wire_texts(node):
             add(n.get("value"))
         elif t == "input":
             add(n.get("label"))
-            add(n.get("value") or n.get("placeholder"))
+            if n.get("kind") == "secure":
+                if not n.get("value"):
+                    add(n.get("placeholder"))
+            else:
+                add(n.get("value") or n.get("placeholder"))
         elif t == "field":
             add(n.get("value") or n.get("placeholder"))
         elif t == "picker":
@@ -316,10 +401,17 @@ def collect_wire_texts(node):
         elif t == "tabs":
             for lbl in n.get("labels") or []:
                 add(lbl)
-        for child in n.get("c") or []:
-            walk(child)
+        child_in_list = in_list or (t == "list")
+        for child in visible_children(n):
+            if not is_overlay(child):
+                walk(child, child_in_list)
 
-    walk(node)
+    if not isinstance(node, dict) or is_hidden(node):
+        return out
+    tab_labels, active = resolve_scene(node)
+    for lbl in tab_labels:
+        add(lbl)
+    walk(active, False)
     return out
 
 

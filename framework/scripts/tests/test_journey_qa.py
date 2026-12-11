@@ -178,6 +178,134 @@ class JourneyQATests(unittest.TestCase):
         with self.assertRaisesRegex(qa.QAFailure, "zero DSL actions"):
             qa.evaluate_bundle(self.bundle, backend="heuristic")
 
+    def test_rejects_checkpoint_only_step_as_hollow(self):
+        # A step containing only `checkpoint` records zero DSL actions while keeping its checkpoint record
+        self.journeys[0]["steps"].append(
+            {
+                "title": "Only captures '01-approved' with no actions",
+                "startMs": 410,
+                "endMs": 420,
+                "passed": True,
+                "actions": [],
+                "checkpoints": [
+                    {
+                        "name": "01-approved",
+                        "claim": "Status reads 'Approved spend #1' and window spend reads '200 of 250'",
+                        "atMs": 415,
+                        "step": "Only captures '01-approved' with no actions",
+                    }
+                ],
+            }
+        )
+        (self.bundle / "journeys.json").write_text(json.dumps(self.journeys))
+        with self.assertRaisesRegex(qa.QAFailure, r"recorded zero DSL actions \(hollow step\)"):
+            qa.evaluate_bundle(self.bundle, backend="heuristic")
+
+    def test_collect_wire_texts_excludes_hidden_and_offscreen_nodes(self):
+        wire_tree = {
+            "t": "tabs",
+            "labels": ["Home", "HiddenTab"],
+            "icons": ["house", "gear"],
+            "selected": 0,
+            "c": [
+                {
+                    "t": "screen",
+                    "title": "Home",
+                    "c": [
+                        {
+                            "t": "disclosure",
+                            "title": "Advanced",
+                            "expanded": False,
+                            "c": [{"t": "text", "s": "Collapsed secret"}],
+                        },
+                        {
+                            "t": "disclosure",
+                            "title": "Expanded",
+                            "expanded": True,
+                            "c": [{"t": "text", "s": "Visible detail"}],
+                        },
+                        {
+                            "t": "list",
+                            "c": [
+                                {
+                                    "t": "section",
+                                    "header": "Rows",
+                                    "footer": "",
+                                    "c": [
+                                        {
+                                            "t": "col",
+                                            "c": [
+                                                {"t": "text", "s": "Visible row"},
+                                                {"t": "button", "label": "Reply", "role": "plain", "enabled": True},
+                                                {
+                                                    "t": "button",
+                                                    "label": "SwipeDelete",
+                                                    "role": "destructive",
+                                                    "enabled": True,
+                                                    "decor": {"swipe": "trailing", "menu": False, "pointer": ""},
+                                                },
+                                                {
+                                                    "t": "button",
+                                                    "label": "MenuArchive",
+                                                    "role": "plain",
+                                                    "enabled": True,
+                                                    "decor": {"swipe": "none", "menu": True, "pointer": ""},
+                                                },
+                                                {
+                                                    "t": "button",
+                                                    "label": "CmdPick",
+                                                    "role": "plain",
+                                                    "enabled": True,
+                                                    "decor": {"swipe": "none", "menu": False, "pointer": "cmd"},
+                                                },
+                                            ],
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                        {
+                            "t": "input",
+                            "kind": "secure",
+                            "label": "Passphrase",
+                            "placeholder": "Optional",
+                            "value": "hunter2",
+                            "submits": False,
+                        },
+                        {"t": "text", "s": "Explicitly hidden", "hidden": True},
+                    ],
+                },
+                {
+                    "t": "screen",
+                    "title": "HiddenTab",
+                    "c": [{"t": "text", "s": "Off-screen tab body"}],
+                },
+            ],
+        }
+        texts = qa.collect_wire_texts(wire_tree)
+        self.assertIn("Visible detail", texts)
+        self.assertIn("Visible row", texts)
+        self.assertIn("Reply", texts)
+        self.assertIn("Passphrase", texts)
+        for hidden in (
+            "Collapsed secret",
+            "SwipeDelete",
+            "MenuArchive",
+            "CmdPick",
+            "hunter2",
+            "Explicitly hidden",
+            "Off-screen tab body",
+        ):
+            self.assertNotIn(hidden, texts)
+
+        # Checkpoint claiming text from a collapsed disclosure must be rejected by journey-qa
+        (self.bundle / "screenshots" / "01-approved.wire.json").write_text(json.dumps(wire_tree))
+        self.journeys[0]["checkpoints"][0]["claim"] = "Screen shows 'Collapsed secret'"
+        self.journeys[0]["steps"][0]["checkpoints"][0]["claim"] = "Screen shows 'Collapsed secret'"
+        (self.bundle / "journeys.json").write_text(json.dumps(self.journeys))
+        with self.assertRaisesRegex(qa.QAFailure, "Collapsed secret"):
+            qa.evaluate_bundle(self.bundle, backend="heuristic")
+
     def test_rejects_missing_visual_artifact(self):
         (self.bundle / "screenshots" / "01-approved.wire.json").unlink()
         with self.assertRaisesRegex(qa.QAFailure, "neither 01-approved.png nor 01-approved.wire.json"):
