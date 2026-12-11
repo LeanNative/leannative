@@ -35,8 +35,8 @@
 #                   the simulator still exists: collect the app's files, stop the fixture (under Mac Catalyst
 #                   the second argument is empty)
 #   UI_JOURNEY      the app's journeys (LeanNative.Journey): an executable (and journey names, to run only
-#                   those) run on this Mac as `$UI_JOURNEY <UI_OUT>` once UI_BEFORE has run, with test-env's KEY=VALUE lines in its
-#                   environment. It listens on 127.0.0.1 and writes the port to <UI_OUT>/driver-port; xcodebuild
+#                   those) run on this Mac as `$UI_JOURNEY <UI_OUT>` once UI_BEFORE has run, with test-env's KEY=VALUE lines
+#                   and LEANNATIVE_SIMULATOR_UDID (the chosen simulator's UDID) in its environment. It listens on 127.0.0.1 and writes the port to <UI_OUT>/driver-port; xcodebuild
 #                   then runs the kit's driver alone (-only-testing:$UI_JOURNEY_TARGET/LNDriver/testDrive, the
 #                   target defaulting to <SCHEME>UITests), which carries out the journeys' steps. Its output is
 #                   in the CI log and journey.log, its results in journeys.json; the run fails if the journeys
@@ -238,6 +238,7 @@ else
   DEVICE="$("$CI/simulator" record "$UDID")"
 fi
 [ "$PLATFORM" = iossim ] && DESTINATION="id=$UDID"
+[ -n "$UDID" ] && export LEANNATIVE_SIMULATOR_UDID="$UDID"
 echo "$PLATFORM_NAME: $DEVICE"
 printf '%s\n' "$DEVICE" > "$OUT/device.json"
 
@@ -264,6 +265,7 @@ BUILD_PID=$!
 [ -n "${UI_BEFORE:-}" ] && $UI_BEFORE "$OUT"
 RUNNER_ENV=()
 JOURNEY_ENV=()
+[ -n "$UDID" ] && JOURNEY_ENV+=("LEANNATIVE_SIMULATOR_UDID=$UDID")
 if [ -f "$OUT/test-env" ]; then
   while IFS='=' read -r key value; do
     [ -n "$key" ] && RUNNER_ENV+=("TEST_RUNNER_$key=$value") && JOURNEY_ENV+=("$key=$value")

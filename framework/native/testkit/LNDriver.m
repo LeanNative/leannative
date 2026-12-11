@@ -467,6 +467,7 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
     BOOL known = YES;
     int searched = 0;
     BOOL turned = NO;
+    int stalls = 0;
     int turns = 0;
     CGFloat last = NAN;
     for (int step = 0; step < 24; step++) {
@@ -478,8 +479,9 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
         if (deadline.timeIntervalSinceNow <= 0) return nil;
         BOOL down;
         if (h) {
-            // towards it: down while its middle is below the middle of what shows it, and the other way once a
-            // step leaves it where it was (the content's end, or something over it)
+            // towards it: down while its middle is below the middle of what shows it, and the other way once
+            // two consecutive steps leave it where it was (a single dropped drag during a transition retries the
+            // same direction; two stalls mean the content's end or something over it)
             CGRect around = self.root.frame;
             for (LNNode a in h.ancestors) {
                 XCUIElementType t = a.elementType;
@@ -487,9 +489,17 @@ static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[
                     around = CGRectIntersection(a.frame, self.root.frame);
             }
             CGFloat y = CGRectGetMidY(h.node.frame);
-            if (!isnan(last) && fabs(y - last) < 1.0) {
-                if (++turns >= 2) return nil;
-                turned = !turned;
+            if (!isnan(last)) {
+                if (fabs(y - last) < 1.0) {
+                    if (++stalls >= 2) {
+                        if (++turns >= 2) return nil;
+                        turned = !turned;
+                        stalls = 0;
+                    }
+                } else {
+                    stalls = 0;
+                    turns = 0;
+                }
             }
             last = y;
             down = (y > CGRectGetMidY(around)) != turned;
@@ -671,7 +681,17 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
 #if !TARGET_OS_MACCATALYST
     if ([op isEqualToString:@"home"]) { [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome]; return @{@"ok": @YES}; }
 #endif
-    if ([op isEqualToString:@"activate"]) { [self.app activate]; return @{@"ok": @YES}; }
+    if ([op isEqualToString:@"activate"]) {
+        [self.app activate];
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5];
+        while (self.app.state != XCUIApplicationStateRunningForeground && deadline.timeIntervalSinceNow > 0) {
+            LNSleep(LNPollInterval);
+        }
+        // SpringBoard's zoom-in animation can still be finishing when activate returns; let the window settle
+        // so the first drag or touch after activate is not dropped.
+        LNSleep(0.4);
+        return @{@"ok": @YES};
+    }
     if ([op isEqualToString:@"shot"]) {
         NSString *dir = [command[@"directory"] isKindOfClass:NSString.class] ? command[@"directory"] : nil;
         LNScreenshots *shots = dir.length ? [LNScreenshots inDirectory:dir] : [LNScreenshots attachmentsOnly];

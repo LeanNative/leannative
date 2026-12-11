@@ -139,6 +139,7 @@ static BOOL LNScrollUntil(XCUIApplication *app, XCUIElement *element, NSDate *_N
     CGRect scroller = CGRectNull;
     int searched = 0;
     BOOL turned = NO;
+    int stalls = 0;
     int turns = 0;
     CGFloat last = NAN;
     for (int step = 0; step < 24; step++) {
@@ -149,9 +150,17 @@ static BOOL LNScrollUntil(XCUIApplication *app, XCUIElement *element, NSDate *_N
         BOOL down;
         if (exists && !CGRectIsNull(scroller)) {
             CGFloat y = CGRectGetMidY(element.frame);
-            if (!isnan(last) && fabs(y - last) < 1.0) {
-                if (++turns >= 2) return NO;
-                turned = !turned;
+            if (!isnan(last)) {
+                if (fabs(y - last) < 1.0) {
+                    if (++stalls >= 2) {
+                        if (++turns >= 2) return NO;
+                        turned = !turned;
+                        stalls = 0;
+                    }
+                } else {
+                    stalls = 0;
+                    turns = 0;
+                }
             }
             last = y;
             down = (y > CGRectGetMidY(scroller)) != turned;
