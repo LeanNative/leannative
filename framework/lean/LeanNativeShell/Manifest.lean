@@ -138,6 +138,8 @@ structure Paths where
   build : String := "build"
   /-- Lean's `include` directory -/
   leanInclude : String
+  /-- whether the app links LeanCov's runtime (adds `-lleancpp` for Lean's `DoSyntax` specializations) -/
+  leancov : Bool := false
 
 /-- Objects merged key by key; anything else, the second wins. -/
 partial def deepMerge (a b : Json) : Json :=
@@ -213,12 +215,15 @@ def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
   let icon := if m.icon.isSome then [("ASSETCATALOG_COMPILER_APPICON_NAME", Json.str "AppIcon")] else []
   let entitlements := if m.entitlementsPlist == Json.mkObj [] then []
     else [("CODE_SIGN_ENTITLEMENTS", Json.str s!"{p.build}/{m.name}.entitlements")]
+  let ldflags :=
+    if p.leancov then ["-lLean", "-lStd", "-lInit", "-lleancpp", "-lleanrt", "-luv", "-lgmp", "-lc++"]
+    else ["-lLean", "-lStd", "-lInit", "-lleanrt", "-luv", "-lgmp", "-lc++"]
   deepMerge (Json.mkObj <|
     [("PRODUCT_BUNDLE_IDENTIFIER", Json.str m.bundleId), ("PRODUCT_NAME", Json.str m.name),
      ("GENERATE_INFOPLIST_FILE", yes false),
      ("HEADER_SEARCH_PATHS", strs [p.leanInclude, s!"$(PROJECT_DIR)/{p.native}/c"]),
      ("LIBRARY_SEARCH_PATHS", strs [s!"$(PROJECT_DIR)/{p.build}/lib"]),
-     ("OTHER_LDFLAGS", strs ["-lLean", "-lStd", "-lInit", "-lleanrt", "-luv", "-lgmp", "-lc++"]),
+     ("OTHER_LDFLAGS", strs ldflags),
      -- Lean's generated C at -O3 in every configuration, as Lean builds it
      ("GCC_OPTIMIZATION_LEVEL", "3"), ("DEAD_CODE_STRIPPING", yes true)] ++
     simulatorSettings ++ mac ++ team ++ version ++ icon ++ entitlements) (Json.mkObj m.settings)
@@ -470,14 +475,20 @@ def Manifest.main (m : Manifest) (args : List String) : IO UInt32 := do
   let .ok fs := flags rest | IO.eprintln usage; return 2
   let get k := (fs.lookup k)
   let (some native, some leanInclude) := (get "native", get "lean-include") | IO.eprintln usage; return 2
-  match m.generate { native, leanInclude, build := (get "build").getD "build" } with
+  let cSources? ← match get "lean-c" with
+    | some dir => some <$> readC dir
+    | none => pure none
+  let hasLeancov := match cSources? with
+    | some cs => cs.any (·.1 == "leancov_rt.c")
+    | none => false
+  match m.generate { native, leanInclude, build := (get "build").getD "build", leancov := hasLeancov } with
   | .error ps =>
     for p in ps do IO.eprintln s!"{m.name} manifest: {p}"
     return 1
   | .ok text =>
     -- with the app's C (build-ios passes it), `uses` is checked against what the code calls
-    if let some dir := get "lean-c" then
-      let calls := calledIn (← readC dir)
+    if let some cs := cSources? then
+      let calls := calledIn cs
       let ps := m.callProblems calls
       for p in ps do IO.eprintln s!"{m.name} manifest: {p}"
       if !ps.isEmpty then return 1

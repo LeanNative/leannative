@@ -25,8 +25,9 @@ maintaining a parallel `Ids.lean` catalog or hand-rolled `waitUntil` polling loo
           see "Hello, Ada"
 
 Every step records its start/end timestamps, executed DSL actions, and visual QA checkpoints in `journeys.json`.
-Passing `--spec` (and optional `--spec-out SPEC.md`) to `Journey.main` runs headless and emits a deterministic
-Markdown living specification directly from the passing journeys. -/
+Passing simulator runs emit a deterministic Markdown living specification to `<dir>/SPEC.md` alongside
+`journeys.json` (and honor `--spec-out <path>`), as does passing `--spec` (and optional `--spec-out SPEC.md`)
+to `Journey.main` in headless mode. -/
 
 namespace LeanNative.Journey.English
 open Lean Lean.Parser.Term LeanNative LeanNative.Journey

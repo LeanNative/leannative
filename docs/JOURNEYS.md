@@ -139,8 +139,8 @@ produce four independent artifacts:
 | Output | How to run | What it produces |
 |---|---|---|
 | **1. Headless wire + coverage** | `<exe> --wire <dir>` or `APP_DIR=… framework/native/ci/wire-journeys journeys` | `journeys.json`, `screenshots/<name>.wire.json` (visible wire trees), and `coverage.json` (`total`, `neverMsgs`, `neverCmds`, per-journey `msgs`/`cmds`/`caps`) |
-| **2. Living Markdown spec** | `<exe> --spec [--spec-out SPEC.md] [--spec-stdout] [dir]` | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
-| **3. Simulator UI tests + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests` then `journey-media` | `journeys.json`, real `screenshots/<name>.png`, `.xcresult`, browser-ready MP4, and `journey-provenance.json` (version 2, SHA-256 verified) |
+| **2. Living Markdown spec** | Simulator `ui-tests` (automatic on pass) or `<exe> --spec [--spec-out SPEC.md] [--spec-stdout] [dir]` | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
+| **3. Simulator UI tests + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests` then `journey-media` | `journeys.json`, `SPEC.md` (on pass), real `screenshots/<name>.png`, `.xcresult`, browser-ready MP4, and `journey-provenance.json` (version 2, SHA-256 verified) |
 | **4. QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Default backend: checks bundle structure, requires each English claim to be supported by its own snapshot text or step trace (a claim it cannot judge fails the run unless `--allow-unjudged`), then runs three negative controls (`leannative.journey-qa-report/1`). Judging screenshot images needs an external model backend to be configured |
 
 ### 1. Headless wire run (`--wire` and `coverage.json`)
@@ -160,10 +160,14 @@ and shell capability observed during the run alongside `neverMsgs` and `neverCmd
 examples/simple/.lake/build/bin/journeys --spec --spec-out SPEC.md /tmp/simple-spec
 ```
 
-`--spec` runs the journeys headless and emits deterministic Markdown via `LeanNative.Journey.renderSpecMarkdown`
-to `<dir>/SPEC.md` (and to `--spec-out <path>`, or stdout with `--spec-stdout`, sending progress lines to stderr).
-Checking `diff -u SPEC.md <generated>` in CI guarantees that the specification matches the executed journeys rather
-than stale prose.
+Passing simulator runs (`Mode.xctest`) emit the exact same `SPEC.md` automatically alongside `journeys.json`
+(and also write `--spec-out <path>` when passed), so simulator-only apps can check `diff -u SPEC.md <dir>/SPEC.md`
+directly without running `--wire`.
+
+`--spec` runs the journeys headless (when `wire` is provided and `LEANNATIVE_DRIVER` is unset) and emits
+deterministic Markdown via `LeanNative.Journey.renderSpecMarkdown` to `<dir>/SPEC.md` (and to `--spec-out <path>`,
+or stdout with `--spec-stdout`, sending progress lines to stderr). Checking `diff -u SPEC.md <generated>` in CI
+guarantees that the specification matches the executed journeys rather than stale prose.
 
 ### 3. Simulator `ui-tests` and `journey-media`
 
@@ -174,7 +178,10 @@ APP_DIR=examples/simple APP_ROOT=Simple SCHEME=Simple \
 ```
 
 On macOS with Xcode, `ui-tests` drives the built UIKit app through `LNDriver.m` on a throwaway iOS Simulator,
-capturing real PNG screenshots at every `checkpoint` and recording the screen. `export-evidence` and
+capturing real PNG screenshots at every `checkpoint`, writing `SPEC.md` on pass, and recording the screen. When
+`LEAN_COV_FILE` and `LEAN_COV_SITES` are set in the caller's environment, `ui-tests` and `Journey.launch`
+automatically forward them into the simulator app's launch environment (without forwarding `LEAN_COV_DEFER_INIT`)
+so instrumented simulator builds record source-level coverage directly. `export-evidence` and
 `journey-media` verify every screenshot and transcode the recording into a browser-ready MP4 with
 `journey-provenance.json` (version 2), hashing every file and refusing any run that did not pass.
 

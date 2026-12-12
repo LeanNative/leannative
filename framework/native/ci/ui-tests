@@ -35,13 +35,15 @@
 #                   the simulator still exists: collect the app's files, stop the fixture (under Mac Catalyst
 #                   the second argument is empty)
 #   UI_JOURNEY      the app's journeys (LeanNative.Journey): an executable (and journey names, to run only
-#                   those) run on this Mac as `$UI_JOURNEY <UI_OUT>` once UI_BEFORE has run, with test-env's KEY=VALUE lines
-#                   and LEANNATIVE_SIMULATOR_UDID (the chosen simulator's UDID) in its environment. It listens on 127.0.0.1 and writes the port to <UI_OUT>/driver-port; xcodebuild
+#                   those) run on this Mac as `$UI_JOURNEY <UI_OUT>` once UI_BEFORE has run, with test-env's KEY=VALUE lines,
+#                   LEANNATIVE_DRIVER=xctest, LEANNATIVE_SIMULATOR_UDID (the chosen simulator's UDID), and any
+#                   LEAN_COV_FILE / LEAN_COV_SITES from the caller's environment in its environment. It listens on
+#                   127.0.0.1 and writes the port to <UI_OUT>/driver-port; xcodebuild
 #                   then runs the kit's driver alone (-only-testing:$UI_JOURNEY_TARGET/LNDriver/testDrive, the
 #                   target defaulting to <SCHEME>UITests), which carries out the journeys' steps. Its output is
-#                   in the CI log and journey.log, its results in journeys.json; the run fails if the journeys
-#                   or the tests do. Simulator only (the Mac Catalyst test runner is sandboxed). Without it,
-#                   the driver is left out of the run (-skip-testing).
+#                   in the CI log and journey.log, its results in journeys.json (and SPEC.md on pass); the run
+#                   fails if the journeys or the tests do. Simulator only (the Mac Catalyst test runner is
+#                   sandboxed). Without it, the driver is left out of the run (-skip-testing).
 #   UI_SOURCE_REVISION  the tested commit, when the app directory is not a git checkout (else it must match)
 #   UI_RECORDING    auto (default) or none: no screen recording (recording.log says so). For a Mac Catalyst run
 #                   on a Mac someone uses: its recording would be the whole screen, behind a permission prompt.
@@ -53,6 +55,7 @@ APP_DIR="$(cd "${APP_DIR:?set APP_DIR to the app Lake package}" && pwd)"
 SCHEME="${SCHEME:?set SCHEME to the Xcode scheme}"
 IOS_DIR="${IOS_DIR:-$APP_DIR/ios}"
 PROJECT="${PROJECT:-$IOS_DIR/$SCHEME.xcodeproj}"
+BUILD_OUT="${OUT:-}"
 OUT="${UI_OUT:-$IOS_DIR/build/ui-tests}"
 NAME="${UI_NAME:-ui-tests}"
 case "${UI_RECORDING:-auto}" in auto | none) ;; *) echo "UI_RECORDING: auto or none" >&2; exit 2 ;; esac
@@ -251,7 +254,7 @@ if [ "$PLATFORM" = iossim ]; then
     { [ -z "$THROWAWAY" ] || "$CI/simulator" keyboard "$UDID"; }; } &
   BOOT_PID=$!
 fi
-[ "${UI_PREPARED:-0}" = 1 ] || PREPARE_ONLY=1 "$CI/build-ios" Debug "$PLATFORM"
+[ "${UI_PREPARED:-0}" = 1 ] || PREPARE_ONLY=1 OUT="${BUILD_OUT:-$IOS_DIR/build}" "$CI/build-ios" Debug "$PLATFORM"
 BUILD_ARGS=()
 for arg in "$@"; do
   case "$arg" in
@@ -260,12 +263,14 @@ for arg in "$@"; do
   esac
 done
 xcodebuild build-for-testing -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
-  -derivedDataPath "${DERIVED_DATA:-$IOS_DIR/build/DerivedData}" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} > "$OUT/build-for-testing.log" 2>&1 &
+  -derivedDataPath "${DERIVED_DATA:-${BUILD_OUT:-$IOS_DIR/build}/DerivedData}" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} > "$OUT/build-for-testing.log" 2>&1 &
 BUILD_PID=$!
 [ -n "${UI_BEFORE:-}" ] && $UI_BEFORE "$OUT"
 RUNNER_ENV=()
-JOURNEY_ENV=()
+JOURNEY_ENV=("LEANNATIVE_DRIVER=xctest")
 [ -n "$UDID" ] && JOURNEY_ENV+=("LEANNATIVE_SIMULATOR_UDID=$UDID")
+[ -n "${LEAN_COV_FILE:-}" ] && JOURNEY_ENV+=("LEAN_COV_FILE=$LEAN_COV_FILE")
+[ -n "${LEAN_COV_SITES:-}" ] && JOURNEY_ENV+=("LEAN_COV_SITES=$LEAN_COV_SITES")
 if [ -f "$OUT/test-env" ]; then
   while IFS='=' read -r key value; do
     [ -n "$key" ] && RUNNER_ENV+=("TEST_RUNNER_$key=$value") && JOURNEY_ENV+=("$key=$value")
@@ -318,7 +323,7 @@ fi
 status=0
 env ${RUNNER_ENV[@]+"${RUNNER_ENV[@]}"} xcodebuild test-without-building \
   -project "$PROJECT" -scheme "$SCHEME" -destination "$DESTINATION" \
-  -derivedDataPath "${DERIVED_DATA:-$IOS_DIR/build/DerivedData}" -resultBundlePath "$OUT/$NAME.xcresult" \
+  -derivedDataPath "${DERIVED_DATA:-${BUILD_OUT:-$IOS_DIR/build}/DerivedData}" -resultBundlePath "$OUT/$NAME.xcresult" \
   ${TEST_ARGS[@]+"${TEST_ARGS[@]}"} "$@" 2>&1 | "$CI/progress" "$OUT/xcodebuild.log" '^Test Case .*(passed|failed)|: error:|^\*\* TEST' || status=$?
 if [ -n "$JOURNEY_PID" ]; then
   # the driver has ended or gone: the journeys finish (journeys.json) or are stopped
