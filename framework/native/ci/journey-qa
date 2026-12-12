@@ -16,7 +16,8 @@
 
 2. Claim support, by text rules (every backend). A claim's evidence is its own, never the whole bundle's: for a
    checkpoint, the text of that checkpoint's snapshot (`<name>.wire.json`, `visibleTexts`, a PNG's embedded
-   `visible_texts`, and on macOS the text Vision OCR reads in the PNG); for a step, that step's recorded DSL
+   `visible_texts`, and on macOS the text Vision OCR reads in the PNG, each line also with its number-like words
+   read as digits where Vision confuses them, "O of 250" as "0 of 250"); for a step, that step's recorded DSL
    actions (its `checkpoint` actions apart, which only repeat claims). Three kinds of thing in a claim are
    checked, and each must be supported or the run fails:
    - a quoted string ("…" or '…') must occur, with the same case, in one evidence string, on word boundaries;
@@ -549,8 +550,30 @@ def ocr_png_texts(png_path: Path, width: int, height: int, text_chunks: dict):
     if not isinstance(arr, list):
         raise QAFailure(f"{png_path.name}: macOS Vision OCR returned non-list JSON")
     lines = [str(x).strip() for x in arr if str(x).strip()]
+    lines += ocr_digit_variants(lines)
     _OCR_TEXT_CACHE[cache_key] = lines
     return list(lines)
+
+
+# A word Vision read that is a number with letters it confuses with digits in it ("1O0", "2l"), or the letter O
+# alone where a 0 stands ("O of 250"): Vision on iOS 26.5 screenshots reads a lone 0 as O.
+OCR_NUMBERLIKE_RE = re.compile(
+    r"(?<![^\W_])(?=[0-9OoIl.,:/]*[0-9])[0-9OoIl.,:/]*[OoIl][0-9OoIl.,:/]*(?![^\W_])"
+    r"|(?<![^\W_])[Oo](?![^\W_])"
+)
+OCR_DIGIT_FOR = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1"})
+
+
+def ocr_digit_variants(lines):
+    """Each OCR line with its number-like words read as digits, when that changes it: kept beside the line as it
+    was read, so a claim quoting either reading is supported. Only text Vision read gets this, never recorded text.
+    A variant puts only 0s and 1s where the line had letters, so it can turn no other number into a match."""
+    variants = []
+    for line in lines:
+        variant = OCR_NUMBERLIKE_RE.sub(lambda m: m.group(0).translate(OCR_DIGIT_FOR), line)
+        if variant != line and variant not in lines and variant not in variants:
+            variants.append(variant)
+    return variants
 
 
 def content_tokens(text: str):

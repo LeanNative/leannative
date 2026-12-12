@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""A LeanNative app's source coverage with LeanCov (github.com/LeanNative/leancov), for CI and by hand.
+
+The app keeps a `leancov.toml` (LeanCov's own format: `[leancov]`, `[[package]]`, `[[suite]]`; see its README) that
+names the Lake packages to instrument and, optionally, test executables to run. This script stages the
+packages as LeanCov's own `leancov test` does, so the config means the same thing here and in `leancov test`, and
+adds what LeanCov does not know about: the app's staged package, which the Debug simulator build is made from
+(build-ios with APP_DIR set to it), the profile the simulator journeys write (ui-tests forwards LEAN_COV_FILE
+and LEAN_COV_SITES to the app), and a check that the Release builds carry no instrumentation.
+
+    leancov stage <config>                    stage every package; build and run the suites, if any
+    leancov env <config> <app-dir>            KEY=VALUE lines (for $GITHUB_ENV): LEANCOV_OUT, LEANCOV_SITES_JSON,
+                                              LEANCOV_PROFILES and LEANCOV_APP, the staged copy of <app-dir>
+    leancov cache-paths <config>              each staged package's .lake/build, one per line (CI caches them)
+    leancov sim-env <config> <name>           KEY=VALUE lines for one simulator run: LEAN_COV_FILE (the profile
+                                              <out>/profiles/<name>.cov, emptied) and LEAN_COV_SITES
+    leancov report <config> [--git-diff REF]  every profile in <out>/profiles merged into one report: JSON, LCOV,
+                                              HTML and Markdown in <out> and $CI_RESULTS/leancov, the Markdown also
+                                              in $GITHUB_STEP_SUMMARY; the config's thresholds fail it
+    leancov check-clean <app or binary>...    fails if a binary has LeanCov's symbols or strings (Release builds);
+                                              an .app is every Mach-O file in it (a Debug build's code is in
+                                              <name>.debug.dylib, not the executable)
+
+The `leancov` binary is $LEANCOV_ROOT/bin/leancov (framework/native/ci/install-leancov prints that root), else
+`leancov` on the PATH. Paths in the config are relative to the config's directory, as in LeanCov.
+
+LeanCov 0.6.0 arms every executable's `def main` in a staged package, excluded files included, and an armed
+point-free `def main := manifest.main` no longer type-checks: write `def main (args : List String) : IO UInt32 :=
+manifest.main args` in the app's ios-project module (as the examples do).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+PACKAGE_KEYS = {"name", "pkg", "src_dirs", "prefix", "exclude", "imports", "deps", "bool_ops", "include_cafs", "self"}
+SUITE_KEYS = {"name", "package", "target", "args", "cwd", "fast"}
+ROOT_KEYS = {"out", "jobs", "sort", "top", "files", "kinds", "html", "markdown", "exclude_instances",
+             "exclude_kinds", "min_cov", "max_crap", "max_cog_crap"}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def strip_comment(line):
+    out, in_str, quote = [], False, ""
+    for i, c in enumerate(line):
+        if in_str:
+            out.append(c)
+            if c == quote and line[i - 1] != "\\":
+                in_str = False
+        elif c in "\"'":
+            in_str, quote = True, c
+            out.append(c)
+        elif c == "#":
+            break
+        else:
+            out.append(c)
+    return "".join(out).strip()
+
+
+def parse_value(raw, where):
+    raw = raw.strip()
+    if raw.startswith("["):
+        if not raw.endswith("]"):
+            raise ConfigError(f"{where}: unterminated array")
+        body, items, pos = raw[1:-1], [], 0
+        item_re = re.compile(r'\s*("(?:[^"\\]|\\.)*"|\'[^\']*\')\s*(,|$)')
+        while body[pos:].strip():
+            m = item_re.match(body, pos)
+            if not m:
+                raise ConfigError(f"{where}: only arrays of strings are supported, got [{body.strip()}]")
+            items.append(parse_value(m.group(1), where))
+            pos = m.end()
+        return items
+    if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
+        return json.loads(raw)
+    if raw.startswith("'") and raw.endswith("'") and len(raw) >= 2:
+        return raw[1:-1]
+    if raw in ("true", "false"):
+        return raw == "true"
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    if re.fullmatch(r"-?\d+\.\d*", raw):
+        return float(raw)
+    raise ConfigError(f"{where}: cannot read value {raw!r}")
+
+
+def parse_config(text, name="leancov.toml"):
+    """The subset of TOML LeanCov reads: one [leancov] table, [[package]] and [[suite]] arrays of tables, and
+    strings, booleans, numbers and arrays of strings (which may span lines)."""
+    cfg = {"leancov": {}, "package": [], "suite": []}
+    section, keys = cfg["leancov"], ROOT_KEYS
+    pending = ""
+    for lineno, line in enumerate(text.splitlines(), 1):
+        line = strip_comment(line)
+        if pending:
+            line = pending + " " + line
+            pending = ""
+        if not line:
+            continue
+        if line in ("[leancov]",):
+            section, keys = cfg["leancov"], ROOT_KEYS
+            continue
+        if line in ("[[package]]", "[[suite]]"):
+            kind = line.strip("[]")
+            section = {}
+            cfg[kind].append(section)
+            keys = PACKAGE_KEYS if kind == "package" else SUITE_KEYS
+            continue
+        if line.startswith("["):
+            raise ConfigError(f"{name}:{lineno}: unknown table {line}")
+        if "=" not in line:
+            raise ConfigError(f"{name}:{lineno}: expected key = value")
+        key, raw = (s.strip() for s in line.split("=", 1))
+        if raw.startswith("[") and raw.count("[") > raw.count("]"):
+            pending = line
+            continue
+        if key not in keys:
+            raise ConfigError(f"{name}:{lineno}: unknown option {key!r}")
+        section[key] = parse_value(raw, f"{name}:{lineno}")
+    if pending:
+        raise ConfigError(f"{name}: unterminated array at the end")
+    for p in cfg["package"]:
+        if not p.get("name"):
+            raise ConfigError(f"{name}: a [[package]] needs a name")
+    for s in cfg["suite"]:
+        if not s.get("name") or not s.get("package"):
+            raise ConfigError(f"{name}: a [[suite]] needs a name and a package")
+        s.setdefault("target", s["name"])
+    return cfg
+
+
+class Project:
+    def __init__(self, config_path):
+        self.config_path = Path(config_path).resolve()
+        if not self.config_path.is_file():
+            raise ConfigError(f"no LeanCov config at {config_path}")
+        self.cfg = parse_config(self.config_path.read_text(), str(config_path))
+        self.root = self.config_path.parent
+        self.out = self.resolve(self.cfg["leancov"].get("out", "build/leancov"))
+        self.sites = self.out / "sites.json"
+        self.profiles = self.out / "profiles"
+
+    def resolve(self, raw):
+        p = Path(raw)
+        return p if p.is_absolute() else self.root / p
+
+    def packages(self):
+        return self.cfg["package"]
+
+    def staged(self, package):
+        return self.out / package["name"]
+
+    def app_package(self, app_dir):
+        want = Path(app_dir).resolve()
+        for p in self.packages():
+            if self.resolve(p.get("pkg", ".")).resolve() == want:
+                return p
+        raise ConfigError(f"{self.config_path}: no [[package]] has pkg = the app's directory ({app_dir})")
+
+    def stage_args(self, idx, package, leancov_dir):
+        """`leancov stage` for one package, exactly as LeanCov's `leancov test` stages it."""
+        args = ["--pkg", str(self.resolve(package.get("pkg", "."))), "--out", str(self.staged(package)),
+                "--sites", str(self.sites)]
+        if leancov_dir:
+            args += ["--leancov", str(leancov_dir)]
+        if idx > 0:
+            args.append("--append-sites")
+        if package.get("prefix"):
+            args += ["--prefix", package["prefix"]]
+        for d in package.get("src_dirs", []):
+            args += ["--src-dir", d]
+        for e in package.get("exclude", []):
+            args += ["--exclude", e]
+        for i in package.get("imports", []):
+            args += ["--imports", i]
+        names = {p["name"] for p in self.packages()}
+        for dep in package.get("deps", []):
+            parts = dep.split("=")
+            if len(parts) == 2:
+                dn, dv = parts
+                dep = f"{dn}={self.out / dv}" if dv in names else f"{dn}={self.resolve(dv)}"
+            args += ["--dep", dep]
+        if package.get("bool_ops") is False:
+            args.append("--no-bool-ops")
+        if package.get("include_cafs"):
+            args.append("--include-cafs")
+        if package.get("self"):
+            args.append("--self")
+        return args
+
+    def report_args(self, git_diff=None, repo=None):
+        """`leancov report` over every profile, as `leancov test --report` builds it, always with HTML and
+        Markdown (CI shows both)."""
+        lc = self.cfg["leancov"]
+        args = ["--sites", str(self.sites), "--profile-dir", str(self.profiles),
+                "--json", str(self.out / "coverage.json"), "--lcov", str(self.out / "lcov.info"),
+                "--sort", str(lc.get("sort", "cog")), "--top", str(lc.get("top", 20)),
+                "--src-root", str(self.root),
+                "--html", str(self.out / "html"), "--markdown", str(self.out / "report.md")]
+        if lc.get("files", True):
+            args.append("--files")
+        if lc.get("kinds", True):
+            args.append("--kinds")
+        if lc.get("exclude_instances"):
+            args.append("--exclude-instances")
+        for k in lc.get("exclude_kinds", []):
+            args += ["--exclude-kind", k]
+        if git_diff:
+            args += ["--git-diff", git_diff]
+            if repo:
+                args += ["--repo", str(repo)]
+        for key, flag in (("min_cov", "--min-cov"), ("max_crap", "--max-crap"), ("max_cog_crap", "--max-cog-crap")):
+            if key in lc:
+                args += [flag, str(lc[key])]
+        return args
+
+
+def leancov_binary():
+    root = os.environ.get("LEANCOV_ROOT")
+    if root:
+        exe = Path(root) / "bin" / "leancov"
+        if not exe.is_file():
+            raise ConfigError(f"LEANCOV_ROOT={root} has no bin/leancov")
+        return exe, Path(root)
+    found = shutil.which("leancov")
+    if not found:
+        raise ConfigError("no leancov: set LEANCOV_ROOT (framework/native/ci/install-leancov prints it) or put it on PATH")
+    return Path(found), None
+
+
+def run(cmd, cwd=None):
+    print("+ " + " ".join(str(c) for c in cmd), flush=True)
+    return subprocess.run([str(c) for c in cmd], cwd=cwd).returncode
+
+
+def cmd_stage(project):
+    exe, leancov_dir = leancov_binary()
+    if project.sites.exists():
+        project.sites.unlink()
+    for idx, package in enumerate(project.packages()):
+        if run([exe, "stage", *project.stage_args(idx, package, leancov_dir)]) != 0:
+            return 1
+    if not project.packages():
+        raise ConfigError(f"{project.config_path}: no [[package]] to stage")
+    suites = project.cfg["suite"]
+    if not suites:
+        print("leancov: no [[suite]] in the config; the simulator journeys will be its only profile")
+        return 0
+    by_package = {}
+    for s in suites:
+        by_package.setdefault(s["package"], [])
+        if s["target"] not in by_package[s["package"]]:
+            by_package[s["package"]].append(s["target"])
+    names = {p["name"]: p for p in project.packages()}
+    for pname, targets in by_package.items():
+        if pname not in names:
+            raise ConfigError(f"suite package {pname!r} is not a [[package]]")
+        if run(["lake", "build", *targets], cwd=project.staged(names[pname])) != 0:
+            return 1
+    test = [exe, "test", "--config", project.config_path, "--no-build"]
+    if leancov_dir:
+        test += ["--leancov", leancov_dir]
+    return run(test, cwd=project.root)
+
+
+def cmd_env(project, app_dir):
+    app = project.app_package(app_dir)
+    print(f"LEANCOV_OUT={project.out}")
+    print(f"LEANCOV_SITES_JSON={project.sites}")
+    print(f"LEANCOV_PROFILES={project.profiles}")
+    print(f"LEANCOV_APP={project.staged(app)}")
+    return 0
+
+
+def cmd_cache_paths(project):
+    for p in project.packages():
+        print(project.staged(p) / ".lake" / "build")
+    return 0
+
+
+def cmd_sim_env(project, name):
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        raise ConfigError(f"profile name {name!r}: letters, digits, '.', '_' and '-' only")
+    if not project.sites.is_file():
+        raise ConfigError(f"{project.sites} does not exist: run `leancov stage` first")
+    count = len(json.loads(project.sites.read_text())["sites"])
+    project.profiles.mkdir(parents=True, exist_ok=True)
+    profile = project.profiles / f"{name}.cov"
+    if profile.exists():
+        profile.unlink()
+    print(f"LEAN_COV_FILE={profile}")
+    print(f"LEAN_COV_SITES={count}")
+    return 0
+
+
+def cmd_report(project, git_diff):
+    exe, _ = leancov_binary()
+    if not project.sites.is_file():
+        raise ConfigError(f"{project.sites} does not exist: run `leancov stage` first")
+    if not any(project.profiles.glob("*.cov")):
+        raise ConfigError(f"no profiles in {project.profiles}: nothing ran instrumented")
+    repo = None
+    if git_diff:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=project.root, capture_output=True, text=True)
+        repo = top.stdout.strip() if top.returncode == 0 else None
+    code = run([exe, "report", *project.report_args(git_diff, repo)])
+    results = os.environ.get("CI_RESULTS")
+    if results:
+        dest = Path(results) / "leancov"
+        dest.mkdir(parents=True, exist_ok=True)
+        for f in ("coverage.json", "lcov.info", "report.md"):
+            if (project.out / f).is_file():
+                shutil.copy2(project.out / f, dest / f)
+        if (project.out / "html").is_dir():
+            shutil.copytree(project.out / "html", dest / "html", dirs_exist_ok=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary and (project.out / "report.md").is_file():
+        with open(summary, "a") as f:
+            f.write((project.out / "report.md").read_text() + "\n")
+    return code
+
+
+SYMBOL_RE = re.compile(r"leancov", re.IGNORECASE)
+MACHO_MAGIC = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf"}
+
+
+def machO_files(path):
+    """`path` itself when it is a file; every Mach-O file under it when it is a directory (an .app)."""
+    if path.is_file():
+        return [path]
+    found = []
+    for f in sorted(path.rglob("*")):
+        if f.is_file() and not f.is_symlink():
+            with open(f, "rb") as fh:
+                if fh.read(4) in MACHO_MAGIC:
+                    found.append(f)
+    return found
+
+
+def cmd_check_clean(targets):
+    bad = False
+    binaries = []
+    for t in targets:
+        path = Path(t)
+        if not path.exists():
+            print(f"check-clean: {t} does not exist", file=sys.stderr)
+            bad = True
+            continue
+        found = machO_files(path)
+        if not found:
+            print(f"check-clean: no Mach-O file in {t}", file=sys.stderr)
+            bad = True
+        binaries += found
+    for path in binaries:
+        b = str(path)
+        # symbols only, not debugging entries (-a): a source path may have "leancov" in it in a clean build
+        nm = subprocess.run(["nm", b], capture_output=True, text=True)
+        if nm.returncode != 0:
+            print(f"check-clean: nm {b} failed: {nm.stderr.strip()}", file=sys.stderr)
+            bad = True
+            continue
+        hits = [line for line in nm.stdout.splitlines() if SYMBOL_RE.search(line)]
+        data = path.read_bytes()
+        strings = [s for s in (b"LEAN_COV_", b"leancov_rt", b"LeanCov.") if s in data]
+        if hits or strings:
+            bad = True
+            print(f"check-clean: {b} is instrumented: {len(hits)} LeanCov symbol(s)"
+                  + (f" ({', '.join(hits[:5])})" if hits else "")
+                  + (f", strings {', '.join(s.decode() for s in strings)}" if strings else ""), file=sys.stderr)
+        else:
+            print(f"check-clean: {b}: no LeanCov symbols or strings")
+    return 1 if bad else 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmd, rest = argv[0], argv[1:]
+    try:
+        if cmd == "check-clean":
+            if not rest:
+                raise ConfigError("check-clean: name the binaries")
+            return cmd_check_clean(rest)
+        if not rest:
+            raise ConfigError(f"{cmd}: the config path is required")
+        project = Project(rest[0])
+        if cmd == "stage" and len(rest) == 1:
+            return cmd_stage(project)
+        if cmd == "cache-paths" and len(rest) == 1:
+            return cmd_cache_paths(project)
+        if cmd == "env" and len(rest) == 2:
+            return cmd_env(project, rest[1])
+        if cmd == "sim-env" and len(rest) == 2:
+            return cmd_sim_env(project, rest[1])
+        if cmd == "report":
+            git_diff = None
+            if len(rest) == 3 and rest[1] == "--git-diff":
+                git_diff = rest[2] or None
+            elif len(rest) != 1:
+                raise ConfigError("report <config> [--git-diff <ref>]")
+            return cmd_report(project, git_diff)
+        raise ConfigError(f"unknown command or arguments: {' '.join(argv)} (see --help)")
+    except ConfigError as exc:
+        print(f"leancov: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

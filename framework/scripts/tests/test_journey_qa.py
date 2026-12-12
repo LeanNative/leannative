@@ -568,5 +568,44 @@ class JourneyQATests(unittest.TestCase):
         self.assertTrue(report["negative_control"]["passed"])
 
 
+class OcrDigitVariantTests(unittest.TestCase):
+    """Vision reads a lone 0 as O and confuses O/o/I/l with digits inside numbers: each OCR line is kept as read
+    and beside it the reading with those words as digits, so a true number claim passes and a false one still fails."""
+
+    def test_variants_read_number_like_words_as_digits(self):
+        self.assertEqual(qa.ocr_digit_variants(["Window spend O of 250"]), ["Window spend 0 of 250"])
+        self.assertEqual(qa.ocr_digit_variants(["Sent 1O0 sats", "2l messages"]), ["Sent 100 sats", "21 messages"])
+
+    def test_words_and_numbers_vision_read_right_have_no_variant(self):
+        self.assertEqual(qa.ocr_digit_variants(["I agree", "Oil and Olive", "Count: 250", "Hello world"]), [])
+
+    def test_true_number_claim_passes_and_false_one_still_fails(self):
+        evidence = ["Window spend O of 250"]
+        evidence += qa.ocr_digit_variants(evidence)
+        problems, checked, unjudged = qa.claim_support("The vault shows window spend 0 of 250", evidence, "on screen")
+        self.assertEqual(problems, [])
+        self.assertIsNone(unjudged)
+        self.assertGreater(checked, 0)
+        problems, _, _ = qa.claim_support("The vault shows window spend 7 of 250", evidence, "on screen")
+        self.assertTrue(problems)
+        problems, _, _ = qa.claim_support("The vault shows window spend 987654 of 999999", evidence, "on screen")
+        self.assertTrue(problems)
+
+    def test_ocr_lines_get_their_variants_but_recorded_text_does_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            png = Path(tmp) / "shot.png"
+            png.write_bytes(make_png(80, 80, visible_texts=["Window spend O of 250"]))
+            w, h, chunks = qa.png_info(png)
+            self.assertEqual(qa.ocr_png_texts(png, w, h, chunks), ["Window spend O of 250"])
+            fake_bin = Path(tmp) / "ocr"
+            fake_bin.write_text("#!/bin/sh\necho '[\"Window spend O of 250\"]'\n")
+            fake_bin.chmod(0o755)
+            png.write_bytes(make_png(80, 80))
+            w, h, chunks = qa.png_info(png)
+            with mock.patch.object(qa, "ensure_vision_ocr_binary", return_value=fake_bin):
+                self.assertEqual(
+                    qa.ocr_png_texts(png, w, h, chunks), ["Window spend O of 250", "Window spend 0 of 250"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -198,9 +198,9 @@ simulator build each run once without cross-job contention:
 
 | Phase | Runs |
 |---|---|
-| Lean & tests | elan and the toolchain, `lake build` of the app's packages and test executables (main saves the cache; a pull request's run restores main's build and adds no entry), `prepare`, then every line of `tests` (and optional `wire-journey`) at once (`framework/native/ci/run-tests`: the longest one sets the time) |
-| Simulator & UI | Debug build for the simulator, checked for Swift (`check-no-swift`); UI tests/journeys on a throwaway simulator with a screen recording and `run.json` (`ui-tests`, reusing the Debug build); `journey-media` and `after-ui` |
-| Release | (unless `release-builds: false`) Release for the simulator and for devices (unsigned), each checked for Swift; with `release-check` or `test-mode-env`, checks run against the Release build and the Debug simulator build already made above |
+| Lean & tests | elan and the toolchain, `lake build` of the app's packages and test executables (main saves the cache; a pull request's run restores main's build and adds no entry), `prepare`, then every line of `tests` at once (`framework/native/ci/run-tests`: the longest one sets the time); with `leancov`, the app's packages staged instrumented and its LeanCov suites run |
+| Simulator & UI | Debug build for the simulator (from the instrumented copy, with `leancov`), checked for Swift (`check-no-swift`); UI tests/journeys on a throwaway simulator with a screen recording and `run.json` (`ui-tests`, reusing the Debug build), then each of `ui-runs`; each run's journeys audited (`journey-qa`) and its spec compared (`journeys-spec`); `journey-media` and `after-ui`; the coverage report |
+| Release | (unless `release-builds: false`) Release for the simulator and for devices (unsigned), from the uninstrumented tree, each checked for Swift (and, with `leancov`, for LeanCov); with `release-check` or `test-mode-env`, checks run against the Release build and the Debug simulator build already made above |
 
 A simulator is created only after the iOS build it tests finishes (`ui-tests`, `test-mode-check`): on a
 hosted runner (three cores) a cold boot and the first launch after it are minutes of CPU, so booting one under
@@ -253,18 +253,20 @@ produces four outputs: headless wire runs with `coverage.json` (`--wire`), deter
 (`--spec` / `SPEC.md`), Simulator runs and media (`ui-tests` + `journey-media`), and evidence audits
 (`framework/native/ci/journey-qa`; its default backend matches the quoted strings, numbers and approval/refusal
 words of each English claim against that claim's own snapshot text or step trace, does not judge screenshot or
-video images, and fails a run with a claim it cannot judge unless `--allow-unjudged` is given). Three workflow inputs cover what an
-app with journeys and a test mode otherwise writes for itself; the app keeps only its fixture, the `ui-before` /
-`ui-after` hooks:
+video images, and fails a run with a claim it cannot judge unless `--allow-unjudged` is given). These workflow inputs cover what an
+app with journeys, a test mode and coverage otherwise writes for itself; the app keeps only its fixture, the
+`ui-before` / `ui-after` hooks, and its `leancov.toml`:
 
 | Input | Runs |
 |---|---|
-| `wire-journey: journeys` | the journeys headless against the app itself (`framework/native/ci/wire-journeys`, `LEANNATIVE_DRIVER=wire`: no simulator, no XCTest), one more line of `tests`, with the same hooks as the simulator run; evidence in `wire-journeys/` |
+| `ui-journey: journeys`, `journeys-spec: LeanApp/JOURNEYS_SPEC.md`, `journey-qa: true` | the journeys on the simulator (`ui-tests` with `UI_JOURNEY`); the `SPEC.md` the passing run writes must equal the committed spec, and `framework/native/ci/journey-qa --backend heuristic --require-png` (and `--require-video` with `journey-media`) must pass, negative control included |
+| `ui-runs` | more simulator runs on the same Debug build, one per line, `<name> \| <device type> \| <journeys and names> \| <spec>` (an iPad's journeys, say): each with the hooks, its own evidence directory, `journey-qa` and spec |
+| `leancov: v0.6.0`, `leancov-config` | [LeanCov](https://github.com/LeanNative/leancov) (`framework/native/ci/install-leancov` checks the release's checksum; `framework/native/ci/leancov` does the rest): the packages of the app's `leancov.toml` staged instrumented and its `[[suite]]`s run, the Debug simulator app built from the instrumented copy, every simulator run's coverage recorded, one merged report (Markdown in the job summary; JSON, LCOV, HTML in the evidence; `--git-diff` against a pull request's base), and the Release builds checked to carry none of it |
 | `test-mode-env`, `test-mode-marker`, `release-marker` | `framework/native/ci/test-mode-check` on the simulator builds: launched fresh on a throwaway simulator with `test-mode-env`, the Debug build must write `test-mode-marker` in its data container and the Release build must not (and must write `release-marker`, its ordinary storage) |
 | `journey-media: build/media`, `journey-media-args` | once the UI tests pass, `framework/native/ci/journey-media`: the screenshots, a browser copy of the recording (ffmpeg, at most 25 MiB) and `journey-provenance.json` (version 2: the run, source, device, each journey's result and seconds, each file's SHA-256), from `export-evidence`; only a run whose every test passed is published. `--video`, `--journeys`, `--test-prefix` and `--field KEY=VALUE` shape it for its reader |
 
-Locally, the same scripts run with the app's variables: `APP_DIR=… framework/native/ci/wire-journeys
-journeys`, and `ui-tests` with `UI_JOURNEY` for the simulator.
+Locally, the same scripts run with the app's variables: `ui-tests` with `UI_JOURNEY` for the simulator, then
+`journey-qa`, and `framework/native/ci/leancov stage|sim-env|report` with `LEANCOV_ROOT` set for coverage.
 
 ## Releasing an app
 

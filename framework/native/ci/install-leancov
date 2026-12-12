@@ -1,0 +1,55 @@
+#!/bin/bash
+# A LeanCov release bundle (the `leancov` CLI, its Lean package and c/leancov_rt.c), downloaded once from
+# LeanNative/leancov's GitHub releases and checked against the SHA-256 below; prints the bundle's root.
+#
+#   LEANCOV_ROOT="$(framework/native/ci/install-leancov [version])"    # default v0.6.0
+#   "$LEANCOV_ROOT/bin/leancov" --version
+#
+# Only the versions listed here install: a new release is added with its archives' checksums.
+# LEANCOV_INSTALL_ROOT picks where bundles are kept (default $RUNNER_TEMP or $TMPDIR, then /tmp).
+set -euo pipefail
+
+VERSION="${1:-${LEANCOV_VERSION:-v0.6.0}}"
+case "$VERSION-$(uname -s)-$(uname -m)" in
+  v0.6.0-Darwin-arm64)
+    TARGET="macos-arm64"; ARCHIVE_SHA256="bc45654859864f892f799e8f67b1c5ccc552a2ff6ab01c01e1a2b565f90ba44a" ;;
+  v0.6.0-Linux-x86_64)
+    TARGET="linux-x86_64"; ARCHIVE_SHA256="008b9b7ead59df04a8c072f6a24a4718db97451c849c47521771db0992af7470" ;;
+  *)
+    echo "install-leancov: no checksum for LeanCov $VERSION on $(uname -s)-$(uname -m); add it here" >&2
+    exit 1 ;;
+esac
+
+NAME="leancov-$VERSION-$TARGET.tar.gz"
+BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+ROOT="${LEANCOV_INSTALL_ROOT:-${BASE%/}/leannative-leancov-$VERSION}"
+ARCHIVE="$ROOT/$NAME"
+DEST="$ROOT/leancov"
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
+  else sha256sum "$1" | awk '{print $1}'; fi
+}
+verified() { [ -f "$1" ] && [ "$(sha256_of "$1")" = "$ARCHIVE_SHA256" ]; }
+installed() {
+  verified "$ARCHIVE" && [ -x "$DEST/bin/leancov" ] && [ -f "$DEST/lakefile.lean" ] && [ -f "$DEST/c/leancov_rt.c" ]
+}
+
+if ! installed; then
+  install -d -m 700 "$ROOT"
+  WORK="$(mktemp -d "$ROOT/install.XXXXXX")"
+  trap 'rm -rf "$WORK"' EXIT
+  curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
+    --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 \
+    "https://github.com/LeanNative/leancov/releases/download/$VERSION/$NAME" --output "$WORK/$NAME"
+  verified "$WORK/$NAME" || { echo "install-leancov: $NAME does not have SHA-256 $ARCHIVE_SHA256" >&2; exit 1; }
+  tar -xzf "$WORK/$NAME" -C "$WORK"
+  chmod +x "$WORK/leancov/bin/leancov"
+  rm -rf "$DEST"
+  mv "$WORK/leancov" "$DEST"
+  mv -f "$WORK/$NAME" "$ARCHIVE"
+fi
+
+{ test -x "$DEST/bin/leancov" && test -f "$DEST/lakefile.lean" && test -f "$DEST/c/leancov_rt.c"; } ||
+  { echo "install-leancov: $DEST is incomplete" >&2; exit 1; }
+printf '%s\n' "$DEST"
