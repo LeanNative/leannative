@@ -1,99 +1,119 @@
 import LeanNative.Journey
 import LeanNative.Journey.Wire
+import LeanNative.Journey.English
 import BluetoothAuth.App
 
 /-! # The Bluetooth and authentication example's journey, from Lean on the host
 
-In test mode (`BTAUTH_E2E=1`): the scripted sensor of `BluetoothAuth.Fake` answers `auth` and `ble.*`, and the
-keychain is the simulator's (or, headless, the driver's).
+One journey, written in the words on screen (`LeanNative.Journey.English`), that runs the same headless and on a
+simulator. In test mode (`BTAUTH_E2E=1`) the scripted sensor of `BluetoothAuth.Fake` answers `auth` and `ble.*`
+(`BTAUTH_E2E_SENSOR` makes it one that fails), and the keychain is the simulator's (or, headless, the driver's).
 
     APP_DIR=examples/bluetooth-auth APP_ROOT=BluetoothAuth SCHEME=BluetoothAuth \
       UI_JOURNEY="$PWD/examples/bluetooth-auth/.lake/build/bin/journeys" framework/native/ci/ui-tests
 
 or, with no simulator, against the app itself (LeanNative.Journey.Wire):
 
-    LEANNATIVE_DRIVER=wire examples/bluetooth-auth/.lake/build/bin/journeys <evidence directory>
+    APP_DIR=examples/bluetooth-auth framework/native/ci/wire-journeys journeys
 
-The screenshots are the website's (CI publishes them). -/
+`JOURNEYS_SPEC.md` beside the package is its `--spec`; CI checks it is current. The screenshots are the
+website's (CI publishes them). -/
 
 namespace BluetoothAuth.Journeys
-open LeanNative LeanNative.Journey
+open LeanNative LeanNative.Journey LeanNative.Journey.English
 
-def testMode : List (String × String) := [("BTAUTH_E2E", "1")]
+/-- Test mode, with the sensor `BTAUTH_E2E_SENSOR` names (none: the one in range). -/
+def testMode (sensor : Option String := none) : List (String × String) :=
+  [("BTAUTH_E2E", "1")] ++ sensor.toList.map ("BTAUTH_E2E_SENSOR", ·)
 
-/-- The number of readings shown. -/
-def readings : UI Nat := do return (((← text "readings").splitOn " ").head!.toNat?).getD 0
-
-/-- Unlock, connect, read the sensor, reset it, lock; then a new launch remembers the sensor until forgotten. -/
-def monitor : Journey := ⟨"monitor", do
-  launch testMode
-  waitFor "testMode" 20
-  shot "bluetooth-auth-locked"
-  tap "unlock"
-  waitFor "connect" 20
-  waitUntil 10 "Bluetooth is on" do return (← text "bleState") == "Bluetooth: on"
-  tap "connect"
-  waitUntil 20 "connected" do return (← text "sensor") == s!"Connected: {Fake.peripheralName}"
-  waitUntil 20 "three readings" do return (← readings) ≥ 3
-  let bpm ← text "bpm"
-  expect (Fake.rates.toList.any (s!"{·} bpm" == bpm)) s!"a rate the sensor sends: {bpm}"
-  expectEq "the remembered sensor" (← text "remembered") s!"Last sensor: {Fake.peripheralName}"
-  shot "bluetooth-auth-reading"
-  tap "resetEnergy"
-  waitUntil 10 "the reset" do return (← text "status") == "energy expended reset"
-  tap "disconnect"
-  waitUntil 10 "disconnected" do return (← text "sensor") == "Not connected"
-  tap "lock"
-  waitFor "unlock" 10
-  -- a new launch: locked again, and the keychain still has the sensor
-  launch testMode
-  waitFor "testMode" 20
-  tap "unlock"
-  waitUntil 10 "the sensor remembered" do return (← text "remembered") == s!"Last sensor: {Fake.peripheralName}"
-  shot "bluetooth-auth-remembered"
-  tap "forget"
-  waitUntil 10 "forgotten" do return (← text "remembered") == "No sensor remembered"⟩
-
-/-- Waits for the status line to say `expected`; a failure says what it said instead. -/
-def statusIs (expected : String) (within : Float := 10) : UI Unit := do
-  try waitUntil within s!"the status \"{expected}\"" do return (← text "status") == expected
-  catch e => failure s!"{e}; it says \"{← text "status"}\""
-
-/-- Unlocked, in test mode, with this sensor (`Fake.Script`'s name; none: the one in range). -/
+/-- Launched in test mode with this sensor, and unlocked. -/
 def unlocked (sensor : Option String := none) : UI Unit := do
-  launch (testMode ++ sensor.toList.map ("BTAUTH_E2E_SENSOR", ·))
-  waitFor "testMode" 20
-  tap "unlock"
-  waitFor "connect" 20
+  launch (testMode sensor)
+  see "Test mode"
+  click (Find.button "Unlock")
+  isEnabled (Find.button "Connect") (within := 20)
 
-/-- What the screen says when the sensor fails: a connection that times out, and a sensor that goes out of range
-after three readings, each leaving no sensor shown and Connect offered again; then one disconnected by locking the
-app while it reads, where the locked screen says it is locked. -/
-def failures : Journey := ⟨"failures", do
-  let disconnected : UI Unit := do
-    expectEq "the sensor" (← text "sensor") "Not connected"
-    expectEq "the rate" (← text "bpm") "—"
-    expect (← state "connect").enabled "Connect is not offered again"
-  unlocked "absent"
-  tap "connect"
-  statusIs "not connected: failed (timeout)"
-  disconnected
-  unlocked "drops"
-  tap "connect"
-  statusIs "readings stopped: disconnected" 20
-  disconnected
-  expectEq "the readings it sent" (← text "readings") "3 readings"
-  -- locking disconnects the sensor, whose readings then stop: the locked screen still says it is locked
-  unlocked
-  tap "connect"
-  waitUntil 20 "a reading" do return (← readings) ≥ 1
-  tap "lock"
-  waitFor "unlock" 10
-  pause 2
-  statusIs "locked" 0⟩
+/-- What the screen shows once the sensor has gone: no sensor and no rate shown, and Connect offered again. -/
+def noSensor : UI Unit := do
+  see "Not connected"
+  seeNo "Connected: "
+  -- the rate goes back to a dash: the model's `bpm` is reset with the sensor
+  see "—"
+  seeNo (Find.text "^\\d+ bpm$")
+  isEnabled (Find.button "Connect")
+  isDisabled (Find.button "Disconnect")
+
+/-- Unlock, connect, read and reset the sensor, lock; a new launch remembers it until forgotten; then a sensor out
+of range, one that goes out of range after three readings, and one disconnected by locking the app. -/
+def monitor : Journey :=
+  journey "Unlocking, reading the heart rate, and what happens when the sensor fails"
+    "A person unlocks the monitor with Face ID, connects to the LeanNative HR sensor, watches its readings, resets its energy expended and locks the app; on a new launch the sensor is remembered until they forget it. Then the sensor is out of range, goes out of range after three readings, and is disconnected by locking the app, and each time the screen says so."
+    (slug := "monitor")
+  where
+    step "Launching in test mode shows the 'Locked' screen with 'Unlock'" do
+      launch (testMode none)
+      see "Test mode"
+      see "Locked"
+      isEnabled (Find.button "Unlock")
+      checkpoint "bluetooth-auth-locked" "The screen reads 'Locked' and offers 'Unlock'"
+
+    step "Unlocking and connecting shows 'Connected: LeanNative HR', its readings, and 'Last sensor: LeanNative HR'" do
+      click (Find.button "Unlock")
+      see "Bluetooth: on" (within := 20)
+      click (Find.button "Connect")
+      see s!"Connected: {Fake.peripheralName}" (within := 20)
+      -- three readings at least: the sensor sends one every 0.4 s, so the count does not stay at any one number
+      waitFor (.text "^([3-9]|[1-9]\\d+) readings$") 20
+      let bpm ← text (.text "^\\d+ bpm$")
+      expect (Fake.rates.toList.any (s!"{·} bpm" == bpm)) s!"a rate the sensor sends: {bpm}"
+      see s!"Last sensor: {Fake.peripheralName}"
+      checkpoint "bluetooth-auth-reading" "The monitor reads 'Connected: LeanNative HR' and offers 'Reset energy expended'"
+
+    step "'Reset energy expended' is acknowledged, 'Disconnect' leaves it 'Not connected', and 'Lock' locks it" do
+      click (Find.button "Reset energy expended")
+      see "energy expended reset"
+      click (Find.button "Disconnect")
+      noSensor
+      click (Find.button "Lock")
+      see "Locked"
+      isEnabled (Find.button "Unlock")
+
+    step "A new launch, unlocked, still shows 'Last sensor: LeanNative HR' until 'Forget'" do
+      unlocked
+      see s!"Last sensor: {Fake.peripheralName}"
+      -- on a phone the Remembered section is below the fold: the screenshot is of what the claim is about
+      expect (← scrollTo (Find.button "Forget")) "Forget cannot be scrolled into view"
+      checkpoint "bluetooth-auth-remembered" "The monitor reads 'Last sensor: LeanNative HR' and offers 'Forget'"
+      click (Find.button "Forget")
+      see "No sensor remembered"
+      isDisabled (Find.button "Forget")
+
+    step "A sensor out of range: 'not connected: failed (timeout)', and Connect is offered again" do
+      unlocked "absent"
+      click (Find.button "Connect")
+      see "not connected: failed (timeout)" (within := 20)
+      noSensor
+
+    step "A sensor that goes out of range after '3 readings': 'readings stopped: disconnected'" do
+      unlocked "drops"
+      click (Find.button "Connect")
+      see "readings stopped: disconnected" (within := 20)
+      noSensor
+      see "3 readings"
+
+    step "Locking while it reads disconnects the sensor, and the locked screen still says 'locked'" do
+      unlocked
+      click (Find.button "Connect")
+      waitFor (.text "^[1-9]\\d* readings?$") 20
+      click (Find.button "Lock")
+      see "Locked"
+      -- the readings end after the lock: their end must not overwrite the status line
+      pause 2
+      see "locked"
+      seeNo "readings stopped"
 
 end BluetoothAuth.Journeys
 
 open BluetoothAuth.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [monitor, failures] args (wire := some (LeanNative.Journey.Wire.app BluetoothAuth.app))
+  LeanNative.Journey.main [monitor] args (wire := some (LeanNative.Journey.Wire.app BluetoothAuth.app))

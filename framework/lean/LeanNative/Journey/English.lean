@@ -98,6 +98,12 @@ private def jsonIsOverlay (j : Json) : Bool :=
   let t := jsonTag j
   t == "sheet" || t == "alert"
 
+/-- The shown content of a `tabs` node: its one child when it has one (`Html.tabs` takes the selected tab's
+content), else the child at the selected index (an app that passes every tab's content). -/
+private def selectedTab (j : Json) (kids : Array Json) : Option Json :=
+  if kids.size == 1 then kids[0]?
+  else kids[(j.getObjValAs? Nat "selected").toOption.getD 0]?
+
 /-- Visible structural children of a `Wire.toJson` node: excludes collapsed disclosure bodies,
 unselected tabs, and unshown split columns. -/
 private def visibleWireChildren (j : Json) : Array Json :=
@@ -108,8 +114,7 @@ private def visibleWireChildren (j : Json) : Array Json :=
     | "disclosure" =>
       if (j.getObjValAs? Bool "expanded").toOption == some true then kids else #[]
     | "tabs" =>
-      let sel := (j.getObjValAs? Nat "selected").toOption.getD 0
-      match kids[sel]? with
+      match selectedTab j kids with
       | some k => #[k]
       | none => #[]
     | "split" =>
@@ -144,8 +149,7 @@ where
       match jsonTag cur with
       | "tabs" =>
         let ls := (cur.getObjValAs? (Array String) "labels").toOption.getD #[]
-        let sel := (cur.getObjValAs? Nat "selected").toOption.getD 0
-        match kids[sel]? with
+        match selectedTab cur kids with
         | some k => selectBase k ls
         | none => (ls, cur)
       | "split" =>
@@ -269,6 +273,48 @@ def checkpoint (name : String) (claim : String) : UI Unit := do
   if let some st ← d.activeStep.get then
     d.activeStep.set (some { st with checkpoints := st.checkpoints.push cp })
   -- Do not record `checkpoint` as a step DSL action: a step containing only checkpoints is hollow.
+
+/-- The appearance a simulator is not in (`simctl ui <udid> appearance` says `light` or `dark`). -/
+def otherAppearance : String → Except String String
+  | "light" => .ok "dark"
+  | "dark" => .ok "light"
+  | s => .error s!"not a simulator appearance: {(Json.str s).compress}"
+
+/-- `xcrun simctl <args>`, its output trimmed; a failure says what simctl said. -/
+def simctl (args : Array String) : IO String := do
+  let out ← IO.Process.output { cmd := "/usr/bin/xcrun", args := #["simctl"] ++ args }
+  if out.exitCode != 0 then
+    failure s!"xcrun simctl {" ".intercalate args.toList}: {out.stderr.trimAscii}"
+  return out.stdout.trimAscii.toString
+
+/-- `themedCheckpoint`, with `run` in place of `xcrun simctl` (a test's stand-in) and `settle` seconds for the screen
+to redraw after each appearance change. -/
+def themedCheckpointWith (run : Array String → IO String) (name claim : String) (settle : Float := 0.3) :
+    UI Unit := do
+  checkpoint name claim
+  if ← headless then return
+  let some udid := (← IO.getEnv "LEANNATIVE_SIMULATOR_UDID").filter (!·.isEmpty)
+    | failure s!"themedCheckpoint {name}: LEANNATIVE_SIMULATOR_UDID is not set (framework/native/ci/ui-tests sets it to the simulator it runs on)"
+  let previous ← run #["ui", udid, "appearance"]
+  let other ← match otherAppearance previous with
+    | .ok o => pure o
+    | .error e => failure s!"themedCheckpoint {name}: {e}"
+  try
+    discard <| run #["ui", udid, "appearance", other]
+    pause settle
+    shot s!"{name}-{other}"
+  finally
+    discard <| run #["ui", udid, "appearance", previous]
+    pause settle
+
+/-- `checkpoint name claim`, then in a simulator the same screen in the other appearance as one more screenshot,
+`<name>-dark` (or `<name>-light` when the simulator is dark). The simulator is the one `ui-tests` runs on
+(`LEANNATIVE_SIMULATOR_UDID`), never whichever happens to be booted, so journeys on other simulators of the same Mac
+are not touched; its appearance is put back however the shot ends. Headless there is no appearance and it is
+`checkpoint` alone, so the run's `SPEC.md` and the claims `journey-qa` judges are the same with either driver: the
+second screenshot carries no claim of its own. -/
+def themedCheckpoint (name claim : String) : UI Unit :=
+  themedCheckpointWith simctl name claim
 
 /-- Launches the app with explicit environment variables (`launch` without arguments also works directly). -/
 def launchEnv (env : List (String × String)) : UI Unit :=

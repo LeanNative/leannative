@@ -1,17 +1,24 @@
 name: check
-# This repository's own checks on GitHub-hosted macOS (free for a public repository): `make check` (the
-# framework's build, proof and axiom gate, protocol harness), then native-demo built for the iOS simulator
-# and for Mac Catalyst, each checked for Swift; native-demo's UI tests and journeys (`ui`, `ui-catalyst`); and the
-# examples simple and bluetooth-auth, one job each (`examples`). Apps use ios-app.yml instead.
-# Five macOS jobs at once, no more: GitHub runs at most five macOS jobs at a time for the whole organization, so
-# a run that needs more queues against itself. A new example goes into a job that is already here.
-# The repository variable MACOS_RUNNER, when set, is the runner label check, ui and examples run on instead (a
-# self-hosted Mac, while GitHub's are backed up; unset it before that Mac goes away, or its jobs wait for it).
+# This repository's own checks on GitHub-hosted macOS (free for a public repository), in two jobs:
+#
+# `check`, one sequential job: checkout and the Lean build once; `make check` (the framework's build, proof and
+# axiom gate, protocol harness, unit suites); every example's journeys headless (no simulator), each audited by
+# journey-qa and its committed JOURNEYS_SPEC.md diffed against the run's; then each example's Debug simulator
+# build, once, checked for Swift (and for the frameworks its manifest's `uses` decides), and reused by its UI
+# tests and journeys on a throwaway simulator, which journey-qa audits again with Vision OCR over the PNGs
+# (--require-png) and whose SPEC.md must be the committed one too; native-demo for Mac Catalyst; the media
+# leannative.com publishes (journey-media-<example>).
+#
+# `ui-catalyst`: native-demo's UI tests under Mac Catalyst. It cannot join `check`: it clicks, scrolls and types
+# with the real mouse and keyboard of the runner's logged-in session, so it always runs on GitHub's runner,
+# while `check` may run on the self-hosted Mac the repository variable MACOS_RUNNER names (while GitHub's are
+# backed up; unset it before that Mac goes away, or the job waits for it), where those clicks would land on
+# someone's desktop. GitHub runs at most five macOS jobs at a time for the whole organization: these are two.
 # A fork's pull request always runs on GitHub's: a self-hosted runner never runs code from outside the repository.
-# ui-catalyst stays on GitHub's: it tests under the runner's own logged-in session.
-# Each job builds on the latest Lean build main cached under its name and saves its own on main only: a pull
-# request restores main's and adds no entry (the cache holds 10 GB a repository, an entry is the whole build).
-# The toolchain is not cached: it is 700 MB of an entry zstd'd, and elan installs it in half a minute.
+#
+# The Lean builds (the framework's and every example's) are one cache entry, main's latest: a pull request
+# restores it and adds none (the cache holds 10 GB a repository). The toolchain is not cached: it is 700 MB of
+# an entry zstd'd, and elan installs it in half a minute.
 on:
   pull_request:
   push:
@@ -22,19 +29,16 @@ permissions:
 concurrency:
   group: check-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-env:
-  APP_DIR: examples/native-demo
-  APP_ROOT: NativeDemo
-  SCHEME: NativeDemo
 jobs:
   check:
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-26') || vars.MACOS_RUNNER || 'macos-26' }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Tools
+      # the recordings' browser copies need ffmpeg: a minute of downloads, done long before the first media step
+      - name: Tools, and ffmpeg installing while the rest runs
         run: |
           for d in /opt/homebrew/bin /usr/local/bin; do
             case ":$PATH:" in *":$d:"*) continue ;; esac
@@ -42,7 +46,12 @@ jobs:
           done
           xcodebuild -version
           sw_vers
+          xcrun simctl list runtimes | grep -i ios || true
           command -v zstd >/dev/null || brew install zstd
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then echo 0 > "$RUNNER_TEMP/ffmpeg.done"; exit 0; fi
+          # shellcheck disable=SC2016 # the inner bash expands them
+          nohup bash -c 'HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > "$RUNNER_TEMP/ffmpeg.log" 2>&1; echo $? > "$RUNNER_TEMP/ffmpeg.done"' \
+            </dev/null >/dev/null 2>&1 &
       - name: Restore the Lean builds (main's latest)
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -50,8 +59,10 @@ jobs:
           path: |
             framework/lean/.lake
             examples/native-demo/.lake
-          key: check-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', 'examples/native-demo/lake-manifest.json') }}-${{ hashFiles('framework/lean/**/*.lean', 'examples/native-demo/**/*.lean') }}
-          restore-keys: check-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', 'examples/native-demo/lake-manifest.json') }}-
+            examples/simple/.lake
+            examples/bluetooth-auth/.lake
+          key: check-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', 'examples/*/lake-manifest.json') }}-${{ hashFiles('framework/lean/**/*.lean', 'examples/**/*.lean') }}
+          restore-keys: check-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', 'examples/*/lake-manifest.json') }}-
       - name: elan and the Lean toolchain
         run: |
           set -euo pipefail
@@ -71,150 +82,173 @@ jobs:
           awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
       - name: make check
         run: make check
-      - name: native-demo for the iOS simulator
+      # every example's journeys against the app itself, before any simulator: seconds each. journey-qa judges
+      # each English claim against its own snapshot's text or its step's actions, none left unjudged (never
+      # --allow-unjudged); the run's SPEC.md must be the committed JOURNEYS_SPEC.md (regenerate one with
+      # `APP_DIR=examples/<example> framework/native/ci/wire-journeys journeys --spec-out "$PWD/examples/<example>/JOURNEYS_SPEC.md"`)
+      - name: The examples' journeys headless, their claims (journey-qa) and their specs
         run: |
           set -euo pipefail
-          export DERIVED_DATA="$RUNNER_TEMP/dd-iossim" BUILD_LOG="$RUNNER_TEMP/Debug-iossim.log"
+          for example in native-demo simple bluetooth-auth; do
+            out="$RUNNER_TEMP/$example/journeys-wire"
+            APP_DIR="examples/$example" UI_OUT="$out" framework/native/ci/wire-journeys journeys --spec
+            python3 -I framework/native/ci/journey-qa "$out" --backend heuristic --report "$out/journey-qa.json"
+            diff -u "examples/$example/JOURNEYS_SPEC.md" "$out/SPEC.md" \
+              || { echo "::error::examples/$example/JOURNEYS_SPEC.md is not what its journeys say; regenerate it"; exit 1; }
+          done
+      - name: Save the Lean builds (on main only)
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            framework/lean/.lake
+            examples/native-demo/.lake
+            examples/simple/.lake
+            examples/bluetooth-auth/.lake
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      # native-demo: one Debug simulator build, reused by its UI tests (the framework's XCTest kit against real
+      # controls) and its journeys, each on a throwaway simulator
+      - name: "native-demo: the simulator build, Debug"
+        env:
+          APP_DIR: examples/native-demo
+          APP_ROOT: NativeDemo
+          SCHEME: NativeDemo
+        run: |
+          set -euo pipefail
+          export DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" BUILD_LOG="$RUNNER_TEMP/native-demo/Debug-iossim.log"
           framework/native/ci/build-ios Debug iossim
           framework/native/ci/check-no-swift "$BUILD_LOG" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
-      - name: native-demo for Mac Catalyst
+      - name: "native-demo: UI tests"
+        env:
+          APP_DIR: examples/native-demo
+          APP_ROOT: NativeDemo
+          SCHEME: NativeDemo
+        run: |
+          UI_OUT="$RUNNER_TEMP/native-demo/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" UI_PREPARED=1 \
+            DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" framework/native/ci/ui-tests
+      - name: "native-demo: journeys on a simulator (Lean on the host, the kit's driver in the app), their claims and spec"
+        env:
+          APP_DIR: examples/native-demo
+          APP_ROOT: NativeDemo
+          SCHEME: NativeDemo
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/native-demo/journeys"
+          UI_OUT="$out" UI_NAME=journeys UI_PREPARED=1 DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" \
+            UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
+          test -s "$out/screenshots/journey-widgets.png"
+          test -s "$out/screenshots/journey-widgets-dark.png"
+          python3 -I framework/native/ci/journey-qa "$out" --backend heuristic --require-png --report "$out/journey-qa.json"
+          diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$out/SPEC.md"
+      - name: "native-demo: evidence"
+        if: always()
+        run: |
+          python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/native-demo/ui" "$RUNNER_TEMP/native-demo/evidence" --require-passed
+          python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/native-demo/journeys" "$RUNNER_TEMP/native-demo/evidence-journeys" --require-passed
+      - name: "native-demo: the journeys' media (journey-media, as ios-app.yml's journey-media input makes it)"
+        run: |
+          set -euo pipefail
+          python3 -I framework/native/ci/journey-media "$RUNNER_TEMP/native-demo/journeys" "$RUNNER_TEMP/native-demo/journey-media" \
+            --journeys examples/native-demo/NativeDemo/Journeys.lean --test-prefix test --field app=native-demo
+          test -s "$RUNNER_TEMP/native-demo/journey-media/screenshots/journey-widgets.png"
+      # after the simulator's runs: build-ios prepares the app's sources for the platform it builds, and the runs
+      # above took the simulator's as they were (UI_PREPARED)
+      - name: "native-demo for Mac Catalyst; the UI tests build for it; no app links XCTest"
+        env:
+          APP_DIR: examples/native-demo
+          APP_ROOT: NativeDemo
+          SCHEME: NativeDemo
         run: |
           set -euo pipefail
           framework/native/scripts/fetch_lean_x86_64.sh "$RUNNER_TEMP/lean-x86_64"
           export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
-          export DERIVED_DATA="$RUNNER_TEMP/dd-catalyst" BUILD_LOG="$RUNNER_TEMP/Debug-maccatalyst.log"
-          framework/native/ci/build-ios Debug maccatalyst
-          framework/native/ci/check-no-swift "$BUILD_LOG" "$DERIVED_DATA/Build/Products/Debug-maccatalyst/$SCHEME.app"
-      - name: Save the Lean builds (on main only)
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            framework/lean/.lake
-            examples/native-demo/.lake
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: The UI tests build for Mac Catalyst; no app links XCTest
-        run: |
-          set -euo pipefail
+          dd="$RUNNER_TEMP/native-demo/dd-catalyst"
+          DERIVED_DATA="$dd" BUILD_LOG="$RUNNER_TEMP/native-demo/Debug-maccatalyst.log" framework/native/ci/build-ios Debug maccatalyst
+          framework/native/ci/check-no-swift "$RUNNER_TEMP/native-demo/Debug-maccatalyst.log" "$dd/Build/Products/Debug-maccatalyst/$SCHEME.app"
           # the test kit's Catalyst branches compile (the ui-catalyst job runs them)
           xcodebuild -project examples/native-demo/ios/NativeDemo.xcodeproj -scheme "$SCHEME" -configuration Debug \
-            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath "$RUNNER_TEMP/dd-catalyst" \
-            build-for-testing > "$RUNNER_TEMP/Debug-maccatalyst-tests.log" 2>&1 || { tail -40 "$RUNNER_TEMP/Debug-maccatalyst-tests.log"; exit 1; }
-          for app in "$RUNNER_TEMP/dd-iossim/Build/Products/Debug-iphonesimulator/$SCHEME.app/$SCHEME" \
-                     "$RUNNER_TEMP/dd-catalyst/Build/Products/Debug-maccatalyst/$SCHEME.app/Contents/MacOS/$SCHEME"; do
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath "$dd" \
+            build-for-testing > "$RUNNER_TEMP/native-demo/Debug-maccatalyst-tests.log" 2>&1 \
+            || { tail -40 "$RUNNER_TEMP/native-demo/Debug-maccatalyst-tests.log"; exit 1; }
+          for app in "$RUNNER_TEMP/native-demo/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app/$SCHEME" \
+                     "$dd/Build/Products/Debug-maccatalyst/$SCHEME.app/Contents/MacOS/$SCHEME"; do
             if otool -L "$app" | grep -i xctest; then echo "::error::$app links XCTest"; exit 1; fi
           done
           echo "no app links XCTest"
-      - name: Preserve the build logs
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: check-logs-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/*.log
-            examples/native-demo/ios/build/*.log
-          if-no-files-found: warn
-          retention-days: 14
-  # native-demo's UI tests (the framework's XCTest kit against real controls) on a throwaway simulator,
-  # then their evidence (framework/native/ci/export-evidence), both kept as artifacts
-  ui:
-    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-26') || vars.MACOS_RUNNER || 'macos-26' }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Tools
-        run: |
-          for d in /opt/homebrew/bin /usr/local/bin; do
-            case ":$PATH:" in *":$d:"*) continue ;; esac
-            if [ -x "$d/brew" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
-          done
-          xcodebuild -version
-          xcrun simctl list runtimes | grep -i ios || true
-      - name: Restore the Lean builds (main's latest)
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            framework/lean/.lake
-            examples/native-demo/.lake
-          key: ui-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', 'examples/native-demo/lake-manifest.json') }}-${{ hashFiles('framework/lean/**/*.lean', 'examples/native-demo/**/*.lean') }}
-          restore-keys: ui-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', 'examples/native-demo/lake-manifest.json') }}-
-      - name: elan and the Lean toolchain
+
+      # simple and bluetooth-auth: the Debug simulator build (checked for Swift, and for the frameworks the
+      # manifest's `uses` decides: simple links neither CoreBluetooth nor LocalAuthentication, bluetooth-auth
+      # both), then the journeys on a throwaway simulator with a recording, made into journey-media-<example>
+      - name: "simple and bluetooth-auth: simulator builds, journeys, their claims and specs, and media"
         run: |
           set -euo pipefail
-          if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
-            ELAN_INIT="$(mktemp)"
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
-            printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
-            sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
-            rm -f "$ELAN_INIT"
+          for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            cat "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || true
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
           fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          ELAN="$(command -v elan || echo "$HOME/.elan/bin/elan")"
-          # an elan that already has the toolchain refuses to install it again (4.2.3 exits 1), and a
-          # self-hosted runner keeps its ~/.elan between jobs: install only what is missing, as ios-app.yml does
-          t=$(cat framework/lean/lean-toolchain)
-          have=$("$ELAN" toolchain list)
-          awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
-      - name: native-demo UI tests
-        run: |
-          UI_OUT="$RUNNER_TEMP/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" DERIVED_DATA="$RUNNER_TEMP/dd" \
-            framework/native/ci/ui-tests
-      - name: native-demo journeys (Lean on the host, the kit's driver in the app)
-        run: |
-          set -euo pipefail
-          (cd examples/native-demo && lake build journeys)
-          UI_OUT="$RUNNER_TEMP/journeys" UI_NAME=journeys DERIVED_DATA="$RUNNER_TEMP/dd" \
-            UI_JOURNEY="$PWD/examples/native-demo/.lake/build/bin/journeys" framework/native/ci/ui-tests
-          test -s "$RUNNER_TEMP/journeys/screenshots/journey-widgets.png"
-      - name: Save the Lean builds (on main only)
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          for example in "simple:Simple:--lacks CoreBluetooth --lacks LocalAuthentication" \
+                         "bluetooth-auth:BluetoothAuth:--links CoreBluetooth --links LocalAuthentication"; do
+            IFS=: read -r name root frameworks <<< "$example"
+            export APP_DIR="examples/$name" APP_ROOT="$root" SCHEME="$root"
+            d="$RUNNER_TEMP/$name"
+            app="$d/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+            echo "::group::$name"
+            DERIVED_DATA="$d/dd" BUILD_LOG="$d/Debug-iossim.log" framework/native/ci/build-ios Debug iossim
+            framework/native/ci/check-no-swift "$d/Debug-iossim.log" "$app"
+            # shellcheck disable=SC2086 # the frameworks are words
+            framework/native/ci/check-frameworks $frameworks "$app"
+            UI_OUT="$d/journeys" UI_NAME=journey UI_PREPARED=1 DERIVED_DATA="$d/dd" \
+              UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
+            python3 -I framework/native/ci/journey-qa "$d/journeys" --backend heuristic --require-png \
+              --report "$d/journeys/journey-qa.json"
+            diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$d/journeys/SPEC.md"
+            python3 -I framework/native/ci/export-evidence "$d/journeys" "$d/evidence" --require-passed
+            python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" \
+              --video "videos/$name.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$name"
+            echo "::endgroup::"
+          done
+      - name: Publish simple's media (leannative.com takes them from main's runs)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          path: |
-            framework/lean/.lake
-            examples/native-demo/.lake
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: native-demo journeys against the app itself, headless (no simulator)
-        run: |
-          set -euo pipefail
-          UI_OUT="$RUNNER_TEMP/journeys-wire" framework/native/ci/wire-journeys journeys
-          test -s "$RUNNER_TEMP/journeys-wire/screenshots/journey-widgets.wire.json"
-      - name: Their evidence
-        if: always()
-        run: |
-          python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/ui" "$RUNNER_TEMP/evidence" --require-passed
-          python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/journeys" "$RUNNER_TEMP/evidence-journeys" --require-passed
-      - name: The journeys' media (journey-media, as ios-app.yml's journey-media input makes it)
-        run: |
-          set -euo pipefail
-          python3 -I framework/native/ci/journey-media "$RUNNER_TEMP/journeys" "$RUNNER_TEMP/journey-media" \
-            --journeys examples/native-demo/NativeDemo/Journeys.lean --test-prefix test --field app=native-demo
-          test -s "$RUNNER_TEMP/journey-media/screenshots/journey-widgets.png"
-      - name: Preserve the run and its evidence
+          name: journey-media-simple
+          path: ${{ runner.temp }}/simple/journey-media/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Publish bluetooth-auth's media (leannative.com takes them from main's runs)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: journey-media-bluetooth-auth
+          path: ${{ runner.temp }}/bluetooth-auth/journey-media/
+          if-no-files-found: error
+          retention-days: 90
+      - name: Preserve the runs, their evidence and the build logs
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ui-${{ github.run_id }}-${{ github.run_attempt }}
+          name: check-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ runner.temp }}/ui/
-            ${{ runner.temp }}/evidence/
-            ${{ runner.temp }}/journeys/
-            ${{ runner.temp }}/evidence-journeys/
-            ${{ runner.temp }}/journeys-wire/
-            ${{ runner.temp }}/journey-media/
-            !${{ runner.temp }}/ui/*.xcresult/**/private/
-            !${{ runner.temp }}/journeys/*.xcresult/**/private/
+            ${{ runner.temp }}/native-demo/
+            ${{ runner.temp }}/simple/
+            ${{ runner.temp }}/bluetooth-auth/
+            examples/native-demo/ios/build/*.log
+            !${{ runner.temp }}/*/dd/
+            !${{ runner.temp }}/*/dd-catalyst/
+            !${{ runner.temp }}/*/*/*.xcresult/**/private/
           if-no-files-found: warn
           retention-days: 14
+
   # the same UI tests under Mac Catalyst, on the runner's own logged-in session: the kit's click, scroll wheel
   # and Command-A paths, and the selftest through the Mac shell; recorded as a Mac Catalyst run (run.json,
   # device.json), which export-evidence checks against the result bundle
   ui-catalyst:
     runs-on: macos-26
     timeout-minutes: 90
+    env:
+      APP_DIR: examples/native-demo
+      APP_ROOT: NativeDemo
+      SCHEME: NativeDemo
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -250,8 +284,8 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           ELAN="$(command -v elan || echo "$HOME/.elan/bin/elan")"
-          # an elan that already has the toolchain refuses to install it again (4.2.3 exits 1), and a
-          # self-hosted runner keeps its ~/.elan between jobs: install only what is missing, as ios-app.yml does
+          # an elan that already has the toolchain refuses to install it again (4.2.3 exits 1): install only what
+          # is missing, as ios-app.yml does
           t=$(cat framework/lean/lean-toolchain)
           have=$("$ELAN" toolchain list)
           awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
@@ -282,140 +316,5 @@ jobs:
             ${{ runner.temp }}/ui/
             ${{ runner.temp }}/evidence/
             !${{ runner.temp }}/ui/*.xcresult/**/private/
-          if-no-files-found: warn
-          retention-days: 14
-
-  # simple and bluetooth-auth, one job each and everything on its runner: their journeys headless (no simulator),
-  # then the Debug simulator build (checked for Swift, and for the frameworks the manifest's `uses` decides:
-  # simple links neither CoreBluetooth nor LocalAuthentication, bluetooth-auth both), then the journeys on a
-  # throwaway simulator with a recording, made into journey-media-<example> (leannative.com shows it).
-  examples:
-    name: "example: ${{ matrix.example }}"
-    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-26') || vars.MACOS_RUNNER || 'macos-26' }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - example: simple
-            root: Simple
-            frameworks: --lacks CoreBluetooth --lacks LocalAuthentication
-          - example: bluetooth-auth
-            root: BluetoothAuth
-            frameworks: --links CoreBluetooth --links LocalAuthentication
-    env:
-      APP_DIR: examples/${{ matrix.example }}
-      APP_ROOT: ${{ matrix.root }}
-      SCHEME: ${{ matrix.root }}
-      EXAMPLE: ${{ matrix.example }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # the recording's browser copy needs ffmpeg: a minute of downloads, done by the time the media step waits
-      - name: ffmpeg, installing while the app builds
-        run: |
-          for d in /opt/homebrew/bin /usr/local/bin; do
-            case ":$PATH:" in *":$d:"*) continue ;; esac
-            if [ -x "$d/brew" ]; then echo "$d" >> "$GITHUB_PATH"; PATH="$d:$PATH"; fi
-          done
-          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then echo 0 > "$RUNNER_TEMP/ffmpeg.done"; exit 0; fi
-          # shellcheck disable=SC2016 # the inner bash expands them
-          nohup bash -c 'HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > "$RUNNER_TEMP/ffmpeg.log" 2>&1; echo $? > "$RUNNER_TEMP/ffmpeg.done"' \
-            </dev/null >/dev/null 2>&1 &
-      - name: Tools
-        run: |
-          xcodebuild -version
-          xcrun simctl list runtimes | grep -i ios || true
-      - name: Restore the Lean builds (main's latest)
-        id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            framework/lean/.lake
-            ${{ env.APP_DIR }}/.lake
-          key: example-${{ matrix.example }}-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', format('{0}/lake-manifest.json', env.APP_DIR)) }}-${{ hashFiles('framework/lean/**/*.lean', format('{0}/**/*.lean', env.APP_DIR)) }}
-          restore-keys: example-${{ matrix.example }}-${{ hashFiles('framework/lean/lean-toolchain', 'framework/lean/lake-manifest.json', format('{0}/lake-manifest.json', env.APP_DIR)) }}-
-      - name: elan and the Lean toolchain
-        run: |
-          set -euo pipefail
-          if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
-            ELAN_INIT="$(mktemp)"
-            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
-            printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
-            sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
-            rm -f "$ELAN_INIT"
-          fi
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          ELAN="$(command -v elan || echo "$HOME/.elan/bin/elan")"
-          # an elan that already has the toolchain refuses to install it again (4.2.3 exits 1), and a
-          # self-hosted runner keeps its ~/.elan between jobs: install only what is missing, as ios-app.yml does
-          t=$(cat framework/lean/lean-toolchain)
-          have=$("$ELAN" toolchain list)
-          awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
-      - name: The journeys against the app itself, headless (no simulator)
-        run: |
-          set -euo pipefail
-          (cd "$APP_DIR" && lake build journeys)
-          UI_OUT="$RUNNER_TEMP/journeys-wire" framework/native/ci/wire-journeys journeys
-      # simple's journey is written in English claims (LeanNative.Journey.English): each must be supported by the
-      # text of its own snapshot or its step's actions, and none left unjudged (no --allow-unjudged)
-      - name: The headless journeys' English claims against their evidence (journey-qa, heuristic backend)
-        if: matrix.example == 'simple'
-        run: |
-          python3 -I framework/native/ci/journey-qa "$RUNNER_TEMP/journeys-wire" --backend heuristic \
-            --report "$RUNNER_TEMP/journeys-wire/journey-qa.json"
-      - name: Save the Lean builds (on main only)
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            framework/lean/.lake
-            ${{ env.APP_DIR }}/.lake
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: The simulator build, Debug, and the frameworks it links
-        env:
-          FRAMEWORKS: ${{ matrix.frameworks }}
-        run: |
-          set -euo pipefail
-          app="$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app"
-          DERIVED_DATA="$RUNNER_TEMP/dd" BUILD_LOG="$RUNNER_TEMP/Debug-iossim.log" framework/native/ci/build-ios Debug iossim
-          framework/native/ci/check-no-swift "$RUNNER_TEMP/Debug-iossim.log" "$app"
-          # shellcheck disable=SC2086 # FRAMEWORKS are words
-          framework/native/ci/check-frameworks $FRAMEWORKS "$app"
-      - name: The journeys on a simulator (Lean on the host, the kit's driver in the app)
-        run: |
-          set -euo pipefail
-          UI_OUT="$RUNNER_TEMP/journeys" UI_NAME=journey UI_PREPARED=1 DERIVED_DATA="$RUNNER_TEMP/dd" \
-            UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
-      - name: Their evidence and media
-        run: |
-          set -euo pipefail
-          python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/journeys" "$RUNNER_TEMP/evidence" --require-passed
-          for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            cat "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || true
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
-          fi
-          python3 -I framework/native/ci/journey-media "$RUNNER_TEMP/journeys" "$RUNNER_TEMP/journey-media" \
-            --video "videos/$EXAMPLE.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$EXAMPLE"
-      - name: Publish the media (leannative.com takes them from main's runs)
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: journey-media-${{ matrix.example }}
-          path: ${{ runner.temp }}/journey-media/
-          if-no-files-found: error
-          retention-days: 90
-      - name: Preserve the run and its evidence
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: example-${{ matrix.example }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/journeys-wire/
-            ${{ runner.temp }}/journeys/
-            ${{ runner.temp }}/evidence/
-            ${{ runner.temp }}/*.log
-            !${{ runner.temp }}/journeys/*.xcresult/**/private/
           if-no-files-found: warn
           retention-days: 14
