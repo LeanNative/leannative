@@ -17,7 +17,7 @@
 #
 # Both builds share a bundle identifier and each launch starts from a fresh install, so this runs on a
 # simulator it creates and deletes: never on one that may hold a real install of the app.
-# ios-app.yml's `release` job runs it on the simulator builds when the app sets `test-mode-env`.
+# ios-app.yml runs it on the simulator builds when the app sets `test-mode-env` and `release-builds` is on.
 set -euo pipefail
 RELEASE="${1:?the Release .app (iphonesimulator)}"; DEBUG="${2:?the Debug .app (iphonesimulator)}"
 : "${TEST_MODE_ENV:?set TEST_MODE_ENV to the KEY=VALUE lines that switch test mode on}"
