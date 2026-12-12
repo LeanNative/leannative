@@ -279,6 +279,32 @@ def main : IO UInt32 := do
     && !app.contains "RemoteNotification" && !app.contains "UNUserNotification" && !app.contains "UserNotifications")
   check "a family selects its rows" (selects ["ble.*"] "ble.connect" && !selects ["ble.*"] "blex.scan"
     && selects ["auth"] "auth" && !selects ["auth"] "auth.other")
+  -- LeanCov runtime linking: `-lleancpp` is added only when `leancov` is enabled (leancov_rt.c in --lean-c)
+  let baseProj := base.project paths
+  check "default manifest omits -lleancpp from OTHER_LDFLAGS"
+    (is baseProj ["targets", "App", "settings", "base", "OTHER_LDFLAGS"]
+      (toJson ["-lLean", "-lStd", "-lInit", "-lleanrt", "-luv", "-lgmp", "-lc++"]))
+  let covProj := base.project { paths with leancov := true }
+  check "leancov manifest adds -lleancpp to OTHER_LDFLAGS"
+    (is covProj ["targets", "App", "settings", "base", "OTHER_LDFLAGS"]
+      (toJson ["-lLean", "-lStd", "-lInit", "-lleancpp", "-lleanrt", "-luv", "-lgmp", "-lc++"]))
+  let tmp ← IO.FS.createTempDir
+  IO.FS.createDirAll (tmp / "native-shell")
+  IO.FS.createDirAll (tmp / "lean-c")
+  IO.FS.writeFile (tmp / "native-shell" / "LNCapabilities.m") "// placeholder\n"
+  IO.FS.writeFile (tmp / "lean-c" / "App.c") "/* plain */\n"
+  let cleanSpec := tmp / "project.json"
+  let cleanRc ← base.main [cleanSpec.toString, "--native", "../fw/native", "--build", ".",
+    "--lean-include", "/lean/include", "--lean-c", (tmp / "lean-c").toString]
+  let cleanTxt ← IO.FS.readFile cleanSpec
+  check "Manifest.main without leancov_rt.c omits -lleancpp" (cleanRc == 0 && !cleanTxt.contains "-lleancpp")
+  IO.FS.writeFile (tmp / "lean-c" / "leancov_rt.c") "/* leancov runtime */\n"
+  let covRc ← base.main [cleanSpec.toString, "--native", "../fw/native", "--build", ".",
+    "--lean-include", "/lean/include", "--lean-c", (tmp / "lean-c").toString]
+  let covTxt ← IO.FS.readFile cleanSpec
+  check "Manifest.main with leancov_rt.c includes -lleancpp and zero callProblems"
+    (covRc == 0 && covTxt.contains "-lleancpp")
+  IO.FS.removeDirAll tmp
   let n ← failures.get
   IO.println (if n == 0 then "manifest: all passed" else s!"manifest: {n} failed")
   return if n == 0 then 0 else 1

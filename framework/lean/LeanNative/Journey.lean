@@ -373,10 +373,44 @@ private def bool (j : Json) (key : String) : IO Bool :=
   | .ok b => pure b
   | .error _ => failure s!"the driver's answer has no boolean {key}: {j.compress}"
 
-/-- The app, launched again (any running instance terminated first) with this environment. -/
+/-- Host environment variables automatically forwarded to the launched app when present and not
+overridden by the caller's `env`. `LEAN_COV_DEFER_INIT` is intentionally excluded because iOS apps
+have no Lean `main` calling `leancov_arm()`. -/
+def forwardedEnvKeys : List String := ["LEAN_COV_FILE", "LEAN_COV_SITES"]
+
+/-- Merges `forwarded` host environment entries into `callerEnv` without overriding keys the caller
+already supplied or inserting empty values. -/
+def mergeForwardedEnv (callerEnv : List (String × String)) (forwarded : List (String × String)) :
+    List (String × String) :=
+  let extras := forwarded.filter fun (k, v) =>
+    !v.isEmpty && !callerEnv.any (·.1 == k)
+  callerEnv ++ extras
+
+/-- Effective launch environment: the caller's `env` plus any non-empty `forwardedEnvKeys` from the
+host process environment not already present in `env`. Relative `LEAN_COV_FILE` paths are resolved
+against the host working directory so an iOS Simulator app writes to the expected host path. -/
+def effectiveLaunchEnv (callerEnv : List (String × String)) : IO (List (String × String)) := do
+  let mut forwarded : List (String × String) := []
+  for k in forwardedEnvKeys do
+    if let some v ← IO.getEnv k then
+      if !v.isEmpty then
+        let v ←
+          if k == "LEAN_COV_FILE" then
+            let p : System.FilePath := v
+            if p.isAbsolute then pure v
+            else pure ((← IO.currentDir) / p).toString
+          else
+            pure v
+        forwarded := forwarded ++ [(k, v)]
+  return mergeForwardedEnv callerEnv forwarded
+
+/-- The app, launched again (any running instance terminated first) with this environment. Non-empty
+`LEAN_COV_FILE` and `LEAN_COV_SITES` from the host environment are forwarded automatically unless
+already present in `env`. -/
 def launch (env : List (String × String) := []) : UI Unit := do
   recordAction (if env.isEmpty then "launch" else s!"launch ({env.length} env)")
-  discard <| request "launch" [("env", Json.mkObj (env.map fun (k, v) => (k, Json.str v)))]
+  let fullEnv ← effectiveLaunchEnv env
+  discard <| request "launch" [("env", Json.mkObj (fullEnv.map fun (k, v) => (k, Json.str v)))]
 
 /-- Whether the element appears within `within` seconds (0: whether it is there now). -/
 def exists? (f : Find) (within : Float := 0) : UI Bool := do
@@ -608,8 +642,11 @@ and the next still runs), and writes `<dir>/journeys.json` (each journey's resul
 With `LEANNATIVE_DRIVER=wire` (and `wire` given) the app runs headless in a child of this executable
 (`<exe> --wire-app <port>`, which this `main` answers by serving the app), and then writes `<dir>/coverage.json`
 too, from the record each run of the app kept.
-With `--spec` (and optional `--spec-out <path>` / `--spec-stdout`), runs headless (`Mode.wire` when `wire` is
-given) and writes deterministic Markdown to `<dir>/SPEC.md` (and `<path>` when `--spec-out` is passed). -/
+Passing simulator runs (`Mode.xctest`) also write deterministic Markdown to `<dir>/SPEC.md` alongside
+`journeys.json` (and to `<path>` when `--spec-out <path>` is passed). With `--spec` (and optional
+`--spec-out <path>` / `--spec-stdout`), runs headless (`Mode.wire` when `wire` is given and
+`LEANNATIVE_DRIVER` is unset) and writes the same Markdown to `<dir>/SPEC.md` (and `<path>` when
+`--spec-out` is passed). -/
 def main (journeys : List Journey) (args : List String) (wire : Option WireApp := none) : IO UInt32 := do
   if let ["--wire-app", port] := args then
     match wire, port.toNat? with
@@ -731,7 +768,7 @@ def main (journeys : List Journey) (args : List String) (wire : Option WireApp :
     takeRecord d
   IO.FS.writeFile (dir / "journeys.json") ((Json.arr results).pretty ++ "\n")
   if d.recordFile.isSome then writeCoverage dir (← d.totalTally.get) tallies toStderr
-  if opts.specMode then
+  if (d.mode == .xctest && failed == 0) || (d.mode == .wire && opts.specMode) then
     let specMd := renderSpecMarkdown specEntries
     let specPath := dir / "SPEC.md"
     IO.FS.writeFile specPath specMd

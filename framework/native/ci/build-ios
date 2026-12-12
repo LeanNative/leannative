@@ -31,6 +31,8 @@ APP_DIR="$(cd "${APP_DIR:?set APP_DIR to the app Lake package}" && pwd)"
 APP_ROOT="${APP_ROOT:?set APP_ROOT to the app root module}"
 SCHEME="${SCHEME:?set SCHEME to the Xcode scheme}"
 IOS_DIR="${IOS_DIR:-$APP_DIR/ios}"
+mkdir -p "$IOS_DIR"
+IOS_DIR="$(cd "$IOS_DIR" && pwd)"
 PROJECT="${PROJECT:-$IOS_DIR/$SCHEME.xcodeproj}"
 OUT="${OUT:-$IOS_DIR/build}"
 case "$PLATFORM" in

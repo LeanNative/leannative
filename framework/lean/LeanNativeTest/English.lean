@@ -584,6 +584,208 @@ def testWireAndSpec (selfExe : System.FilePath) : IO Unit := do
 
   IO.FS.removeDirAll dir
 
+def simCovJourney : Journey :=
+  journey "Simulator coverage and spec"
+    "Verifies simulator launch env forwarding and SPEC.md emission."
+    (slug := "sim-cov")
+  where
+    step "Launching forwards host coverage env without altering action name" do
+      launch
+      see "Window spend"
+    step "Explicit launch env overrides LEAN_COV_FILE while keeping LEAN_COV_SITES" do
+      launch [("APP_FLAG", "1"), ("LEAN_COV_FILE", "/override/custom.cov")]
+      checkpoint "01-sim" "Screen shows 'Window spend'"
+
+def simFailJourney : Journey :=
+  journey "Failing simulator journey" (slug := "sim-fail") where
+    step "Fails deliberately" do
+      launch
+      failure "deliberate simulator failure"
+
+def testEnvForwardingPure : IO Unit := do
+  check "forwardedEnvKeys forwards LEAN_COV_FILE and LEAN_COV_SITES only (never LEAN_COV_DEFER_INIT)"
+    (forwardedEnvKeys == ["LEAN_COV_FILE", "LEAN_COV_SITES"])
+    s!"got {forwardedEnvKeys}"
+  let merged1 := mergeForwardedEnv [] [("LEAN_COV_FILE", "/tmp/a.cov"), ("LEAN_COV_SITES", "42")]
+  check "mergeForwardedEnv appends forwarded keys to empty caller env"
+    (merged1 == [("LEAN_COV_FILE", "/tmp/a.cov"), ("LEAN_COV_SITES", "42")])
+    s!"got {merged1}"
+  let merged2 := mergeForwardedEnv [("APP_ENV", "1"), ("LEAN_COV_FILE", "/custom.cov")]
+    [("LEAN_COV_FILE", "/host.cov"), ("LEAN_COV_SITES", "42")]
+  check "mergeForwardedEnv preserves caller override and appends remaining forwarded keys"
+    (merged2 == [("APP_ENV", "1"), ("LEAN_COV_FILE", "/custom.cov"), ("LEAN_COV_SITES", "42")])
+    s!"got {merged2}"
+  let merged3 := mergeForwardedEnv [] [("LEAN_COV_FILE", ""), ("LEAN_COV_SITES", "42")]
+  check "mergeForwardedEnv skips empty forwarded values"
+    (merged3 == [("LEAN_COV_SITES", "42")])
+    s!"got {merged3}"
+
+private def mockNewline? (b : ByteArray) : Option Nat := Id.run do
+  for i in [0:b.size] do
+    if b.get! i == 10 then return some i
+  return none
+
+private partial def mockReadLine (socket : Std.Async.TCP.Socket.Client) (pending : IO.Ref ByteArray) :
+    IO (Option String) := do
+  let buf ← pending.get
+  match mockNewline? buf with
+  | some i =>
+    pending.set (buf.extract (i + 1) buf.size)
+    return String.fromUTF8? (buf.extract 0 i)
+  | none =>
+    match ← awaitSocket (socket.native.recv? 65536) with
+    | some more => pending.set (buf ++ more); mockReadLine socket pending
+    | none => return none
+
+private partial def mockConnect (port : UInt16) (attempts : Nat) : IO Std.Async.TCP.Socket.Client := do
+  let socket ← Std.Async.TCP.Socket.Client.mk
+  try
+    awaitSocket (socket.native.connect (.v4 { addr := Std.Net.IPv4Addr.ofParts 127 0 0 1, port }))
+    return socket
+  catch e =>
+    if attempts == 0 then throw e
+    IO.sleep 50
+    mockConnect port (attempts - 1)
+
+private def waitForDriverPort (portFile : System.FilePath) : IO UInt16 := do
+  for _ in [:200] do
+    if ← portFile.pathExists then
+      let raw := (← IO.FS.readFile portFile).trimAscii.toString
+      if let some p := raw.toNat? then
+        return p.toUInt16
+    IO.sleep 25
+  throw (IO.userError s!"timed out waiting for {portFile}")
+
+private def runWithMockDriver (selfExe : System.FilePath) (args : Array String) (dir : System.FilePath)
+    (env : Array (String × Option String) := #[]) : IO (UInt32 × Array Json) := do
+  let child ← IO.Process.spawn {
+    cmd := selfExe.toString
+    args := args
+    env := env
+    stdout := .null
+    stderr := .null
+  }
+  let port ← waitForDriverPort (dir / "driver-port")
+  let socket ← mockConnect port 40
+  let pending ← IO.mkRef ByteArray.empty
+  let mut launchEnvs : Array Json := #[]
+  repeat
+    let some line ← mockReadLine socket pending | break
+    let .ok cmd := Json.parse line | break
+    let op := (cmd.getObjValAs? String "op").toOption.getD ""
+    let reply : Json := match op with
+      | "launch" => Json.mkObj [("ok", true)]
+      | "exists" => Json.mkObj [("ok", true), ("exists", true)]
+      | "gone" => Json.mkObj [("ok", true), ("gone", true)]
+      | "text" => Json.mkObj [("ok", true), ("text", Json.str "Ready")]
+      | "state" => Json.mkObj [("ok", true), ("exists", true), ("enabled", true), ("hittable", true)]
+      | _ => Json.mkObj [("ok", true)]
+    if op == "launch" then
+      launchEnvs := launchEnvs.push ((cmd.getObjVal? "env").toOption.getD (Json.mkObj []))
+    let payload := (reply.compress ++ "\n").toUTF8
+    awaitSocket (socket.native.send #[payload])
+    if op == "end" then break
+  let rc ← child.wait
+  return (rc, launchEnvs)
+
+def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
+  let dir ← IO.FS.createTempDir
+  -- Reference --wire --spec output for the exact same journey
+  let wireDir := dir / "wire-ref"
+  let wireProc ← IO.Process.output {
+    cmd := selfExe.toString
+    args := #["--run-sim-cov-wire", "--spec", wireDir.toString]
+  }
+  check "wire --spec reference run exits 0" (wireProc.exitCode == 0) wireProc.stderr
+  let wireMd ← IO.FS.readFile (wireDir / "SPEC.md")
+
+  -- 1. Simulator-only (wire := none) run WITHOUT --spec: forwards LEAN_COV_FILE & LEAN_COV_SITES,
+  --    omits LEAN_COV_DEFER_INIT, preserves caller overrides, and emits SPEC.md matching --wire --spec.
+  let simDir := dir / "sim-auto"
+  let (rc1, envs1) ← runWithMockDriver selfExe #["--run-sim-cov", simDir.toString] simDir #[
+    ("LEAN_COV_FILE", some "/tmp/leannative-sim-cov/sim.cov"),
+    ("LEAN_COV_SITES", some "4321"),
+    ("LEAN_COV_DEFER_INIT", some "1"),
+    ("LEANNATIVE_DRIVER", none)
+  ]
+  check "simulator-only journey exits 0" (rc1 == 0) s!"rc={rc1}"
+  check "mock driver received two launch commands" (envs1.size == 2) s!"envs={envs1}"
+  if h : 1 < envs1.size then
+    let e0 := envs1[0]
+    let e1 := envs1[1]
+    check "default launch forwards LEAN_COV_FILE and LEAN_COV_SITES and omits LEAN_COV_DEFER_INIT"
+      ((e0.getObjValAs? String "LEAN_COV_FILE").toOption == some "/tmp/leannative-sim-cov/sim.cov" &&
+       (e0.getObjValAs? String "LEAN_COV_SITES").toOption == some "4321" &&
+       (e0.getObjVal? "LEAN_COV_DEFER_INIT").toOption.isNone)
+      s!"env0={e0.compress}"
+    check "explicit launch env overrides LEAN_COV_FILE while still forwarding LEAN_COV_SITES"
+      ((e1.getObjValAs? String "APP_FLAG").toOption == some "1" &&
+       (e1.getObjValAs? String "LEAN_COV_FILE").toOption == some "/override/custom.cov" &&
+       (e1.getObjValAs? String "LEAN_COV_SITES").toOption == some "4321" &&
+       (e1.getObjVal? "LEAN_COV_DEFER_INIT").toOption.isNone)
+      s!"env1={e1.compress}"
+  if ← (simDir / "journeys.json").pathExists then
+    let .ok (.arr jarr) := Json.parse (← IO.FS.readFile (simDir / "journeys.json"))
+      | check "simulator journeys.json is JSON array" false
+    if hj : 0 < jarr.size then
+      let steps := (jarr[0].getObjValAs? (Array Json) "steps").toOption.getD #[]
+      if hs : 1 < steps.size then
+        let a0 := (steps[0].getObjValAs? (Array String) "actions").toOption.getD #[]
+        let a1 := (steps[1].getObjValAs? (Array String) "actions").toOption.getD #[]
+        check "forwarded coverage env does not alter recorded launch action text"
+          (a0.contains "launch" && a1.contains "launch (2 env)")
+          s!"a0={a0}, a1={a1}"
+  check "passing simulator run writes SPEC.md alongside journeys.json without --spec"
+    (← (simDir / "SPEC.md").pathExists)
+  if ← (simDir / "SPEC.md").pathExists then
+    let simMd ← IO.FS.readFile (simDir / "SPEC.md")
+    check "simulator SPEC.md matches --wire --spec byte-for-byte" (simMd == wireMd)
+      s!"sim:\n{simMd}\nwire:\n{wireMd}"
+
+  -- 2. Relative LEAN_COV_FILE is resolved against host cwd for the simulator app
+  let relDir := dir / "sim-rel"
+  let (rcRel, envsRel) ← runWithMockDriver selfExe #["--run-sim-cov", relDir.toString] relDir #[
+    ("LEAN_COV_FILE", some "profiles/sim-rel.cov"),
+    ("LEAN_COV_SITES", some "99"),
+    ("LEANNATIVE_DRIVER", none)
+  ]
+  check "simulator run with relative LEAN_COV_FILE exits 0" (rcRel == 0)
+  if h : 0 < envsRel.size then
+    let p := (envsRel[0].getObjValAs? String "LEAN_COV_FILE").toOption.getD ""
+    check "relative LEAN_COV_FILE is absolutized for simulator launchEnvironment"
+      (p.startsWith "/" && p.endsWith "/profiles/sim-rel.cov")
+      s!"got {p}"
+
+  -- 3. --spec-out in simulator mode (both wire := none and wire := some with LEANNATIVE_DRIVER=xctest)
+  let outDir1 := dir / "sim-spec-out-1"
+  let outCopy1 := dir / "exported" / "SIM_SPEC_1.md"
+  let (rcOut1, _) ← runWithMockDriver selfExe
+    #["--run-sim-cov", "--spec-out", outCopy1.toString, outDir1.toString] outDir1
+    #[("LEANNATIVE_DRIVER", none)]
+  check "simulator-only --spec-out writes SPEC.md and target file matching --wire --spec"
+    (rcOut1 == 0 && (← (outDir1 / "SPEC.md").pathExists) && (← outCopy1.pathExists) &&
+     (← IO.FS.readFile outCopy1) == wireMd)
+
+  let outDir2 := dir / "sim-spec-out-2"
+  let outCopy2 := dir / "exported" / "SIM_SPEC_2.md"
+  let (rcOut2, _) ← runWithMockDriver selfExe
+    #["--run-sim-cov-wire", "--spec-out", outCopy2.toString, outDir2.toString] outDir2
+    #[("LEANNATIVE_DRIVER", some "xctest")]
+  check "LEANNATIVE_DRIVER=xctest with --spec-out stays in simulator mode even when wire is provided"
+    (rcOut2 == 0 && (← (outDir2 / "SPEC.md").pathExists) && (← outCopy2.pathExists) &&
+     (← IO.FS.readFile outCopy2) == wireMd)
+
+  -- 4. Failing simulator journey does not emit SPEC.md or overwrite --spec-out
+  let failDir := dir / "sim-fail"
+  let failCopy := dir / "exported" / "FAIL_SPEC.md"
+  let (rcFail, _) ← runWithMockDriver selfExe
+    #["--run-sim-fail", "--spec-out", failCopy.toString, failDir.toString] failDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "failing simulator journey exits non-zero and writes neither SPEC.md nor --spec-out"
+    (rcFail != 0 && !(← (failDir / "SPEC.md").pathExists) && !(← failCopy.pathExists))
+
+  IO.FS.removeDirAll dir
+
 end LeanNativeTest.English
 
 open LeanNativeTest.English in
@@ -607,9 +809,16 @@ def main (args : List String) : IO UInt32 := do
   | "--run-picker-scope" :: rest =>
     LeanNative.Journey.main [pickerScopingJourney] rest
       (wire := some (LeanNative.Journey.Wire.app testApp))
+  | "--run-sim-cov" :: rest =>
+    LeanNative.Journey.main [simCovJourney] rest
+  | "--run-sim-cov-wire" :: rest =>
+    LeanNative.Journey.main [simCovJourney] rest
+      (wire := some (LeanNative.Journey.Wire.app testApp))
+  | "--run-sim-fail" :: rest =>
+    LeanNative.Journey.main [simFailJourney] rest
   | ["--wire-app", port] =>
     LeanNative.Journey.main
-      [happyJourney, legacyJourney, mismatchJourney, stuckToggleOnJourney, stuckToggleOffJourney,
+      [simCovJourney, happyJourney, legacyJourney, mismatchJourney, stuckToggleOnJourney, stuckToggleOffJourney,
        hollowCheckpointJourney, pickerScopingJourney]
       ["--wire-app", port]
       (wire := some (LeanNative.Journey.Wire.app testApp))
@@ -618,7 +827,9 @@ def main (args : List String) : IO UInt32 := do
     testCollectWireTexts
     testFindInsidePickerScoping
     testAllIds
+    testEnvForwardingPure
     testWireAndSpec (← IO.appPath)
+    testSimulatorEnvAndSpec (← IO.appPath)
     let n ← failures.get
     IO.println (if n == 0 then "english-journey: all passed" else s!"english-journey: {n} FAILED")
     return if n == 0 then 0 else 1
