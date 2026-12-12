@@ -26,4 +26,6 @@ def manifest : Manifest where
                       ("art.fralex.leannative.nativedemo.work.*", .continued)]
   uiTests := some {}
 
-def main := manifest.main
+-- with its argument written out: LeanCov arms an executable's `main` when it stages the package, and armed, a
+-- point-free `def main := manifest.main` no longer has main's type
+def main (args : List String) : IO UInt32 := manifest.main args

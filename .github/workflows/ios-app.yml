@@ -2,11 +2,15 @@ name: LeanNative iOS app
 # Builds and tests a LeanNative app (README.md, "Continuous integration for an app") in a single sequential job:
 # checks out once, restores/builds the Lean packages once (main saves the cache; pull requests restore main's
 # without adding entries; the toolchain is installed by elan in half a minute), runs `prepare`, then runs all
-# `tests` (and optional `wire-journey`) at once in fail-fast order; builds the Debug iOS simulator app once and
-# checks it for Swift; runs UI tests/journeys on a throwaway simulator, generates `journey-media`, and runs
-# `after-ui`; then (with `release-builds`) builds Release for simulator (running `release-check` and
-# `test-mode-check` against the Debug app already built) and unsigned Release for device, publishes the
-# artifact when everything passed, and preserves evidence.
+# `tests` at once in fail-fast order; with `leancov`, stages instrumented copies of the app's packages and runs
+# its LeanCov suites; builds the Debug iOS simulator app once (from the instrumented copy, with `leancov`) and
+# checks it for Swift; runs the UI tests/journeys on a throwaway simulator, then each of `ui-runs` (another
+# device, other journeys) on a simulator of its own, checks each run's journeys (`journey-qa`, strict) and spec
+# (`journeys-spec`), generates `journey-media`, runs `after-ui`, and reports coverage (every LeanCov profile,
+# the suites' and the simulator runs', merged); then (with `release-builds`) builds Release for simulator
+# (running `release-check` and `test-mode-check` against the Debug app already built) and unsigned Release for
+# device, from the uninstrumented tree, checked to carry no LeanCov; publishes the artifact when everything
+# passed, and preserves evidence.
 #
 # Running in one job avoids repeating checkout, cache restore, `lake build`, `prepare`, and the Debug simulator
 # build across separate jobs, and eliminates cross-job runner contention on a single self-hosted Mac. A
@@ -121,13 +125,40 @@ on:
           (`journeys counting typing`) to run only those
         type: string
         default: ''
-      wire-journey:
+      journeys-spec:
         description: >-
-          The journeys executable (and journey names), run headless against the app itself
-          (framework/native/ci/wire-journeys, LEANNATIVE_DRIVER=wire) as one more line of `tests`, with
-          ui-before and ui-after as its hooks: evidence in wire-journeys/
+          The app's committed living specification (a path from the repository root, e.g.
+          LeanApp/JOURNEYS_SPEC.md): the job fails unless it equals the SPEC.md the passing ui-journey run wrote
         type: string
         default: ''
+      journey-qa:
+        description: >-
+          Audit each simulator run's journeys with framework/native/ci/journey-qa --backend heuristic
+          --require-png (and --require-video with journey-media): every checkpoint claim against the text Vision
+          reads in its screenshot, every step against its recorded actions, and the negative control
+        type: boolean
+        default: false
+      ui-runs:
+        description: >-
+          More simulator runs of the journeys after the first, on the same Debug build, one per line:
+          `<name> | <device type> | <journeys executable and names> | <spec path or empty>`, e.g.
+          `wide | iPad Pro 13-inch (M5) | journeys wide-window | LeanApp/JOURNEYS_SPEC_WIDE.md`. Each runs with
+          ui-before and ui-after, its evidence in <name>/, checked like the first (journey-qa, its spec) and
+          measured with leancov; journey-media publishes the first run only
+        type: string
+        default: ''
+      leancov:
+        description: >-
+          A LeanCov release (e.g. v0.6.0; framework/native/ci/install-leancov lists those it can check): with it,
+          leancov-config's packages are staged instrumented, its suites run, the Debug simulator build and
+          every simulator run measure the app, and one merged report goes to the job summary and the evidence;
+          the Release builds stay uninstrumented and are checked for it (framework/native/ci/leancov)
+        type: string
+        default: ''
+      leancov-config:
+        description: The app's leancov.toml (LeanCov's format), from the repository root
+        type: string
+        default: leancov.toml
       journey-media:
         description: >-
           A directory for the UI journeys' media and provenance (framework/native/ci/journey-media), made once
@@ -289,27 +320,76 @@ jobs:
         run: bash -c "$COMMAND" 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/prepare.log" .
 
       - name: Tests, all at once
-        if: inputs.tests != '' || inputs.wire-journey != ''
+        if: inputs.tests != ''
         env:
           TESTS: ${{ inputs.tests }}
-          WIRE_JOURNEY: ${{ inputs.wire-journey }}
-          UI_BEFORE: ${{ inputs.ui-before }}
-          UI_AFTER: ${{ inputs.ui-after }}
         run: |
           set -euo pipefail
-          # the headless journeys are one more line, so they run alongside the rest
-          if [ -n "$WIRE_JOURNEY" ]; then
-            TESTS+=$'\n'". \$LEANNATIVE_CI/wire-journeys $WIRE_JOURNEY"
-          fi
-          export TESTS
           "$LEANNATIVE_CI/run-tests"
+
+      # LeanCov, at the release asked for and checked against its checksum, and the instrumented copies' cache key:
+      # the Lean builds' key with the release and the config in it
+      - name: LeanCov, installed
+        id: leancov
+        if: inputs.leancov != ''
+        env:
+          LEANCOV_VERSION: ${{ inputs.leancov }}
+          CONFIG: ${{ inputs.leancov-config }}
+          LEAN_KEY: ${{ steps.key.outputs.key }}
+          RUNS_ON: ${{ inputs.runs-on }}
+        run: |
+          set -euo pipefail
+          LEANCOV_ROOT="$("$LEANNATIVE_CI/install-leancov" "$LEANCOV_VERSION")"
+          "$LEANCOV_ROOT/bin/leancov" --version
+          {
+            echo "LEANCOV_ROOT=$LEANCOV_ROOT"
+            echo "LEANCOV_CONFIG=$PWD/$CONFIG"
+            "$LEANNATIVE_CI/leancov" env "$CONFIG" "$APP_DIR"
+          } >> "$GITHUB_ENV"
+          config_hash=$(shasum -a 256 "$CONFIG" | cut -c1-12)
+          {
+            echo "key=leancov-$LEANCOV_VERSION-$config_hash-${LEAN_KEY#leannative-}"
+            echo 'restore-keys<<KEYS'; echo "leancov-$LEANCOV_VERSION-$config_hash-${LEAN_KEY#leannative-}" | sed 's/-[^-]*$/-/'
+            echo "leancov-$LEANCOV_VERSION-$config_hash-$RUNS_ON-"; echo KEYS
+            echo 'paths<<PATHS'; "$LEANNATIVE_CI/leancov" cache-paths "$CONFIG"; echo PATHS
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the instrumented builds
+        id: leancov-cache
+        if: inputs.leancov != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.leancov.outputs.paths }}
+          key: ${{ steps.leancov.outputs.key }}
+          restore-keys: ${{ steps.leancov.outputs.restore-keys }}
+
+      # The app's packages staged instrumented beside it (LeanCov writes them under the config's `out`), and its
+      # LeanCov suites run there, each into a profile of its own (framework/native/ci/leancov)
+      - name: LeanCov, the instrumented copies and the suites
+        if: inputs.leancov != ''
+        run: |
+          set -euo pipefail
+          "$LEANNATIVE_CI/leancov" stage "$LEANCOV_CONFIG" \
+            2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/leancov-stage.log" 'Staged|Instrumented|Building|Running|✓|✗|error|failed'
 
       - name: The simulator build, Debug
         run: |
           set -euo pipefail
           export DERIVED_DATA="$CI_RESULTS/DerivedData"
+          if [ -n "${LEANCOV_APP:-}" ]; then
+            # the instrumented copy, with the app's own ios directory; its generated sources kept apart
+            export IOS_DIR="${IOS_DIR:-$PWD/$APP_DIR/ios}" APP_DIR="$LEANCOV_APP" OUT="$RUNNER_TEMP/leancov-ios"
+          fi
           BUILD_LOG="$CI_RESULTS/Debug-iossim.log" "$LEANNATIVE_CI/build-ios" Debug iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Debug-iossim.log" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+
+      # as the Lean builds' cache: main saves, a pull request restores main's
+      - name: Save the instrumented builds
+        if: inputs.leancov != '' && github.event_name != 'pull_request' && steps.leancov-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.leancov.outputs.paths }}
+          key: ${{ steps.leancov.outputs.key }}
 
       - name: UI tests
         if: inputs.ui-tests
@@ -330,8 +410,59 @@ jobs:
             UI_JOURNEY="$(cd "$APP_DIR" && pwd)/.lake/build/bin/$exe$names"
             export UI_JOURNEY
           fi
+          if [ -n "${LEANCOV_CONFIG:-}" ]; then
+            while IFS= read -r line; do export "${line?}"; done < <("$LEANNATIVE_CI/leancov" sim-env "$LEANCOV_CONFIG" "sim-$UI_NAME")
+          fi
           # shellcheck disable=SC2086 # UI_ARGS are words
           DERIVED_DATA="$CI_RESULTS/DerivedData" UI_OUT="$CI_RESULTS/$UI_NAME" "$LEANNATIVE_CI/ui-tests" $UI_ARGS
+          if [ -n "${LEAN_COV_FILE:-}" ] && [ -n "$JOURNEY_EXE" ] && [ ! -s "$LEAN_COV_FILE" ]; then
+            echo "::error::the instrumented app wrote no coverage to $LEAN_COV_FILE"; exit 1
+          fi
+
+      - name: More simulator runs
+        if: inputs.ui-tests && inputs.ui-runs != ''
+        env:
+          UI_RUNS: ${{ inputs.ui-runs }}
+          UI_BEFORE: ${{ inputs.ui-before }}
+          UI_AFTER: ${{ inputs.ui-after }}
+          JOURNEY_QA: ${{ inputs.journey-qa }}
+          UI_PREPARED: '1'
+        run: |
+          set -euo pipefail
+          trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
+          while IFS='|' read -r name device journeys spec; do
+            name="$(trim "$name")"; device="$(trim "$device")"; journeys="$(trim "$journeys")"; spec="$(trim "${spec:-}")"
+            [ -n "$name" ] || continue
+            [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::ui-runs: run name '$name': letters, digits, '.', '_', '-'"; exit 1; }
+            [ -n "$device" ] && [ -n "$journeys" ] || { echo "::error::ui-runs: '$name' needs a device type and journeys"; exit 1; }
+            exe=${journeys%% *}; names=${journeys#"$exe"}
+            (cd "$APP_DIR" && lake build "$exe")
+            echo "::group::$name: $journeys on $device"
+            (
+              export UI_NAME="$name" UI_DEVICE_TYPE="$device" UI_OUT="$CI_RESULTS/$name" DERIVED_DATA="$CI_RESULTS/DerivedData"
+              UI_JOURNEY="$(cd "$APP_DIR" && pwd)/.lake/build/bin/$exe$names"
+              export UI_JOURNEY
+              if [ -n "${LEANCOV_CONFIG:-}" ]; then
+                while IFS= read -r line; do export "${line?}"; done < <("$LEANNATIVE_CI/leancov" sim-env "$LEANCOV_CONFIG" "sim-$name")
+              fi
+              "$LEANNATIVE_CI/ui-tests"
+              if [ -n "${LEAN_COV_FILE:-}" ] && [ ! -s "$LEAN_COV_FILE" ]; then
+                echo "::error::the instrumented app wrote no coverage to $LEAN_COV_FILE"; exit 1
+              fi
+            )
+            echo "::endgroup::"
+            if [ "$JOURNEY_QA" = true ]; then
+              "$LEANNATIVE_CI/journey-qa" "$CI_RESULTS/$name" --backend heuristic --require-png \
+                --report "$CI_RESULTS/$name/journey-qa-report.json"
+            fi
+            if [ -n "$spec" ]; then
+              if ! diff -u "$spec" "$CI_RESULTS/$name/SPEC.md"; then
+                echo "::error file=$spec::$spec is not what the '$name' journeys did: regenerate it from a passing run's SPEC.md"
+                exit 1
+              fi
+              echo "$spec is up to date"
+            fi
+          done <<< "$UI_RUNS"
 
       - name: The journeys' media
         if: inputs.ui-tests && inputs.journey-media != ''
@@ -355,12 +486,51 @@ jobs:
           # shellcheck disable=SC2086 # MEDIA_ARGS are words
           "$LEANNATIVE_CI/journey-media" "$CI_RESULTS/$UI_NAME" "$MEDIA" $MEDIA_ARGS
 
+      - name: The journeys checked (journey-qa) and the spec
+        if: inputs.ui-tests && (inputs.journey-qa || inputs.journeys-spec != '')
+        env:
+          UI_NAME: ${{ inputs.ui-name }}
+          JOURNEY_QA: ${{ inputs.journey-qa }}
+          SPEC: ${{ inputs.journeys-spec }}
+          WITH_VIDEO: ${{ inputs.journey-media != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$JOURNEY_QA" = true ]; then
+            video=()
+            [ "$WITH_VIDEO" = true ] && video=(--require-video)
+            "$LEANNATIVE_CI/journey-qa" "$CI_RESULTS/$UI_NAME" --backend heuristic --require-png ${video[@]+"${video[@]}"} \
+              --report "$CI_RESULTS/$UI_NAME/journey-qa-report.json"
+          fi
+          if [ -n "$SPEC" ]; then
+            if ! diff -u "$SPEC" "$CI_RESULTS/$UI_NAME/SPEC.md"; then
+              echo "::error file=$SPEC::$SPEC is not what the journeys did: regenerate it from a passing run's SPEC.md"
+              exit 1
+            fi
+            echo "$SPEC is up to date"
+          fi
+
       - name: After the UI tests
         if: inputs.ui-tests && inputs.after-ui != ''
         env:
           COMMAND: ${{ inputs.after-ui }}
           UI_NAME: ${{ inputs.ui-name }}
         run: bash -c "$COMMAND" 2>&1 | "$LEANNATIVE_CI/progress" "$CI_RESULTS/after-ui.log" .
+
+      # every profile (the suites', each simulator run's) merged; also after a failure, for what did run
+      - name: LeanCov, the report
+        if: ${{ !cancelled() && inputs.leancov != '' }}
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LEANCOV_CONFIG:-}" ] || ! ls "${LEANCOV_PROFILES:-/nonexistent}"/*.cov >/dev/null 2>&1; then
+            echo "no LeanCov profiles: nothing ran instrumented"; exit 0
+          fi
+          diff_args=()
+          if [ -n "$BASE_REF" ] && git fetch --no-tags --depth=1 origin "${BASE_REF#origin/}" >/dev/null 2>&1; then
+            diff_args=(--git-diff "$BASE_REF")
+          fi
+          "$LEANNATIVE_CI/leancov" report "$LEANCOV_CONFIG" ${diff_args[@]+"${diff_args[@]}"}
 
       - name: The simulator build, Release (and checks against Debug)
         if: inputs.release-builds
@@ -376,6 +546,9 @@ jobs:
           P="$DERIVED_DATA/Build/Products"
           BUILD_LOG="$CI_RESULTS/Release-iossim.log" "$LEANNATIVE_CI/build-ios" Release iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$P/Release-iphonesimulator/$SCHEME.app"
+          if [ -n "${LEANCOV_CONFIG:-}" ]; then
+            "$LEANNATIVE_CI/leancov" check-clean "$P/Release-iphonesimulator/$SCHEME.app"
+          fi
           if [ -n "$RELEASE_CHECK" ]; then
             $RELEASE_CHECK "$P/Release-iphonesimulator/$SCHEME.app" "$P/Debug-iphonesimulator/$SCHEME.app"
           fi
@@ -390,6 +563,9 @@ jobs:
           export DERIVED_DATA="$CI_RESULTS/DerivedData"
           BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+          if [ -n "${LEANCOV_CONFIG:-}" ]; then
+            "$LEANNATIVE_CI/leancov" check-clean "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+          fi
 
       - name: Publish
         if: success() && inputs.publish-name != ''
