@@ -67,6 +67,7 @@ claims with executable UI steps. Existing `⟨"name", do ...⟩` journeys remain
 | `seeNo target` | Auto-polls until a visible text substring (or explicit `Find`) is absent |
 | `isEnabled target` / `isDisabled target` | Auto-polls control state until present and enabled (or disabled) |
 | `checkpoint "name" "Visual QA claim"` | Calls `shot name` (`<name>.png` on Simulator, `<name>.wire.json` + `visibleTexts` headless) and attaches `{ name, claim, atMs, step }` to `journeys.json` while keeping `"screenshots"` compatible with `export-evidence` |
+| `themedCheckpoint "name" "Visual QA claim"` | `checkpoint`, then on a Simulator one more screenshot of the same screen in the other appearance (`<name>-dark`, or `<name>-light` on a dark simulator), taken on the simulator `LEANNATIVE_SIMULATOR_UDID` names (`ui-tests` sets it) and put back afterwards; it fails if that variable is unset rather than change whichever simulator is booted. Headless it is `checkpoint` alone, so `SPEC.md` and the claims `journey-qa` judges are the same on both drivers |
 
 Standard `LeanNative.Journey` primitives (`launch`, `activate`, `home`, `failNext`, `log`, `expect`, `expectEq`)
 compose freely inside `step` blocks, as do pure Lean expressions over the app's own `update`.
@@ -130,6 +131,82 @@ open Simple.Journeys in
 def main (args : List String) : IO UInt32 :=
   LeanNative.Journey.main [tour] args (wire := some (LeanNative.Journey.Wire.app Simple.app))
 ```
+
+## Writing an app's journeys: few, long, and the same on both drivers
+
+These are the lessons of moving a real app's suite to the English DSL (winnowwallet/winnow-lean #176 and #177, a
+Bitcoin wallet with a regtest node behind it). They are what this repository's examples now do.
+
+**Few, long journeys.** A journey is a person's story through the app, not one feature per test: winnow went from
+28 journeys to 5, each a sequence of `step` blocks that carries the state one step leaves into the next (a wallet
+funded in step 1 is the one that pays in step 2). Each launch, each fixture start, and on a Simulator each
+relaunch and settle is paid once per journey, so fewer journeys is most of the speed. native-demo here went from 9
+journeys to 2, bluetooth-auth from 2 to 1 (a relaunch inside a journey is a `launch` step, not a new journey).
+
+**The same journey on both drivers.** Every journey runs unchanged headless (`wire-journeys`: the app's own
+`update` and `view` in a child process, with whatever real services the app needs) and on the Simulator
+(`ui-tests` with `UI_JOURNEY`). Do not branch on `headless` to skip work on one of them: a step that cannot run on
+both does not belong in a journey. The run's `SPEC.md` is then the same from either driver, which CI checks.
+
+**Protocol-only coverage goes to unit suites.** What a journey would only check through the headless shell (a
+capability made to fail with `failNext`, a driver's refusal timings, a parser, a wire format) is faster and more
+precise as a test of its own. native-demo's headless-only `failNext` journey is now part of
+`LeanNativeTest/English.lean`; winnow moved six journey modules' coverage into its records, backend and IO suites.
+When you drop a journey, say in the pull request where each behaviour it covered is still tested.
+
+**One shared fixture.** `ui-tests` and `wire-journeys` take the same `UI_BEFORE` / `UI_AFTER` hooks and pass the
+`KEY=VALUE` lines the hook leaves in `<UI_OUT>/test-env` to the journeys, so one fixture script serves both
+drivers. Start the expensive part once and let every suite attach to it: winnow's `scripts/ui-fixture` reuses one
+regtest `bitcoind` (named by an environment variable) for its regtest suites and its headless journeys instead of
+one node per suite.
+
+**Direct finders where the target is known.** A plain `String` target is resolved among several candidates
+(`click "Send"` tries `Find.button` then `Find.id`; `see "Fee" is …` tries `Find.labeled`, `Find.field` and
+`Find.id`), and each candidate it checks is one more round trip to XCTest's driver. When you know what the control is, say
+so: `click (Find.button "Send")`, `see (Find.labeled "Fee") is "1 sat/vB"`. The recorded action still names the
+visible label (`click the button Send`), which is what `journey-qa` matches step claims against. Lean cannot infer
+`.button` through the DSL's target classes, so write `Find.button` in full, or give it a short name in the app's
+journeys (winnow's `btn` and `lbl`).
+
+**What the screenshot shows is what the claim is about.** A headless snapshot holds the whole view tree; a
+Simulator screenshot holds what fits on the screen. Before a `checkpoint` whose claim quotes text below the fold,
+`scrollTo` it (bluetooth-auth scrolls to 'Forget' before `bluetooth-auth-remembered`). `journey-qa --require-png`
+reads the PNG with Vision OCR and fails the run when it is not there.
+
+**Appearance variants without touching other simulators.** `themedCheckpoint` takes the dark (or light) variant on
+the simulator `ui-tests` chose, by `LEANNATIVE_SIMULATOR_UDID`, so journeys running on other simulators of the same
+Mac are left alone. Use it for the few screens whose look you want in both appearances.
+
+**A committed spec, checked.** Commit the `--spec` output beside the app (these examples keep
+`examples/<example>/JOURNEYS_SPEC.md`) and have CI diff the run's `SPEC.md` against it, headless and after the
+Simulator run:
+
+```bash
+APP_DIR=examples/simple framework/native/ci/wire-journeys journeys --spec --spec-out "$PWD/examples/simple/JOURNEYS_SPEC.md"
+```
+
+**Strict audit on both runs.** Run `journey-qa --backend heuristic` on the headless bundle and
+`journey-qa --backend heuristic --require-png` on the Simulator's, and never pass `--allow-unjudged`: a claim the
+rules cannot judge is a claim to rewrite (quote the on-screen text it is about, and keep negations such as
+"missing" or "not" out of the unquoted words).
+
+**Remove what nothing uses.** End-to-end flags and fault hooks kept "just in case" are code paths the journeys do
+not run; winnow removed its `Faults.check` hooks and seven unused `WINNOW_E2E_*` flags.
+
+**One sequential CI job.** Check out once, build the Lean once, build the Debug Simulator app once and reuse it
+(`UI_PREPARED=1` with the same `DERIVED_DATA`) for the UI tests and the journeys, then media and release checks, in
+one job rather than parallel jobs or shards that each repeat the checkout and builds and queue for runners.
+GitHub runs at most five macOS jobs at a time for an organization. A job that must run on a different runner
+stays separate: this repository's `ui-catalyst` drives the runner's own mouse and keyboard, so it stays on
+GitHub's runner while `check` may run on a self-hosted Mac.
+
+What winnow measured (winnow-lean #177's description, before on its #175 CI run):
+
+| Suite | Before | After |
+|---|---|---|
+| Headless journeys | 28 journeys, 6 min 53 s | 5 journeys, 69–82 s |
+| Regtest suites and headless journeys | one `bitcoind` per suite (`app / lean` job 9 min 24 s) | one shared `bitcoind`, 4 min 24 s |
+| Simulator journeys | 14 journeys on 3 shards: 14 min 54 s of XCTest, 28 min 50 s of runner time, 24 min 07 s wall | 5 journeys in one job: 10 min 20 s of XCTest, 11 min 06 s wall |
 
 ## Four outputs from one journey
 
@@ -269,7 +346,9 @@ The framework's own checks (`make check`, `cd framework/lean && lake test`) run:
 
 - `LeanNativeTest/English.lean`: verifies `Render.lean` and `Grammar.lean` VoiceOver Objective-C output,
   `Html.allIds`, `slugify`, visible-English selectors, idempotent toggles, `Find.inside` duplicate-row
-  disambiguation, `--spec` / `--spec-out` byte identity, and step-prefixed failure diagnostics.
+  disambiguation, `--spec` / `--spec-out` byte identity, step-prefixed failure diagnostics, `themedCheckpoint`
+  (headless, light and dark simulators against a stand-in `simctl`, and no `LEANNATIVE_SIMULATOR_UDID`),
+  `failNext` against a small Keychain app, and refused steps.
 - `framework/scripts/tests/test_journey_qa.py`: verifies `journey-qa` pass cases, structural and claim failures,
   hollow-step rejection, and negative-control enforcement against both honest and rubber-stamp external judges.
 - `framework/scripts/tests/test_journey_qa_falsified.py`: falsifies a passing three-screen bundle one way at a

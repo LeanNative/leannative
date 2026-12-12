@@ -1,146 +1,130 @@
 import LeanNative.Journey
 import LeanNative.Journey.Wire
+import LeanNative.Journey.English
 import NativeDemo.App
 
 /-! # native-demo's journeys: the test kit's driver from Lean on the host
 
 The same app as ios/UITests/NativeDemoUITests.m (the kit's own tests, in Objective-C), driven instead by
-`LeanNative.Journey`: each step a command to LNDriver, each check here, against the app's own `update`.
+`LeanNative.Journey.English` in the words on screen: two long journeys, one per kind of screen, that run the same
+headless and on a simulator, each check against the app's own `update`.
 
     APP_DIR=examples/native-demo APP_ROOT=NativeDemo SCHEME=NativeDemo \
       UI_JOURNEY="$PWD/examples/native-demo/.lake/build/bin/journeys" framework/native/ci/ui-tests
 
 or, with no simulator, against the app itself (LeanNative.Journey.Wire):
 
-    LEANNATIVE_DRIVER=wire examples/native-demo/.lake/build/bin/journeys <evidence directory> -/
+    APP_DIR=examples/native-demo framework/native/ci/wire-journeys journeys
+
+What only the headless shell can do (a capability made to fail, `failNext`) is in the framework's own tests
+(`LeanNativeTest/English.lean`), not here. `JOURNEYS_SPEC.md` beside the package is the journeys' `--spec`; CI
+checks it is current. -/
 
 namespace NativeDemo.Journeys
-open LeanNative LeanNative.Journey
+open LeanNative LeanNative.Journey LeanNative.Journey.English
 
-/-- Two taps of +1, and the count the app's own `update` gives for them. -/
-def counting : Journey := ⟨"counting", do
-  launch
-  let start := app.init
-  expectEq "the count at launch" (← text "count") s!"Count: {start.count}"
-  tap "inc"; tap "inc"
-  let after := [Msg.inc, .inc].foldl (fun m msg => update msg m) start
-  waitUntil 5 s!"the count reaches {after.count}" do return (← text "count") == s!"Count: {after.count}"⟩
+/-- The Demo tab: counting against the model, typing, text patterns, refused steps, and the Home button. -/
+def demo : Journey :=
+  journey "Counting, typing, text patterns, refused steps and the Home button on the Demo tab"
+    "A person counts with '+1' as the Lean model does, types names into the greeting, finds the count and the caption by pattern, is refused a missing control and a disabled one, and sends the app to the background and back."
+    (slug := "demo")
+  where
+    step "Launching shows 'Count: 0' and 'Nobody yet'" do
+      launch
+      see s!"Count: {app.init.count}"
+      see "Nobody yet"
+      checkpoint "journey-demo" "The Demo tab reads 'Count: 0' and 'Nobody yet'"
 
-/-- Typing replaces the field's text, and an empty replacement clears it. -/
-def typing : Journey := ⟨"typing", do
-  launch
-  for (name, greeting) in [("Ada", "Hello, Ada"), ("Grace Hopper", "Hello, Grace Hopper"), ("", "Nobody yet")] do
-    type "name" name
-    waitUntil 5 s!"the greeting {greeting}" do return (← text "greeting") == greeting⟩
+    step "Tapping '+1' twice gives the count the app's own update gives: 'Count: 2'" do
+      click (Find.button "+1") (times := 2)
+      let after := [Msg.inc, .inc].foldl (fun m msg => update msg m) app.init
+      see s!"Count: {after.count}"
+      expectEq "the model's count" after.count 2
 
-/-- A step that cannot be done fails with the driver's reason, and nothing is tapped: a missing control, and
-`Start` once the ticker runs (the view gives it no action, the shell disables it). Headless, where nothing is
-slow, the two refusals are waited out for half a second each (in a simulator, the kit's 20 s and 15 s). -/
-def refusals : Journey := ⟨"refusals", do
-  launch [("LEANNATIVE_WIRE_APPEAR_TIMEOUT", "0.5"), ("LEANNATIVE_WIRE_ENABLED_TIMEOUT", "0.5")]
-  let refused (step : UI Unit) : UI (Option String) := do
-    try step; return none catch e => return some (toString e)
-  let some why ← refused (tap "noSuchControl") | failure "tapping a missing control succeeded"
-  log s!"missing control: {why}"
-  expectGone "noSuchControl"
-  tap "startTicks"
-  waitUntil 5 "Start is disabled while ticking" do return !(← state "startTicks").enabled
-  let some why ← refused (tap "startTicks") | failure "tapping the disabled Start succeeded"
-  log s!"disabled control: {why}"
-  expectEq "the count" (← text "count") "Count: 0"⟩
+    step "Typing replaces the name: 'Hello, Ada', then 'Hello, Grace Hopper', and an empty name is 'Nobody yet'" do
+      for (name, greeting) in [("Ada", "Hello, Ada"), ("Grace Hopper", "Hello, Grace Hopper"), ("", "Nobody yet")] do
+        enter name into "Name"
+        see greeting
 
-/-- The last probe is below the fold on a phone: `scrollTo` brings it into view, `tap` taps it; its answer is
-logged. -/
-def scrolling : Journey := ⟨"scrolling", do
-  launch
-  tap (.tab "Probes")
-  expect (← scrollTo "probe-15") "the last probe cannot be scrolled into view"
-  tap "probe-15"
-  waitFor (.text "^(asking: )?HTTP bad proxy") 10⟩
+    step "Patterns: 'Count: 12' has two digits, and the caption ends in 'inside the iOS app.'" do
+      let twoOrThreeDigits := Find.text "^Count: \\d{2,3}$"
+      expect (!(← exists? twoOrThreeDigits)) "Count: 2 matched two or three digits"
+      click (Find.button "+1") (times := 10)
+      see "Count: 12"
+      expectEq "the count, found by its pattern" (← text twoOrThreeDigits) "Count: 12"
+      expectEq "the count's digits" (digits (← text twoOrThreeDigits)) (some 12)
+      expectEq "a caption's digits" (digits (← text (.text "^This screen is Lean"))) none
+      expectEq "the caption ending in a full stop" (← text (.text "inside the iOS app\\.$"))
+        "This screen is Lean compiled to C, running inside the iOS app."
+      expect (!(← exists? (.text "compiled to C\\."))) "an escaped full stop matched the comma after C"
+      see "inside the iOS app."
 
-/-- Headless, a capability made to fail (`failNext`): the next `keychain.get` answers as a locked device's does
-(`errSecInteractionNotAllowed`, -25308), and the one after is the shell's own again (no such item, -25300); a
-failure kept for requests with an argument (`when`) waits for one (the sync item's read), passed over by the local
-reads before it. In a simulator the shell is the real one: the journey says so and does nothing. -/
-def failures : Journey := ⟨"failures", do
-  unless ← headless do
-    log "capabilities fail only headless"
-    return
-  launch
-  tap (.tab "Probes")
-  -- the sync item's read is not the local one's: it takes nothing of a failure meant for the local item
-  failNext "keychain.get" (when := [("synchronizable", "*")])
-  failNext "keychain.get"
-  tap (.button "Keychain local get")
-  waitFor (.text "^Keychain local get: .*-25308") 5
-  tap (.button "Keychain local get")
-  waitFor (.text "^Keychain local get: .*-25300") 5
-  tap (.button "Keychain sync get")
-  waitFor (.text "^Keychain sync get: .*-25308") 5⟩
+    -- headless, where nothing is slow, each refusal is waited out for half a second (in a simulator, the kit's
+    -- 20 s and 15 s)
+    step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do
+      launch [("LEANNATIVE_WIRE_APPEAR_TIMEOUT", "0.5"), ("LEANNATIVE_WIRE_ENABLED_TIMEOUT", "0.5")]
+      let refused (body : UI Unit) : UI (Option String) := do
+        try body; return none catch e => return some (toString e)
+      let some why ← refused (tap (Find.id "noSuchControl")) | failure "tapping a missing control succeeded"
+      log s!"missing control: {why}"
+      seeNo (Find.id "noSuchControl")
+      click (Find.button "Start")
+      isDisabled (Find.button "Start")
+      let some why ← refused (tap (Find.button "Start")) | failure "tapping the disabled Start succeeded"
+      log s!"disabled control: {why}"
+      see "Count: 0"
 
-/-- Text patterns as journeys write them: a class with a count (`\d{2,3}`), an escaped metacharacter (`\.`), and
-`Find.beginning`, which escapes its text: a probe's label has parentheses, which unescaped are a group. -/
-def patterns : Journey := ⟨"patterns", do
-  launch
-  let twoOrThreeDigits := Find.text "^Count: \\d{2,3}$"
-  waitFor "count"
-  expect (!(← exists? twoOrThreeDigits)) "Count: 0 matched two or three digits"
-  tap "inc" (times := 12)
-  waitFor twoOrThreeDigits 5
-  expectEq "the count, found by its pattern" (← text twoOrThreeDigits) "Count: 12"
-  expectEq "the count's digits" (digits (← text "count")) (some 12)
-  expectEq "a caption's digits" (digits (← text (.text "^This screen is Lean"))) none
-  expectEq "the caption ending in a full stop" (← text (.text "inside the iOS app\\.$")) "This screen is Lean compiled to C, running inside the iOS app."
-  expect (!(← exists? (.text "compiled to C\\."))) "an escaped full stop matched the comma after C"
-  tap (.tab "Probes")
-  expectEq "the probe its label begins" (← text (Find.beginning "Complete (none pending)")) "Complete (none pending)"
-  expect (!(← exists? (.text "^Complete (none pending)"))) "the label matched with its parentheses read as a group"⟩
+    step "The Home button and back: the log says 'went to the background' and 'back in the foreground'" do
+      seeNo "went to the background"
+      home
+      activate
+      see "went to the background"
+      see "back in the foreground"
 
-/-- The Widgets tab by its buttons' labels (`Find.button`, `Find.alert`): the sheet opened and closed, the alert
-shown and answered. Then the Copies stepper held down (`press`): held, a half repeats to the stepper's end, so one
-press takes Copies from 1 to 5 and one from 5 back to 1; a tap would take one step. -/
-def widgets : Journey := ⟨"widgets", do
-  launch
-  tap (.tab "Widgets")
-  let inSheet := Find.text "^Swipe down or tap Close\\.$"
-  expect (← scrollTo (.button "Open sheet")) "Open sheet cannot be scrolled into view"
-  tap (.button "Open sheet")
-  waitFor inSheet 10
-  tap (.button "Close")
-  expectGone inSheet 10
-  tap (.button "Alert")
-  waitFor (.alert "OK") 10
-  tap (.alert "OK")
-  expectGone (.alert "OK") 10
-  expect (← scrollTo "copies") "the Copies stepper cannot be scrolled into view"
-  expectEq "Copies at launch" (← text "copiesValue") s!"{app.init.copies}"
-  press "copies-Increment" 3
-  waitUntil 5 "Copies reaches 5" do return (← text "copiesValue") == "5"
-  press "copies-Decrement" 3
-  waitUntil 5 "Copies is back to 1" do return (← text "copiesValue") == "1"⟩
+/-- The Widgets tab by its buttons' labels: the sheet opened and closed, the alert shown and answered, and the
+Copies stepper held down (held, a half repeats to the stepper's end, so one press takes Copies from 1 to 5 and one
+from 5 back to 1; a tap would take one step). Then the Probes tab: a probe below the fold, tapped and answered. -/
+def widgets : Journey :=
+  journey "The sheet, the alert, the Copies stepper, and a probe below the fold"
+    "A person opens and closes the sheet, answers the alert, holds the Copies stepper up to 5 and back to 1, then scrolls the Probes tab to its last probe and asks it."
+    (slug := "widgets")
+  where
+    step "The Widgets tab shows 'Fee priority' and 'Copies'" do
+      launch
+      click (Find.tab "Widgets")
+      see (Find.labeled "Fee priority") is (["Low", "Medium", "High"][app.init.fee]!)
+      see (Find.labeled "Copies") is s!"{app.init.copies}"
+      themedCheckpoint "journey-widgets" "The Widgets tab shows 'Fee priority' and 'Copies'"
 
-/-- The Home button and back (`home`, `activate`): the app logs going to the background and coming back from it,
-on the Demo tab. -/
-def background : Journey := ⟨"background", do
-  launch
-  waitFor "count"
-  expect (← gone? (.text "^went to the background$")) "the background is logged before the app went there"
-  home
-  activate
-  waitFor (.text "^went to the background$") 10
-  waitFor (.text "^back in the foreground$") 10⟩
+    step "'Open sheet' shows 'Swipe down or tap Close.' until 'Close'" do
+      click (Find.button "Open sheet")
+      see "Swipe down or tap Close."
+      click (Find.button "Close")
+      seeNo "Swipe down or tap Close."
 
-/-- Screenshots, written to the evidence directory's screenshots/ and attached to the test. -/
-def screenshots : Journey := ⟨"screenshots", do
-  launch
-  waitFor "count"
-  shot "journey-demo"
-  tap (.tab "Widgets")
-  shot "journey-widgets"⟩
+    step "'Alert' shows 'An alert' until its 'OK'" do
+      click (Find.button "Alert")
+      see "An alert"
+      click (Find.alert "OK")
+      seeNo (Find.alert "OK")
+
+    step "Holding the stepper's halves takes 'Copies' to '5' and back to '1'" do
+      expect (← scrollTo (Find.id "copies")) "the Copies stepper cannot be scrolled into view"
+      press (.id "copies-Increment") 3
+      see (Find.labeled "Copies") is "5"
+      press (.id "copies-Decrement") 3
+      see (Find.labeled "Copies") is "1"
+
+    step "The last probe, 'Push complete (the first notice)', is scrolled to, tapped and answered" do
+      click (Find.tab "Probes")
+      expectEq "the probe its label begins" (← text (Find.beginning "Complete (none pending)")) "Complete (none pending)"
+      expect (!(← exists? (.text "^Complete (none pending)"))) "the label matched with its parentheses read as a group"
+      click (Find.button "Push complete (the first notice)")
+      see "asking: Push complete (the first notice)"
+      see "Push complete (the first notice): "
 
 end NativeDemo.Journeys
 
 open NativeDemo.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [counting, typing, refusals, scrolling, failures, patterns, widgets, background, screenshots] args
-    (wire := some (LeanNative.Journey.Wire.app NativeDemo.app))
+  LeanNative.Journey.main [demo, widgets] args (wire := some (LeanNative.Journey.Wire.app NativeDemo.app))

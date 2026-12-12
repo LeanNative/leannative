@@ -160,6 +160,76 @@ def pickerScopingJourney : Journey :=
       tap (.button "Fast")
       see "Selected fee" is "Fast"
 
+/-- `themedCheckpoint` with a stand-in for `xcrun simctl`: each call's arguments go to the file
+`ENGLISH_TEST_SIMCTL_LOG` names, one line each, and the appearance it reports is `ENGLISH_TEST_APPEARANCE`'s
+(default `light`). -/
+def fakeSimctl (args : Array String) : IO String := do
+  if let some path ← IO.getEnv "ENGLISH_TEST_SIMCTL_LOG" then
+    let h ← IO.FS.Handle.mk path .append
+    h.putStrLn (" ".intercalate args.toList)
+  if args.size == 3 then return (← IO.getEnv "ENGLISH_TEST_APPEARANCE").getD "light"
+  return ""
+
+def themedJourney : Journey :=
+  journey "Themed checkpoint" (slug := "themed") where
+    step "Launching shows 'Window spend' in both appearances" do
+      launch
+      see "Window spend"
+      themedCheckpointWith fakeSimctl "01-themed" "Screen shows 'Window spend'" (settle := 0)
+
+/-! ## A capability made to fail headless (`failNext`), against an app that asks the Keychain -/
+
+inductive KeychainMsg where
+  | read (sync : Bool)
+  | got (line : String)
+
+/-- Two buttons that read one Keychain item, locally or synchronizable, and a line with the shell's answer. -/
+def keychainApp : Native.App String KeychainMsg Bool String :=
+  { init := "Nothing read"
+    update := fun msg m => match msg with
+      | .got line => line
+      | .read _ => m
+    view := fun line => .screen "Keychain" none
+      [ .col [ .button "Local get" .plain (some (.read false)), .button "Sync get" .plain (some (.read true))
+             , .text line .body ] ]
+    cmds := fun msg _ => match msg with
+      | .read sync => [sync]
+      | .got _ => []
+    host := KeychainMsg.got
+    perform := fun sync fx => discard <| IO.asTask (prio := .dedicated) do
+      let args := Json.mkObj ([("key", Json.str "probe"), ("service", Json.str "english-test")] ++
+        (if sync then [("synchronizable", Json.bool true)] else []))
+      let answer ← IO.wait (← fx.ask "keychain.get" args)
+      let status := (answer.getObjValAs? Int "status").toOption.getD 0
+      fx.post s!"{if sync then "Sync" else "Local"} get: {status}" }
+
+/-- The next `keychain.get` fails as a locked device's does (-25308), the one after is the shell's own again (no
+such item, -25300); a failure kept for requests with an argument (`when`) waits for one, passed over by the local
+reads before it. -/
+def failNextJourney : Journey :=
+  journey "A Keychain read made to fail" (slug := "fail-next") where
+    step "A failure for the synchronizable read waits for it; the next local read fails once" do
+      launch [("ENGLISH_TEST_APP", "keychain")]
+      failNext "keychain.get" (when := [("synchronizable", "*")])
+      failNext "keychain.get"
+      click "Local get"
+      see "Local get: -25308"
+      click "Local get"
+      see "Local get: -25300"
+      click "Sync get"
+      see "Sync get: -25308"
+
+/-- Steps that cannot be done fail with the driver's reason, and nothing is tapped. -/
+def refusalJourney : Journey :=
+  journey "Refused steps" (slug := "refusals") where
+    step "A missing control and a disabled one are refused" do
+      launch [("LEANNATIVE_WIRE_APPEAR_TIMEOUT", "0.3"), ("LEANNATIVE_WIRE_ENABLED_TIMEOUT", "0.3")]
+      let refused (body : UI Unit) : UI Bool := do
+        try body; return false catch _ => return true
+      expect (← refused (tap (.button "No such control"))) "tapping a missing control succeeded"
+      expect (← refused (tap (.button "Create vault"))) "tapping the disabled Create vault succeeded"
+      see "Window spend" is "0 of 250"
+
 /-! ## Structured Grammar/Render AST & rendered Wire VoiceOver assertions -/
 
 private structure PropAssign where
@@ -355,6 +425,14 @@ def testCollectWireTexts : IO Unit := do
     (tabTexts.contains "Home" && tabTexts.contains "Archive" &&
      tabTexts.contains "Visible home content" && !tabTexts.contains "Off-screen archive content")
     s!"got {tabTexts}"
+
+  -- Tabs given only the selected tab's content (as `Html.tabs` documents it): that content, whichever tab it is
+  let secondTab : Html Unit :=
+    .tabs ["Home", "Archive"] ["house", "archivebox"] 1 (fun _ => ())
+      [ .screen "Archive" none [.text "Archive content" .body] ]
+  let secondTexts := collectWireTexts secondTab.toWire.toJson
+  check "collectWireTexts shows a later tab's content when only the selected tab's content is given"
+    (secondTexts.contains "Home" && secondTexts.contains "Archive content") s!"got {secondTexts}"
 
   -- Split: only shown column's content is visible
   let splitView : Html Unit :=
@@ -657,7 +735,7 @@ private def waitForDriverPort (portFile : System.FilePath) : IO UInt16 := do
   throw (IO.userError s!"timed out waiting for {portFile}")
 
 private def runWithMockDriver (selfExe : System.FilePath) (args : Array String) (dir : System.FilePath)
-    (env : Array (String × Option String) := #[]) : IO (UInt32 × Array Json) := do
+    (env : Array (String × Option String) := #[]) : IO (UInt32 × Array Json × Array String) := do
   let child ← IO.Process.spawn {
     cmd := selfExe.toString
     args := args
@@ -669,6 +747,7 @@ private def runWithMockDriver (selfExe : System.FilePath) (args : Array String) 
   let socket ← mockConnect port 40
   let pending ← IO.mkRef ByteArray.empty
   let mut launchEnvs : Array Json := #[]
+  let mut shots : Array String := #[]
   repeat
     let some line ← mockReadLine socket pending | break
     let .ok cmd := Json.parse line | break
@@ -682,11 +761,13 @@ private def runWithMockDriver (selfExe : System.FilePath) (args : Array String) 
       | _ => Json.mkObj [("ok", true)]
     if op == "launch" then
       launchEnvs := launchEnvs.push ((cmd.getObjVal? "env").toOption.getD (Json.mkObj []))
+    if op == "shot" then
+      shots := shots.push ((cmd.getObjValAs? String "name").toOption.getD "")
     let payload := (reply.compress ++ "\n").toUTF8
     awaitSocket (socket.native.send #[payload])
     if op == "end" then break
   let rc ← child.wait
-  return (rc, launchEnvs)
+  return (rc, launchEnvs, shots)
 
 def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
   let dir ← IO.FS.createTempDir
@@ -702,7 +783,7 @@ def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
   -- 1. Simulator-only (wire := none) run WITHOUT --spec: forwards LEAN_COV_FILE & LEAN_COV_SITES,
   --    omits LEAN_COV_DEFER_INIT, preserves caller overrides, and emits SPEC.md matching --wire --spec.
   let simDir := dir / "sim-auto"
-  let (rc1, envs1) ← runWithMockDriver selfExe #["--run-sim-cov", simDir.toString] simDir #[
+  let (rc1, envs1, _) ← runWithMockDriver selfExe #["--run-sim-cov", simDir.toString] simDir #[
     ("LEAN_COV_FILE", some "/tmp/leannative-sim-cov/sim.cov"),
     ("LEAN_COV_SITES", some "4321"),
     ("LEAN_COV_DEFER_INIT", some "1"),
@@ -744,7 +825,7 @@ def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
 
   -- 2. Relative LEAN_COV_FILE is resolved against host cwd for the simulator app
   let relDir := dir / "sim-rel"
-  let (rcRel, envsRel) ← runWithMockDriver selfExe #["--run-sim-cov", relDir.toString] relDir #[
+  let (rcRel, envsRel, _) ← runWithMockDriver selfExe #["--run-sim-cov", relDir.toString] relDir #[
     ("LEAN_COV_FILE", some "profiles/sim-rel.cov"),
     ("LEAN_COV_SITES", some "99"),
     ("LEANNATIVE_DRIVER", none)
@@ -759,7 +840,7 @@ def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
   -- 3. --spec-out in simulator mode (both wire := none and wire := some with LEANNATIVE_DRIVER=xctest)
   let outDir1 := dir / "sim-spec-out-1"
   let outCopy1 := dir / "exported" / "SIM_SPEC_1.md"
-  let (rcOut1, _) ← runWithMockDriver selfExe
+  let (rcOut1, _, _) ← runWithMockDriver selfExe
     #["--run-sim-cov", "--spec-out", outCopy1.toString, outDir1.toString] outDir1
     #[("LEANNATIVE_DRIVER", none)]
   check "simulator-only --spec-out writes SPEC.md and target file matching --wire --spec"
@@ -768,7 +849,7 @@ def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
 
   let outDir2 := dir / "sim-spec-out-2"
   let outCopy2 := dir / "exported" / "SIM_SPEC_2.md"
-  let (rcOut2, _) ← runWithMockDriver selfExe
+  let (rcOut2, _, _) ← runWithMockDriver selfExe
     #["--run-sim-cov-wire", "--spec-out", outCopy2.toString, outDir2.toString] outDir2
     #[("LEANNATIVE_DRIVER", some "xctest")]
   check "LEANNATIVE_DRIVER=xctest with --spec-out stays in simulator mode even when wire is provided"
@@ -778,12 +859,93 @@ def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
   -- 4. Failing simulator journey does not emit SPEC.md or overwrite --spec-out
   let failDir := dir / "sim-fail"
   let failCopy := dir / "exported" / "FAIL_SPEC.md"
-  let (rcFail, _) ← runWithMockDriver selfExe
+  let (rcFail, _, _) ← runWithMockDriver selfExe
     #["--run-sim-fail", "--spec-out", failCopy.toString, failDir.toString] failDir
     #[("LEANNATIVE_DRIVER", none)]
   check "failing simulator journey exits non-zero and writes neither SPEC.md nor --spec-out"
     (rcFail != 0 && !(← (failDir / "SPEC.md").pathExists) && !(← failCopy.pathExists))
 
+  IO.FS.removeDirAll dir
+
+/-- `themedCheckpoint`: headless it is `checkpoint` alone; in a simulator it records the same one checkpoint and
+`SPEC.md`, takes the other appearance's screenshot on the simulator `LEANNATIVE_SIMULATOR_UDID` names, and puts the
+appearance back; without that variable it fails before asking simctl anything. -/
+def testThemedCheckpoint (selfExe : System.FilePath) : IO Unit := do
+  check "otherAppearance light is dark" ((otherAppearance "light").toOption == some "dark")
+  check "otherAppearance dark is light" ((otherAppearance "dark").toOption == some "light")
+  check "otherAppearance refuses anything else" ((otherAppearance "unsupported").toOption.isNone)
+  let dir ← IO.FS.createTempDir
+  let readLog (p : System.FilePath) : IO (List String) := do
+    if ← p.pathExists then
+      return (← IO.FS.readFile p).splitOn "\n" |>.filter (!·.isEmpty)
+    else return []
+  -- headless: one checkpoint, one snapshot, no simctl
+  let wireDir := dir / "wire"
+  let wireLog := dir / "wire-simctl.log"
+  let wireProc ← IO.Process.output {
+    cmd := selfExe.toString
+    args := #["--run-themed-wire", "--spec", wireDir.toString]
+    env := #[("ENGLISH_TEST_SIMCTL_LOG", some wireLog.toString), ("LEANNATIVE_SIMULATOR_UDID", some "SIM-WIRE")]
+  }
+  check "headless themedCheckpoint journey exits 0" (wireProc.exitCode == 0) wireProc.stderr
+  check "headless themedCheckpoint asks simctl nothing" ((← readLog wireLog).isEmpty)
+  let wireMd ← IO.FS.readFile (wireDir / "SPEC.md")
+  if let .ok (.arr arr) := Json.parse (← IO.FS.readFile (wireDir / "journeys.json")) then
+    if h : 0 < arr.size then
+      check "headless themedCheckpoint takes one snapshot"
+        ((arr[0].getObjValAs? (Array String) "screenshots").toOption == some #["01-themed"])
+        (arr[0].compress)
+  -- simulator, light: a dark shot after the checkpoint's, on the named simulator, then light again
+  let simDir := dir / "sim"
+  let simLog := dir / "sim-simctl.log"
+  let (rc, _, shots) ← runWithMockDriver selfExe #["--run-themed", simDir.toString] simDir #[
+    ("LEANNATIVE_DRIVER", none), ("LEANNATIVE_SIMULATOR_UDID", some "SIM-1234"),
+    ("ENGLISH_TEST_SIMCTL_LOG", some simLog.toString), ("ENGLISH_TEST_APPEARANCE", some "light")]
+  check "simulator themedCheckpoint journey exits 0" (rc == 0) s!"rc={rc}"
+  check "simulator themedCheckpoint shoots the checkpoint, then its dark variant"
+    (shots == #["01-themed", "01-themed-dark"]) s!"shots={shots}"
+  let calls ← readLog simLog
+  check "simulator themedCheckpoint asks, sets dark and puts light back, on LEANNATIVE_SIMULATOR_UDID only"
+    (calls == ["ui SIM-1234 appearance", "ui SIM-1234 appearance dark", "ui SIM-1234 appearance light"])
+    s!"calls={calls}"
+  if let .ok (.arr arr) := Json.parse (← IO.FS.readFile (simDir / "journeys.json")) then
+    if h : 0 < arr.size then
+      let cps := (arr[0].getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
+      check "the variant is a screenshot, not a second checkpoint" (cps.size == 1) s!"checkpoints={cps.size}"
+  if ← (simDir / "SPEC.md").pathExists then
+    check "simulator SPEC.md with themedCheckpoint matches the headless one"
+      ((← IO.FS.readFile (simDir / "SPEC.md")) == wireMd)
+  else check "simulator themedCheckpoint run writes SPEC.md" false
+  -- simulator, dark: the variant is light, and dark is put back
+  let darkDir := dir / "sim-dark"
+  let darkLog := dir / "sim-dark-simctl.log"
+  let (rcDark, _, darkShots) ← runWithMockDriver selfExe #["--run-themed", darkDir.toString] darkDir #[
+    ("LEANNATIVE_DRIVER", none), ("LEANNATIVE_SIMULATOR_UDID", some "SIM-DARK"),
+    ("ENGLISH_TEST_SIMCTL_LOG", some darkLog.toString), ("ENGLISH_TEST_APPEARANCE", some "dark")]
+  check "a dark simulator's variant is light, and dark is put back"
+    (rcDark == 0 && darkShots == #["01-themed", "01-themed-light"] &&
+     (← readLog darkLog) == ["ui SIM-DARK appearance", "ui SIM-DARK appearance light", "ui SIM-DARK appearance dark"])
+    s!"rc={rcDark} shots={darkShots}"
+  -- no simulator named: the journey fails, and no simulator's appearance is asked or changed
+  let noDir := dir / "sim-none"
+  let noLog := dir / "sim-none-simctl.log"
+  let (rcNone, _, _) ← runWithMockDriver selfExe #["--run-themed", noDir.toString] noDir #[
+    ("LEANNATIVE_DRIVER", none), ("LEANNATIVE_SIMULATOR_UDID", none), ("ENGLISH_TEST_SIMCTL_LOG", some noLog.toString)]
+  check "without LEANNATIVE_SIMULATOR_UDID themedCheckpoint fails and asks simctl nothing"
+    (rcNone != 0 && (← readLog noLog).isEmpty) s!"rc={rcNone}"
+  IO.FS.removeDirAll dir
+
+/-- `failNext` and refused steps, headless: the coverage native-demo's journeys had of them, as a test. -/
+def testFailNextAndRefusals (selfExe : System.FilePath) : IO Unit := do
+  let dir ← IO.FS.createTempDir
+  let failProc ← IO.Process.output {
+    cmd := selfExe.toString, args := #["--run-fail-next", "--wire", (dir / "fail-next").toString] }
+  check "failNext: the locked device's -25308 once, the shell's -25300 after, the kept one for the sync read"
+    (failProc.exitCode == 0) (failProc.stdout ++ "\n" ++ failProc.stderr)
+  let refusalProc ← IO.Process.output {
+    cmd := selfExe.toString, args := #["--run-refusals", "--wire", (dir / "refusals").toString] }
+  check "a missing control and a disabled one are refused, and nothing is tapped"
+    (refusalProc.exitCode == 0) (refusalProc.stdout ++ "\n" ++ refusalProc.stderr)
   IO.FS.removeDirAll dir
 
 end LeanNativeTest.English
@@ -816,12 +978,28 @@ def main (args : List String) : IO UInt32 := do
       (wire := some (LeanNative.Journey.Wire.app testApp))
   | "--run-sim-fail" :: rest =>
     LeanNative.Journey.main [simFailJourney] rest
-  | ["--wire-app", port] =>
-    LeanNative.Journey.main
-      [simCovJourney, happyJourney, legacyJourney, mismatchJourney, stuckToggleOnJourney, stuckToggleOffJourney,
-       hollowCheckpointJourney, pickerScopingJourney]
-      ["--wire-app", port]
+  | "--run-themed" :: rest =>
+    LeanNative.Journey.main [themedJourney] rest
+  | "--run-themed-wire" :: rest =>
+    LeanNative.Journey.main [themedJourney] rest
       (wire := some (LeanNative.Journey.Wire.app testApp))
+  | "--run-refusals" :: rest =>
+    LeanNative.Journey.main [refusalJourney] rest
+      (wire := some (LeanNative.Journey.Wire.app testApp))
+  | "--run-fail-next" :: rest =>
+    LeanNative.Journey.main [failNextJourney] rest
+      (wire := some (LeanNative.Journey.Wire.app keychainApp))
+  | ["--wire-app", port] =>
+    -- the headless app is this executable again; a journey's launch environment says which app it serves
+    if (← IO.getEnv "ENGLISH_TEST_APP") == some "keychain" then
+      LeanNative.Journey.main [failNextJourney] ["--wire-app", port]
+        (wire := some (LeanNative.Journey.Wire.app keychainApp))
+    else
+      LeanNative.Journey.main
+        [simCovJourney, happyJourney, legacyJourney, mismatchJourney, stuckToggleOnJourney, stuckToggleOffJourney,
+         hollowCheckpointJourney, pickerScopingJourney, themedJourney, refusalJourney]
+        ["--wire-app", port]
+        (wire := some (LeanNative.Journey.Wire.app testApp))
   | _ =>
     testVoiceOverAccessibility
     testCollectWireTexts
@@ -830,6 +1008,8 @@ def main (args : List String) : IO UInt32 := do
     testEnvForwardingPure
     testWireAndSpec (← IO.appPath)
     testSimulatorEnvAndSpec (← IO.appPath)
+    testThemedCheckpoint (← IO.appPath)
+    testFailNextAndRefusals (← IO.appPath)
     let n ← failures.get
     IO.println (if n == 0 then "english-journey: all passed" else s!"english-journey: {n} FAILED")
     return if n == 0 then 0 else 1
