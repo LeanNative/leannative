@@ -7,7 +7,7 @@ proven `Html`/`Session`/`Spec` core. Day-to-day defects and narrower tasks live 
 ## Near-term: Journeys and pixel-level QA
 
 - **Merge PR #112 (`english-journeys-and-qa`).** Land visible-English VoiceOver selectors (`Find.{field, toggle,
-  picker, labeled}`), the hybrid inline English DSL (`LeanNative.Journey.English`), deterministic `--spec` living
+  picker, labeled}`), the hybrid inline English DSL (`LeanNative.Journey.English`), deterministic living
   specifications (`SPEC.md`), and `framework/native/ci/journey-qa` ([docs/JOURNEYS.md](docs/JOURNEYS.md)). With its
   default heuristic backend `journey-qa` matches the quoted strings, numbers and approval/refusal words of each
   English claim against that claim's own snapshot text or step trace, does not judge screenshot or video images,
@@ -17,7 +17,7 @@ proven `Html`/`Session`/`Spec` core. Day-to-day defects and narrower tasks live 
   action list, so it shows only that those text mutations do not pass.
 - **Adopt across examples and reusable CI.** Migrate `examples/bluetooth-auth` and `examples/native-demo` to the
   visible-English journey DSL and expose an opt-in `journey-qa` step in `.github/workflows/ios-app.yml` alongside
-  `wire-journeys` and `journey-media`.
+  `journey-media`.
 - **Pixel-level visual negative controls in `journey-qa` (planned).** Extend the negative-control suite beyond
   text-claim and hollow-step mutations to pixel-level sabotage: cropped, blank, clipped, off-screen, and
   checkpoint-swapped Simulator PNGs. The auditor should then trip on layout defects (a button pushed off screen or a

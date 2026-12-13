@@ -69,8 +69,7 @@ whose Keychain refuses the access control for want of a passcode has `add` store
 class and `protect` leave it as it is, there only, both answering `"access":"unlocked"` (`addApplied` and
 `attributes` show it). And a simulator's Keychain may take the access control and then give the value
 without any authentication (the iOS 27.2 simulator does): everything answers as on a device but the read
-with no context, which is not refused. That the Keychain refuses it is a device's to show; the headless
-driver's fake shell (`Journey.Wire`) refuses it as a device does. -/
+with no context, which is not refused. That the Keychain refuses it is a device's to show. -/
 
 namespace LeanNative.Native.Client.Keychain
 open Lean LeanNative.Native.Client

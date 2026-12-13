@@ -16,8 +16,7 @@ name = "Simple"
 name = "ios-project"
 root = "Simple.Project"
 
-# The UI journey (Simple/Journeys.lean), run on the Mac by framework/native/ci/ui-tests as UI_JOURNEY, or headless
-# by framework/native/ci/wire-journeys
+# The UI journey (Simple/Journeys.lean), run on the Mac by framework/native/ci/ui-tests as UI_JOURNEY
 [[lean_exe]]
 name = "journeys"
 root = "Simple.Journeys"

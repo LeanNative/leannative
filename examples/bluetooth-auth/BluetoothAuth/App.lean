@@ -15,7 +15,7 @@ import BluetoothAuth.Fake
 Every capability is asked through the typed clients (`LeanNative.Native.Client.*`). In test mode (a Debug build,
 which the shell's `build` says, launched with `BTAUTH_E2E=1`) `auth` and `ble.*` are answered by a scripted
 sensor instead (`BluetoothAuth.Fake`; `BTAUTH_E2E_SENSOR` makes it one that fails), so the journey runs on a
-simulator and headless; a Release build never enters it. -/
+simulator; a Release build never enters it. -/
 
 namespace BluetoothAuth
 open LeanNative LeanNative.Native Lean

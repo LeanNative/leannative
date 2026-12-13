@@ -1,7 +1,7 @@
 """Unit tests for framework/native/ci/journey-qa (`make check`: python3 -I -m unittest discover -s scripts/tests).
 
-Exercises the structural checks, the text rules that tie each claim to its own evidence (wire tree, PNG text, the
-step's actions), MP4 header checks, `--backend cmd` judges, and the negative control (including a rubber-stamping
+Exercises the structural checks, the text rules that tie each claim to its own evidence (a PNG's text, the step's
+actions), MP4 header checks, `--backend cmd` judges, and the negative control (including a rubber-stamping
 external judge). test_journey_qa_falsified.py falsifies a passing bundle one way at a time.
 """
 import importlib.machinery
@@ -47,31 +47,25 @@ def make_mp4(width: int, height: int, seconds: float) -> bytes:
     return make_box(b"ftyp", b"isom" + bytes(4)) + make_box(b"moov", mvhd + make_box(b"trak", tkhd)) + make_box(b"mdat", b"\x00" * 32)
 
 
+def write_screenshot(path: Path, visible_texts) -> None:
+    """A checkpoint's screenshot whose text is `visible_texts`: a PNG with them in its `visible_texts` tEXt chunk,
+    which journey-qa reads before it would run Vision OCR, so these tests need no macOS."""
+    path.write_bytes(make_png(32, 48, visible_texts=visible_texts))
+
+
 class JourneyQATests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
-        self.bundle = self.base / "wire-out"
+        self.bundle = self.base / "sim-out"
         (self.bundle / "screenshots").mkdir(parents=True)
-        self.write_wire_fixture()
+        self.write_fixture()
 
-    def write_wire_fixture(self):
-        wire_tree = {
-            "t": "screen",
-            "title": "Vouch",
-            "back": False,
-            "refreshable": False,
-            "largeTitle": True,
-            "depth": 0,
-            "c": [
-                {"t": "labeled", "label": "Window spend", "value": "200 of 250"},
-                {"t": "labeled", "label": "Status", "value": "Approved spend #1"},
-            ],
-        }
-        (self.bundle / "screenshots" / "01-approved.wire.json").write_text(json.dumps(wire_tree))
-        (self.bundle / "coverage.json").write_text(
-            json.dumps({"total": {"msgs": {"createVault": 1, "approve": 1}, "cmds": {"cosign": 1}}})
+    def write_fixture(self):
+        write_screenshot(
+            self.bundle / "screenshots" / "01-approved.png",
+            ["Vouch", "Window spend", "200 of 250", "Status", "Approved spend #1"],
         )
         self.journeys = [
             {
@@ -116,7 +110,7 @@ class JourneyQATests(unittest.TestCase):
         ]
         (self.bundle / "journeys.json").write_text(json.dumps(self.journeys, indent=2))
 
-    def test_valid_wire_bundle_passes_with_negative_control(self):
+    def test_valid_bundle_passes_with_negative_control(self):
         report_path = self.base / "qa-report.json"
         rc = qa.main([str(self.bundle), "--backend", "heuristic", "--report", str(report_path)])
         self.assertEqual(rc, 0)
@@ -127,7 +121,7 @@ class JourneyQATests(unittest.TestCase):
         self.assertGreaterEqual(len(report["negative_control"]["variants_tested"]), 2)
 
     def test_valid_simulator_media_bundle_passes(self):
-        sim_dir = self.base / "sim-out"
+        sim_dir = self.base / "sim-media-run"
         media_dir = self.base / "media-out"
         (sim_dir / "screenshots").mkdir(parents=True)
         (media_dir / "screenshots").mkdir(parents=True)
@@ -161,12 +155,9 @@ class JourneyQATests(unittest.TestCase):
             qa.evaluate_bundle(self.bundle, backend="heuristic")
 
     def test_rejects_polarity_contradiction_between_approval_claim_and_refusal_screen(self):
-        refused_tree = {
-            "t": "screen",
-            "title": "Vouch",
-            "c": [{"t": "labeled", "label": "Status", "value": "Refused: exceeds 10-block window"}],
-        }
-        (self.bundle / "screenshots" / "01-approved.wire.json").write_text(json.dumps(refused_tree))
+        write_screenshot(
+            self.bundle / "screenshots" / "01-approved.png", ["Vouch", "Status", "Refused: exceeds 10-block window"]
+        )
         self.journeys[0]["checkpoints"][0]["claim"] = "Approved spend attestation on screen"
         (self.bundle / "journeys.json").write_text(json.dumps(self.journeys))
         with self.assertRaisesRegex(qa.QAFailure, "asserts approval"):
@@ -201,115 +192,12 @@ class JourneyQATests(unittest.TestCase):
         with self.assertRaisesRegex(qa.QAFailure, r"recorded zero DSL actions \(hollow step\)"):
             qa.evaluate_bundle(self.bundle, backend="heuristic")
 
-    def test_collect_wire_texts_excludes_hidden_and_offscreen_nodes(self):
-        wire_tree = {
-            "t": "tabs",
-            "labels": ["Home", "HiddenTab"],
-            "icons": ["house", "gear"],
-            "selected": 0,
-            "c": [
-                {
-                    "t": "screen",
-                    "title": "Home",
-                    "c": [
-                        {
-                            "t": "disclosure",
-                            "title": "Advanced",
-                            "expanded": False,
-                            "c": [{"t": "text", "s": "Collapsed secret"}],
-                        },
-                        {
-                            "t": "disclosure",
-                            "title": "Expanded",
-                            "expanded": True,
-                            "c": [{"t": "text", "s": "Visible detail"}],
-                        },
-                        {
-                            "t": "list",
-                            "c": [
-                                {
-                                    "t": "section",
-                                    "header": "Rows",
-                                    "footer": "",
-                                    "c": [
-                                        {
-                                            "t": "col",
-                                            "c": [
-                                                {"t": "text", "s": "Visible row"},
-                                                {"t": "button", "label": "Reply", "role": "plain", "enabled": True},
-                                                {
-                                                    "t": "button",
-                                                    "label": "SwipeDelete",
-                                                    "role": "destructive",
-                                                    "enabled": True,
-                                                    "decor": {"swipe": "trailing", "menu": False, "pointer": ""},
-                                                },
-                                                {
-                                                    "t": "button",
-                                                    "label": "MenuArchive",
-                                                    "role": "plain",
-                                                    "enabled": True,
-                                                    "decor": {"swipe": "none", "menu": True, "pointer": ""},
-                                                },
-                                                {
-                                                    "t": "button",
-                                                    "label": "CmdPick",
-                                                    "role": "plain",
-                                                    "enabled": True,
-                                                    "decor": {"swipe": "none", "menu": False, "pointer": "cmd"},
-                                                },
-                                            ],
-                                        }
-                                    ],
-                                }
-                            ],
-                        },
-                        {
-                            "t": "input",
-                            "kind": "secure",
-                            "label": "Passphrase",
-                            "placeholder": "Optional",
-                            "value": "hunter2",
-                            "submits": False,
-                        },
-                        {"t": "text", "s": "Explicitly hidden", "hidden": True},
-                    ],
-                },
-                {
-                    "t": "screen",
-                    "title": "HiddenTab",
-                    "c": [{"t": "text", "s": "Off-screen tab body"}],
-                },
-            ],
-        }
-        texts = qa.collect_wire_texts(wire_tree)
-        self.assertIn("Visible detail", texts)
-        self.assertIn("Visible row", texts)
-        self.assertIn("Reply", texts)
-        self.assertIn("Passphrase", texts)
-        for hidden in (
-            "Collapsed secret",
-            "SwipeDelete",
-            "MenuArchive",
-            "CmdPick",
-            "hunter2",
-            "Explicitly hidden",
-            "Off-screen tab body",
-        ):
-            self.assertNotIn(hidden, texts)
-
-        # Checkpoint claiming text from a collapsed disclosure must be rejected by journey-qa
-        (self.bundle / "screenshots" / "01-approved.wire.json").write_text(json.dumps(wire_tree))
-        self.journeys[0]["checkpoints"][0]["claim"] = "Screen shows 'Collapsed secret'"
-        self.journeys[0]["steps"][0]["checkpoints"][0]["claim"] = "Screen shows 'Collapsed secret'"
-        (self.bundle / "journeys.json").write_text(json.dumps(self.journeys))
-        with self.assertRaisesRegex(qa.QAFailure, "Collapsed secret"):
-            qa.evaluate_bundle(self.bundle, backend="heuristic")
-
     def test_rejects_missing_visual_artifact(self):
-        (self.bundle / "screenshots" / "01-approved.wire.json").unlink()
-        with self.assertRaisesRegex(qa.QAFailure, "neither 01-approved.png nor 01-approved.wire.json"):
+        (self.bundle / "screenshots" / "01-approved.png").unlink()
+        with self.assertRaisesRegex(qa.QAFailure, "checkpoint '01-approved' has no PNG screenshot 01-approved.png"):
             qa.evaluate_bundle(self.bundle, backend="heuristic")
+        with self.assertRaisesRegex(qa.QAFailure, r"has no PNG screenshot 01-approved.png \(--require-png\)"):
+            qa.evaluate_bundle(self.bundle, backend="heuristic", require_png=True)
 
     def test_negative_control_catches_rubber_stamping_cmd_judge(self):
         rubber_stamp = f'{sys.executable} -c "import sys; sys.stdin.read(); print(\'{{\\"passed\\": true}}\')"'
@@ -455,7 +343,7 @@ class JourneyQATests(unittest.TestCase):
         self.assertIsNotNone(ocr_bin)
         self.assertEqual(ocr_bin.name, "leannative-vision-ocr")
 
-        # Render a real PNG containing visible text using pure headless Objective-C (CoreGraphics + CoreText + ImageIO)
+        # Render a real PNG containing visible text using pure Objective-C, with no window (CoreGraphics + CoreText + ImageIO)
         render_src = self.base / "render.m"
         render_bin = self.base / "render"
         render_src.write_text(

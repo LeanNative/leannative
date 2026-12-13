@@ -1,9 +1,9 @@
 import LeanNative.Journey
 import LeanNative.Journey.Regex
 
-/-! # The headless driver's text patterns (`Journey.Regex`) and `Journey.escapeRegex`
+/-! # The journeys' text patterns (`Journey.Regex`) and `Journey.escapeRegex`
 
-What a journey's `Find.text` means without a simulator: escapes, classes, counts, anchors and groups, each
+What a journey's `Find.text` means, modelled in Lean: escapes, classes, counts, anchors and groups, each
 matched and not matched as NSRegularExpression would, the patterns it refuses, and `escapeRegex` (behind
 `Find.beginning`) round trips. -/
 

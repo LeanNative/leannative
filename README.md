@@ -17,7 +17,7 @@ or written per app, unless the app declares a Swift bridge of its own to a Swift
 * **Native Apple interfaces.** Lists, navigation, tabs, sheets, toolbars, text input, sharing, and other
   controls rendered by the shared UIKit shell. On macOS, the shell uses Mac Catalyst, including
   resizable windows, sidebar tabs, and popovers.
-* **One application model.** The model, updates, and views used in headless tests are the definitions
+* **One application model.** The model, updates, and views used in the Lean tests are the definitions
   compiled into the native app.
 * **Proofs about application behavior.** State the invariants your app needs and prove that its updates
   preserve them. The framework supplies proofs about dispatch and sessions; each app supplies its own
@@ -32,10 +32,10 @@ wallet written in Lean. Three examples are smaller:
 | Example | Shows |
 |---|---|
 | [`examples/simple`](examples/simple) | the smallest useful app: a counter, a greeting, a list, and one capability (`open`); its manifest lists only that, so it links neither CoreBluetooth nor LocalAuthentication, and its journey (`Simple/Journeys.lean`) drives only visible English labels |
-| [`examples/bluetooth-auth`](examples/bluetooth-auth) | a heart-rate monitor behind Face ID: `auth`, Bluetooth LE (connect, subscribe, read, write), the keychain; in test mode a scripted sensor stands in for the hardware (or one out of range, or one that drops), so its journeys run on a simulator and headless |
+| [`examples/bluetooth-auth`](examples/bluetooth-auth) | a heart-rate monitor behind Face ID: `auth`, Bluetooth LE (connect, subscribe, read, write), the keychain; in test mode a scripted sensor stands in for the hardware (or one out of range, or one that drops), so its journey runs on a simulator |
 | [`examples/native-demo`](examples/native-demo) | every control and capability in one app, with the framework's own UI tests |
 
-CI runs each one's journeys headless and on a simulator (`check.yml`), and leannative.com shows their
+CI runs each one's journeys on a simulator (`check.yml`), and leannative.com shows their
 screenshots and recordings. See [docs/JOURNEYS.md](docs/JOURNEYS.md) for the visible-English journey DSL and QA
 auditor, and [ROADMAP.md](ROADMAP.md) for upcoming binary-measurement and Mac Catalyst workbench milestones.
 
@@ -248,10 +248,10 @@ Publishing the output is the app's: an `after-ui` hook can call the exporter and
 **Journeys, living specs, and QA.** Journeys (`LeanNative.Journey`, `LeanNative.Journey.English`) address controls
 by their visible VoiceOver English labels (`enter "Ada" into "Name"`, `click "+1"`, `see "Greeting" is "Hello, Ada"`,
 `checkpoint …`) with no `Ids.lean` catalog or `waitUntil` loops, and check outcomes directly against the app's own
-`update` (see `examples/simple/Simple/Journeys.lean` and [docs/JOURNEYS.md](docs/JOURNEYS.md)). The same executable
-produces four outputs: headless wire runs with `coverage.json` (`--wire`), deterministic living Markdown
-(`--spec` / `SPEC.md`), Simulator runs and media (`ui-tests` + `journey-media`), and evidence audits
-(`framework/native/ci/journey-qa`; its default backend matches the quoted strings, numbers and approval/refusal
+`update` (see `examples/simple/Simple/Journeys.lean` and [docs/JOURNEYS.md](docs/JOURNEYS.md)). Journeys run on the
+iOS Simulator, and a run produces its evidence and media (`ui-tests` + `journey-media`), deterministic living
+Markdown (`SPEC.md`, written when every journey passes, for the app to commit and diff), and the input to evidence
+audits (`framework/native/ci/journey-qa`; its default backend matches the quoted strings, numbers and approval/refusal
 words of each English claim against that claim's own snapshot text or step trace, does not judge screenshot or
 video images, and fails a run with a claim it cannot judge unless `--allow-unjudged` is given). These workflow inputs cover what an
 app with journeys, a test mode and coverage otherwise writes for itself; the app keeps only its fixture, the
@@ -371,21 +371,22 @@ paragraph after it.
 README.md, PROTOCOL.md      this file; the wire protocol (nodes, events, seq, errors)
 ROADMAP.md                  near-term and 2027 milestones (planned: pixel QA, post-link binary measurement, Mac Catalyst workbench)
 Makefile                    check: the framework's checks
-docs/JOURNEYS.md            visible-English VoiceOver selectors, hybrid English DSL, --spec, and journey-qa
+docs/JOURNEYS.md            visible-English VoiceOver selectors, hybrid English DSL, SPEC.md, and journey-qa
 docs/ISSUES.md              issues moved from posix4e/elmlean
 docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-only frameworks, ML), and their tests
 .github/workflows/
   ios-app.yml               the reusable CI workflow for an app
   ios-release.yml           the reusable release workflow for an app (TestFlight, GitHub release)
-  check.yml                 this repository's own CI (make check, native-demo for iOS and Mac Catalyst, its UI tests on both,
-                            simple and bluetooth-auth one job each: five macOS jobs, GitHub's limit at once)
+  check.yml                 this repository's own CI: one sequential `check` job (make check; each example's simulator
+                            build, UI tests and journeys; native-demo for Mac Catalyst) and `ui-catalyst` (native-demo's
+                            UI tests under Mac Catalyst)
 framework/
   lean/                     Lake package `leannative`
     LeanNative/                Html, Wire, Erase, Program, Spec, Cmd (proven core); Json, Cli, CmdCli, Selftest,
                             Native (trusted shell); Gate; Proofs/ and Proofs.lean (the framework's gate);
                             Native/ (optional native support: BackgroundRun, the typed capability clients, EffectScope)
-    LeanNativeTest/            the native support modules' tests and fixtures, the journey driver's patterns, Html's
-                            decorations, and a small app on each CLI shell (`make check`)
+    LeanNativeTest/            the native support modules' tests and fixtures, the journey DSL and its text patterns,
+                            Html's decorations, and a small app on each CLI shell (`make check`)
     LeanNativeRelease/         the release tool, `leannative-release` (ios-release.yml's steps)
     LeanNativeShell/               the native shell as Lean data; `lake exe leannative-shell <dir>` prints its Objective-C
   native/                   README (the shell, capabilities, Mac Catalyst, UI tests), c/ (the C shim), scripts/

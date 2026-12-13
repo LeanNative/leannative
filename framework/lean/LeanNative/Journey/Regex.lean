@@ -1,12 +1,13 @@
-/-! # A small regular-expression matcher for the headless journey driver
+/-! # A small regular-expression matcher: the part of NSRegularExpression journeys use
 
-`Find.text` carries an `NSRegularExpression` pattern (the XCTest driver hands it to Foundation). The
-headless driver (`LeanNative.Journey.Wire`) matches it here instead, with the part of the syntax journeys use:
+`Find.text` carries an `NSRegularExpression` pattern (the XCTest driver hands it to Foundation). This is a model of
+the part of that syntax journeys use, for code on the host that must read a pattern as the driver will: the
+framework's tests check `escapeRegex` and `Find.beginning` against it, and its stand-in driver finds by it:
 literals, `.`, `\d \w \s` (and their negations), `\n \t \r`, any other character but a letter or digit escaped
 (`\.`, `\(`, `\\`), `[…]` classes with ranges and `^` negation, groups `(…)` with `|`, the quantifiers
 `* + ? {n} {n,} {n,m}` (greedy), and the anchors `^` and `$`. A pattern outside that (`\b`, a backreference,
-`{3,2}`) is a parse error, which the driver reports as the step's failure rather than matching
-nothing. `search` is `firstMatchInString:` with an empty result or not: whether the pattern matches somewhere. -/
+`{3,2}`) is a parse error, never a pattern that matches nothing. `search` is `firstMatchInString:` with an empty
+result or not: whether the pattern matches somewhere. -/
 
 namespace LeanNative.Journey.Regex
 

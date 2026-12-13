@@ -48,6 +48,10 @@ def check (name : String) (ok : Bool) : IO Unit := do
 
 def has (reply needle : String) : Bool := (reply.splitOn needle).length > 1
 
+/-- A reply's `seq`: the session's, after the steps it answers. -/
+def seqOf (reply : String) : Option Nat :=
+  (Json.parse reply).toOption.bind fun j => (j.getObjValAs? Nat "seq").toOption
+
 /-- A reply, or the exception the runtime let through (what the C shim turns into `{"error":"lean-io"}`). -/
 def answered (act : IO String) : IO String := do
   try act catch e => pure s!"threw: {e}"
@@ -74,9 +78,10 @@ def run : IO Unit := do
   let drained ← answered rt.drain
   check "drain answers the view with every queued answer applied" (has drained "applied [1, 2, 4] taps 0")
   check "the command after the one that threw ran, and the later answers' commands" ((← noted.get) == #[1, 2, 4])
-  check "each answer was a step" ((← rt.current).1 == 3)
+  check "each answer was a step" (seqOf drained == some 3)
   -- nothing is left over, and nothing is applied twice
-  check "a second drain applies nothing more" (has (← answered rt.drain) "applied [1, 2, 4] taps 0" && (← rt.current).1 == 3)
+  let again ← answered rt.drain
+  check "a second drain applies nothing more" (has again "applied [1, 2, 4] taps 0" && seqOf again == some 3)
   -- a user event and a system event go through the same step
   let tapped ← answered (rt.event "{\"seq\":3,\"path\":[1],\"event\":{\"k\":\"click\"}}")
   check "an event whose command threw is answered with the view" (has tapped "applied [1, 2, 4] taps 1")

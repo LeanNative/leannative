@@ -1,6 +1,6 @@
 """journey-qa with the heuristic backend must not pass falsified evidence (`make check`: unittest discover).
 
-A passing headless bundle with three distinct screens is falsified one way at a time: (a) a quoted value changed,
+A passing bundle with three distinct screens is falsified one way at a time: (a) a quoted value changed,
 (b) a number changed, (c) approval and refusal flipped, (d) a claim replaced by a fluent false sentence with
 nothing in it to check, (e) two checkpoints' claims swapped, (f) a step's actions emptied. (a), (b), (c), (e) and
 (f) must be rejected by the text rules; (d) must be reported NOT JUDGED and fail unless --allow-unjudged.
@@ -12,8 +12,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
+import zlib
 
 QA_SCRIPT = Path(__file__).resolve().parents[2] / "native" / "ci" / "journey-qa"
 loader = importlib.machinery.SourceFileLoader("journey_qa_falsified", str(QA_SCRIPT))
@@ -27,7 +29,7 @@ BLANK_PNG = bytes.fromhex(
     "0000000c4944415478da6360606000000004000163c5e0b00000000049454e44ae426082"
 )
 
-# Three distinct screens: two as examples/simple's headless run records them, and a ledger with both outcomes on it
+# Three distinct screens: two as examples/simple's screenshots read, and a ledger with both outcomes on it
 LAUNCH = ["Simple", "Counter", "Count: 0", "−1", "+1", "Greeting", "Name", "Who is here", "Nobody yet", "Notes", "0 notes"]
 COUNTER = ["Simple", "Counter", "Count: 2", "−1", "+1", "Greeting", "Name", "Ada", "Hello, Ada", "Notes", "0 notes"]
 NOTES = [
@@ -40,12 +42,21 @@ LEDGER = [
 ]
 
 
+def screenshot(texts) -> bytes:
+    """A 1x1 PNG whose text is `texts`, in the `visible_texts` tEXt chunk journey-qa reads before it would run Vision
+    OCR: a screen's text with no macOS needed."""
+    chunk = b"visible_texts\x00" + json.dumps(texts).encode("utf-8")
+    text = struct.pack(">I", len(chunk)) + b"tEXt" + chunk + struct.pack(">I", zlib.crc32(b"tEXt" + chunk))
+    iend = len(BLANK_PNG) - 12
+    return BLANK_PNG[:iend] + text + BLANK_PNG[iend:]
+
+
 class FalsifiedEvidenceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
-        self.bundle = self.base / "wire-out"
+        self.bundle = self.base / "sim-out"
         (self.bundle / "screenshots").mkdir(parents=True)
         self.report_path = self.base / "report.json"
         specs = [
@@ -67,9 +78,8 @@ class FalsifiedEvidenceTests(unittest.TestCase):
         ]
         steps, checkpoints = [], []
         for i, (title, actions, name, claim, texts) in enumerate(specs):
-            tree = {"t": "screen", "title": texts[0], "c": [{"t": "text", "s": s} for s in texts[1:]]}
-            (self.bundle / "screenshots" / f"{name}.wire.json").write_text(json.dumps(tree))
-            cp = {"name": name, "claim": claim, "atMs": i * 100 + 90, "step": title, "visibleTexts": texts}
+            (self.bundle / "screenshots" / f"{name}.png").write_bytes(screenshot(texts))
+            cp = {"name": name, "claim": claim, "atMs": i * 100 + 90, "step": title}
             checkpoints.append(cp)
             steps.append({
                 "title": title, "startMs": i * 100, "endMs": i * 100 + 99, "passed": True,
@@ -97,11 +107,7 @@ class FalsifiedEvidenceTests(unittest.TestCase):
                 cp["claim"] = claim
 
     def set_screen(self, name, texts):
-        tree = {"t": "screen", "title": texts[0], "c": [{"t": "text", "s": s} for s in texts[1:]]}
-        (self.bundle / "screenshots" / f"{name}.wire.json").write_text(json.dumps(tree))
-        for cp in self.journeys[0]["checkpoints"] + [c for st in self.journeys[0]["steps"] for c in st["checkpoints"]]:
-            if cp["name"] == name:
-                cp["visibleTexts"] = texts
+        (self.bundle / "screenshots" / f"{name}.png").write_bytes(screenshot(texts))
 
     def claim(self, name):
         return next(cp["claim"] for cp in self.journeys[0]["checkpoints"] if cp["name"] == name)
@@ -270,11 +276,7 @@ class FalsifiedEvidenceTests(unittest.TestCase):
 
     def test_a_checkpoint_with_no_readable_text_is_not_judged(self):
         # a PNG and no text read from it: the DSL trace does not stand in for the screen
-        (self.bundle / "screenshots" / "counter.wire.json").unlink()
         (self.bundle / "screenshots" / "counter.png").write_bytes(BLANK_PNG)
-        for cp in self.journeys[0]["checkpoints"] + self.journeys[0]["steps"][1]["checkpoints"]:
-            if cp["name"] == "counter":
-                del cp["visibleTexts"]
         rc, _, err, report = self.run_qa()
         self.assertNotEqual(rc, 0)
         self.assertIn("NOT JUDGED", err)

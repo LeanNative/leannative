@@ -75,7 +75,7 @@ has been archived, exported or uploaded, so `verify-app` on a real one is untrie
 
 ## The list
 
-"Test" is what the shell's tests and a headless journey cannot show, so what the bridge's own test has to.
+"Test" is what the shell's tests and a journey on the simulator cannot show, so what the bridge's own test has to.
 
 ### Swift only: no Objective-C interface at all
 

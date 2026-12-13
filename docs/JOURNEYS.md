@@ -1,28 +1,33 @@
 # Journeys and QA
 
-A LeanNative journey (`LeanNative.Journey`) is a Lean program that runs on the host and drives the app through the
-same labels a person and VoiceOver see. Every step checks outcomes against the app's own pure Lean `update`, with
-no parallel `Ids.lean` catalog and no hand-rolled `waitUntil` polling loops. One journey executable produces four
-outputs: a headless wire run with coverage, a living Markdown specification (`SPEC.md`), a Simulator run with
-screenshots and video, and an automated evidence audit (`journey-qa`). With its default backend the audit matches
-the quoted strings, numbers and approval/refusal words of each English claim against that claim's own recorded
-text; it does not judge the screenshot or video images, and a claim with nothing it can check fails the run as
-not judged rather than passing. See section 4 below.
+A LeanNative journey (`LeanNative.Journey`) is a Lean program that runs on the Mac and drives the app on the iOS
+Simulator through the same labels a person and VoiceOver see. Every step can check outcomes against the app's own
+pure Lean `update`, with no parallel `Ids.lean` catalog and no hand-rolled `waitUntil` polling loops. Journeys run on
+the Simulator only: the renderer, the shell and the real controls are what a person uses, so they are what a
+journey drives. A passing run produces the evidence (`journeys.json`, a PNG at every checkpoint, the screen
+recording), the living Markdown specification (`SPEC.md`), which an app commits and CI diffs, and the input to an
+automated evidence audit (`journey-qa`). With its default backend the audit matches the quoted strings, numbers
+and approval/refusal words of each English claim against that claim's own recorded text (for a screenshot, the
+text Vision OCR reads in it); it does not judge the images beyond that, and a claim with nothing it can check fails
+the run as not judged rather than passing. See section 3 below.
+
+What a journey cannot do through the screen (make a capability fail, send a malformed answer, time out a
+protocol) is a unit test's, against the code that handles it. Source coverage of a journey run comes from LeanCov,
+a separate tool, not from a record LeanNative keeps (see "Coverage" below).
 
 ## Visible-English VoiceOver selectors
 
 `LeanNative.Journey.Find` (`framework/lean/LeanNative/Journey.lean`) addresses controls by their visible English
 labels rather than synthetic identifiers. The generated Objective-C shell (`LeanNativeShell/Render.lean`,
 `LeanNativeShell/Grammar.lean`) populates standard UIKit VoiceOver properties so assistive technology and XCTest
-(`framework/native/testkit/LNDriver.m`, `LNTest.m`) see the same labels; `LeanNative.Journey.Wire` mirrors the
-same resolution order when running headless.
+(`framework/native/testkit/LNDriver.m`, `LNTest.m`) see the same labels.
 
-| Selector | UIKit / VoiceOver binding (`Render.lean`, `Grammar.lean`) | Headless `Wire.lean` lookup order |
+| Selector | UIKit / VoiceOver binding (`Render.lean`, `Grammar.lean`) | `LNDriver.m` finds |
 |---|---|---|
-| `Find.field label` | `Render.lean` sets `control.accessibilityLabel = label.length ? label : placeholder` on create and update for `UITextField` / `UITextView` | `.input` label → `.input`/`.field` placeholder → `.id` |
-| `Find.toggle label` | `Grammar.lean` sets `l.isAccessibilityElement = NO` and `sw.accessibilityLabel = n[@"label"]` (updated on re-render) | `.toggle` label → `.id` |
-| `Find.picker label` | `Grammar.lean` sets `b.accessibilityLabel = n[@"label"]` and `b.accessibilityValue = chosenTitle` | `.picker` label → `.id` |
-| `Find.labeled label` | `Grammar.lean` sets `l.isAccessibilityElement = NO`, `v.isAccessibilityElement = YES`, `v.accessibilityLabel = n[@"label"]`, `v.accessibilityValue = n[@"value"]` | `.labeled` label → `.id` |
+| `Find.field label` | `Render.lean` sets `control.accessibilityLabel = label.length ? label : placeholder` on create and update for `UITextField` / `UITextView` | a text input with that label, falling back to placeholder or identifier |
+| `Find.toggle label` | `Grammar.lean` sets `l.isAccessibilityElement = NO` and `sw.accessibilityLabel = n[@"label"]` (updated on re-render) | a switch with that label, falling back to identifier |
+| `Find.picker label` | `Grammar.lean` sets `b.accessibilityLabel = n[@"label"]` and `b.accessibilityValue = chosenTitle` | a picker with that label, falling back to identifier |
+| `Find.labeled label` | `Grammar.lean` sets `l.isAccessibilityElement = NO`, `v.isAccessibilityElement = YES`, `v.accessibilityLabel = n[@"label"]`, `v.accessibilityValue = n[@"value"]` | the row's value, falling back to identifier |
 
 The remaining `Find` constructors cover buttons (`Find.button`), tab items (`Find.tab`), alert actions
 (`Find.alert`), navigation bars (`Find.nav`, `Find.back`), visible text regexes (`Find.text`, `Find.beginning`),
@@ -66,17 +71,16 @@ claims with executable UI steps. Existing `⟨"name", do ...⟩` journeys remain
 | `see "substring"` | Auto-polls until visible text containing the substring appears on screen |
 | `seeNo target` | Auto-polls until a visible text substring (or explicit `Find`) is absent |
 | `isEnabled target` / `isDisabled target` | Auto-polls control state until present and enabled (or disabled) |
-| `checkpoint "name" "Visual QA claim"` | Calls `shot name` (`<name>.png` on Simulator, `<name>.wire.json` + `visibleTexts` headless) and attaches `{ name, claim, atMs, step }` to `journeys.json` while keeping `"screenshots"` compatible with `export-evidence` |
-| `themedCheckpoint "name" "Visual QA claim"` | `checkpoint`, then on a Simulator one more screenshot of the same screen in the other appearance (`<name>-dark`, or `<name>-light` on a dark simulator), taken on the simulator `LEANNATIVE_SIMULATOR_UDID` names (`ui-tests` sets it) and put back afterwards; it fails if that variable is unset rather than change whichever simulator is booted. Headless it is `checkpoint` alone, so `SPEC.md` and the claims `journey-qa` judges are the same on both drivers |
+| `checkpoint "name" "Visual QA claim"` | Calls `shot name` (`screenshots/<name>.png`) and attaches `{ name, claim, atMs, step }` to `journeys.json` while keeping `"screenshots"` compatible with `export-evidence` |
+| `themedCheckpoint "name" "Visual QA claim"` | `checkpoint`, then one more screenshot of the same screen in the other appearance (`<name>-dark`, or `<name>-light` on a dark simulator), taken on the simulator `LEANNATIVE_SIMULATOR_UDID` names (`ui-tests` sets it) and put back afterwards; it fails if that variable is unset rather than change whichever simulator is booted. The variant carries no claim, so `SPEC.md` and the claims `journey-qa` judges are a plain `checkpoint`'s |
 
-Standard `LeanNative.Journey` primitives (`launch`, `activate`, `home`, `failNext`, `log`, `expect`, `expectEq`)
+Standard `LeanNative.Journey` primitives (`launch`, `activate`, `home`, `scrollTo`, `log`, `expect`, `expectEq`)
 compose freely inside `step` blocks, as do pure Lean expressions over the app's own `update`.
 
 ### Example: `examples/simple/Simple/Journeys.lean`
 
 ```lean
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
 import Simple.App
 
@@ -129,36 +133,36 @@ end Simple.Journeys
 
 open Simple.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [tour] args (wire := some (LeanNative.Journey.Wire.app Simple.app))
+  LeanNative.Journey.main [tour] args
 ```
 
-## Writing an app's journeys: few, long, and the same on both drivers
+## Writing an app's journeys: few, long, and on the Simulator
 
-These are the lessons of moving a real app's suite to the English DSL (winnowwallet/winnow-lean #176 and #177, a
-Bitcoin wallet with a regtest node behind it). They are what this repository's examples now do.
+These are the lessons of moving a real app's suite to the English DSL (a Bitcoin wallet with a regtest node behind
+it: winnowwallet/winnow-lean #176, #177 and #178). They are what this repository's examples do.
 
 **Few, long journeys.** A journey is a person's story through the app, not one feature per test: winnow went from
 28 journeys to 5, each a sequence of `step` blocks that carries the state one step leaves into the next (a wallet
-funded in step 1 is the one that pays in step 2). Each launch, each fixture start, and on a Simulator each
-relaunch and settle is paid once per journey, so fewer journeys is most of the speed. native-demo here went from 9
+funded in step 1 is the one that pays in step 2). Each launch, each fixture start, and each relaunch and settle on
+the Simulator is paid once per journey, so fewer journeys is most of the speed. native-demo here went from 9
 journeys to 2, bluetooth-auth from 2 to 1 (a relaunch inside a journey is a `launch` step, not a new journey).
 
-**The same journey on both drivers.** Every journey runs unchanged headless (`wire-journeys`: the app's own
-`update` and `view` in a child process, with whatever real services the app needs) and on the Simulator
-(`ui-tests` with `UI_JOURNEY`). Do not branch on `headless` to skip work on one of them: a step that cannot run on
-both does not belong in a journey. The run's `SPEC.md` is then the same from either driver, which CI checks.
+**On the Simulator only.** Journeys run through `ui-tests` with `UI_JOURNEY`, on a throwaway simulator, against
+the Debug build of the app: its renderer, its shell and real controls. There is no second driver to keep in step
+with the first (winnowwallet/winnow-lean #178 made the same change for its app).
 
-**Protocol-only coverage goes to unit suites.** What a journey would only check through the headless shell (a
-capability made to fail with `failNext`, a driver's refusal timings, a parser, a wire format) is faster and more
-precise as a test of its own. native-demo's headless-only `failNext` journey is now part of
-`LeanNativeTest/English.lean`; winnow moved six journey modules' coverage into its records, backend and IO suites.
-When you drop a journey, say in the pull request where each behaviour it covered is still tested.
+**Protocol and failure checks go to unit tests.** What a journey cannot do through the screen is faster and more
+precise as a test of its own, against the code that handles it: a capability's failure answer (the typed clients'
+fixtures in `LeanNativeTest/Clients.lean`), a refusal, a parser, a wire format. The English DSL itself is tested
+against a stand-in for the simulator's driver (`LeanNativeTest/English.lean`). winnow moved six journey modules'
+coverage into its records, backend and IO suites. When you drop a journey, say in the pull request where each
+behaviour it covered is still tested.
 
-**One shared fixture.** `ui-tests` and `wire-journeys` take the same `UI_BEFORE` / `UI_AFTER` hooks and pass the
-`KEY=VALUE` lines the hook leaves in `<UI_OUT>/test-env` to the journeys, so one fixture script serves both
-drivers. Start the expensive part once and let every suite attach to it: winnow's `scripts/ui-fixture` reuses one
-regtest `bitcoind` (named by an environment variable) for its regtest suites and its headless journeys instead of
-one node per suite.
+**One shared fixture.** `ui-tests` takes `UI_BEFORE` / `UI_AFTER` hooks and passes the `KEY=VALUE` lines the hook
+leaves in `<UI_OUT>/test-env` to the journeys, so one fixture script serves the UI tests and the journeys. Start
+the expensive part once and let every suite attach to it: winnow's `scripts/ui-fixture` reuses one regtest
+`bitcoind` (named by an environment variable) for its regtest suites and its journeys instead of one node per
+suite.
 
 **Direct finders where the target is known.** A plain `String` target is resolved among several candidates
 (`click "Send"` tries `Find.button` then `Find.id`; `see "Fee" is …` tries `Find.labeled`, `Find.field` and
@@ -168,27 +172,30 @@ visible label (`click the button Send`), which is what `journey-qa` matches step
 `.button` through the DSL's target classes, so write `Find.button` in full, or give it a short name in the app's
 journeys (winnow's `btn` and `lbl`).
 
-**What the screenshot shows is what the claim is about.** A headless snapshot holds the whole view tree; a
-Simulator screenshot holds what fits on the screen. Before a `checkpoint` whose claim quotes text below the fold,
-`scrollTo` it (bluetooth-auth scrolls to 'Forget' before `bluetooth-auth-remembered`). `journey-qa --require-png`
-reads the PNG with Vision OCR and fails the run when it is not there.
+**What the screenshot shows is what the claim is about.** A screenshot holds what fits on the screen. Before a
+`checkpoint` whose claim quotes text below the fold, `scrollTo` it (bluetooth-auth scrolls to 'Forget' before
+`bluetooth-auth-remembered`). `journey-qa --require-png` reads the PNG with Vision OCR and fails the run when the
+quoted text is not there.
 
 **Appearance variants without touching other simulators.** `themedCheckpoint` takes the dark (or light) variant on
 the simulator `ui-tests` chose, by `LEANNATIVE_SIMULATOR_UDID`, so journeys running on other simulators of the same
 Mac are left alone. Use it for the few screens whose look you want in both appearances.
 
-**A committed spec, checked.** Commit the `--spec` output beside the app (these examples keep
-`examples/<example>/JOURNEYS_SPEC.md`) and have CI diff the run's `SPEC.md` against it, headless and after the
-Simulator run:
+**A committed spec, diffed against the Simulator's.** A run whose journeys all pass writes `<UI_OUT>/SPEC.md`.
+Commit it beside the app (these examples keep `examples/<example>/JOURNEYS_SPEC.md`) and have CI diff the run's
+against it, so a journey whose steps or claims changed without the spec fails the build:
 
 ```bash
-APP_DIR=examples/simple framework/native/ci/wire-journeys journeys --spec --spec-out "$PWD/examples/simple/JOURNEYS_SPEC.md"
+diff -u examples/simple/JOURNEYS_SPEC.md "$UI_OUT/SPEC.md"
 ```
 
-**Strict audit on both runs.** Run `journey-qa --backend heuristic` on the headless bundle and
-`journey-qa --backend heuristic --require-png` on the Simulator's, and never pass `--allow-unjudged`: a claim the
-rules cannot judge is a claim to rewrite (quote the on-screen text it is about, and keep negations such as
-"missing" or "not" out of the unquoted words).
+To regenerate it, copy a passing run's `SPEC.md`, or pass `--spec-out` to the journeys executable, which writes a
+copy there when the run passes (`UI_JOURNEY="$PWD/examples/simple/.lake/build/bin/journeys --spec-out
+$PWD/examples/simple/JOURNEYS_SPEC.md"`).
+
+**Strict audit.** Run `journey-qa --backend heuristic --require-png` on the Simulator run, and never pass
+`--allow-unjudged`: a claim the rules cannot judge is a claim to rewrite (quote the on-screen text it is about, and
+keep negations such as "missing" or "not" out of the unquoted words).
 
 **Remove what nothing uses.** End-to-end flags and fault hooks kept "just in case" are code paths the journeys do
 not run; winnow removed its `Faults.check` hooks and seven unused `WINNOW_E2E_*` flags.
@@ -204,68 +211,43 @@ What winnow measured (winnow-lean #177's description, before on its #175 CI run)
 
 | Suite | Before | After |
 |---|---|---|
-| Headless journeys | 28 journeys, 6 min 53 s | 5 journeys, 69–82 s |
-| Regtest suites and headless journeys | one `bitcoind` per suite (`app / lean` job 9 min 24 s) | one shared `bitcoind`, 4 min 24 s |
+| Journeys on its former view-tree driver (since removed) | 28 journeys, 6 min 53 s | 5 journeys, 69–82 s |
+| Regtest suites and those journeys | one `bitcoind` per suite (`app / lean` job 9 min 24 s) | one shared `bitcoind`, 4 min 24 s |
 | Simulator journeys | 14 journeys on 3 shards: 14 min 54 s of XCTest, 28 min 50 s of runner time, 24 min 07 s wall | 5 journeys in one job: 10 min 20 s of XCTest, 11 min 06 s wall |
 
-## Four outputs from one journey
-
-Passing `wire := some (LeanNative.Journey.Wire.app myApp)` to `LeanNative.Journey.main` lets the same executable
-produce four independent artifacts:
+## What one journey run produces
 
 | Output | How to run | What it produces |
 |---|---|---|
-| **1. Headless wire + coverage** | `<exe> --wire <dir>` or `APP_DIR=… framework/native/ci/wire-journeys journeys` | `journeys.json`, `screenshots/<name>.wire.json` (visible wire trees), and `coverage.json` (`total`, `neverMsgs`, `neverCmds`, per-journey `msgs`/`cmds`/`caps`) |
-| **2. Living Markdown spec** | Simulator `ui-tests` (automatic on pass) or `<exe> --spec [--spec-out SPEC.md] [--spec-stdout] [dir]` | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
-| **3. Simulator UI tests + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests` then `journey-media` | `journeys.json`, `SPEC.md` (on pass), real `screenshots/<name>.png`, `.xcresult`, browser-ready MP4, and `journey-provenance.json` (version 2, SHA-256 verified) |
-| **4. QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Default backend: checks bundle structure, requires each English claim to be supported by its own snapshot text or step trace (a claim it cannot judge fails the run unless `--allow-unjudged`), then runs three negative controls (`leannative.journey-qa-report/1`). Judging screenshot images needs an external model backend to be configured |
+| **1. Simulator run + media** | `APP_DIR=… APP_ROOT=… SCHEME=… UI_JOURNEY=<exe> framework/native/ci/ui-tests`, then `journey-media` | `journeys.json`, real `screenshots/<name>.png`, `.xcresult`, the screen recording; `journey-media` makes a browser-ready MP4 and `journey-provenance.json` (version 2, SHA-256 verified) |
+| **2. Living Markdown spec** | automatic when every journey passes; `--spec-out <path>` for a copy | Deterministic `SPEC.md` listing each journey's title, story, executed steps (`✓`/`✗`), and visual checkpoints |
+| **3. QA audit** | `framework/native/ci/journey-qa <bundle-dir> [--media <media-dir>] [--require-png] [--require-video] [--report <out.json>]` | Default backend: checks bundle structure, requires each English claim to be supported by its own screenshot's text or step trace (a claim it cannot judge fails the run unless `--allow-unjudged`), then runs three negative controls (`leannative.journey-qa-report/1`). Judging screenshot images beyond their text needs an external model backend to be configured |
 
-### 1. Headless wire run (`--wire` and `coverage.json`)
-
-In `Mode.wire` (`--wire` or `LEANNATIVE_DRIVER=wire`), the journey executable spawns itself as `--wire-app <port>`
-with the compiled app and `LeanNative.Journey.Wire.Shell` (a file-backed Keychain, sandboxed paths under
-`LEANNATIVE_WIRE_DIR`, clipboard, and scripted capability faults via `failNext`). No simulator or XCTest is needed,
-so it runs on Linux and macOS in seconds.
-
-When the run finishes, `LeanNative.Journey.writeCoverage` writes `<dir>/coverage.json` tallying every `Msg`, `Cmd`,
-and shell capability observed during the run alongside `neverMsgs` and `neverCmds` when the app provides
-`Native.Tagging` (via `LeanNative.TagDeriving`).
-
-### 2. Living Markdown specification (`--spec`)
+### 1. Simulator `ui-tests` and `journey-media`
 
 ```bash
-examples/simple/.lake/build/bin/journeys --spec --spec-out SPEC.md /tmp/simple-spec
-```
-
-Passing simulator runs (`Mode.xctest`) emit the exact same `SPEC.md` automatically alongside `journeys.json`
-(and also write `--spec-out <path>` when passed), so simulator-only apps can check `diff -u SPEC.md <dir>/SPEC.md`
-directly without running `--wire`.
-
-`--spec` runs the journeys headless (when `wire` is provided and `LEANNATIVE_DRIVER` is unset) and emits
-deterministic Markdown via `LeanNative.Journey.renderSpecMarkdown` to `<dir>/SPEC.md` (and to `--spec-out <path>`,
-or stdout with `--spec-stdout`, sending progress lines to stderr). Checking `diff -u SPEC.md <generated>` in CI
-guarantees that the specification matches the executed journeys rather than stale prose.
-
-### 3. Simulator `ui-tests` and `journey-media`
-
-```bash
+(cd examples/simple && lake build journeys)
 APP_DIR=examples/simple APP_ROOT=Simple SCHEME=Simple \
   UI_JOURNEY="$PWD/examples/simple/.lake/build/bin/journeys" \
   framework/native/ci/ui-tests
 ```
 
 On macOS with Xcode, `ui-tests` drives the built UIKit app through `LNDriver.m` on a throwaway iOS Simulator,
-capturing real PNG screenshots at every `checkpoint`, writing `SPEC.md` on pass, and recording the screen. When
-`LEAN_COV_FILE` and `LEAN_COV_SITES` are set in the caller's environment, `ui-tests` and `Journey.launch`
-automatically forward them into the simulator app's launch environment (without forwarding `LEAN_COV_DEFER_INIT`)
-so instrumented simulator builds record source-level coverage directly. `export-evidence` and
-`journey-media` verify every screenshot and transcode the recording into a browser-ready MP4 with
-`journey-provenance.json` (version 2), hashing every file and refusing any run that did not pass.
+capturing real PNG screenshots at every `checkpoint`, writing `SPEC.md` on pass, and recording the screen.
+`export-evidence` and `journey-media` verify every screenshot and transcode the recording into a browser-ready MP4
+with `journey-provenance.json` (version 2), hashing every file and refusing any run that did not pass.
 
-### 4. Evidence audit and its negative controls (`journey-qa`)
+### 2. Living Markdown specification (`SPEC.md`)
+
+A run whose journeys all pass writes deterministic Markdown (`LeanNative.Journey.renderSpecMarkdown`) to
+`<UI_OUT>/SPEC.md`, and to `--spec-out <path>` when the journeys executable is given one; a failed run writes
+neither. Checking `diff -u JOURNEYS_SPEC.md <UI_OUT>/SPEC.md` in CI guarantees that the specification matches the
+executed journeys rather than stale prose.
+
+### 3. Evidence audit and its negative controls (`journey-qa`)
 
 ```bash
-framework/native/ci/journey-qa /tmp/simple-wire --report /tmp/simple-qa.json
+framework/native/ci/journey-qa "$SIM_RUN" --backend heuristic --require-png --report "$SIM_RUN/journey-qa.json"
 framework/native/ci/journey-qa "$SIM_RUN" --media "$MEDIA_DIR" --require-png --require-video
 ```
 
@@ -294,11 +276,11 @@ PNG paths. No backend is sent video frames; for the MP4 only the path, duration,
    every `step` executed at least one recorded DSL action and the journey executed verification assertions (`see`,
    `seeNo`, `isEnabled`, `isDisabled`); every `checkpoint` appears in top-level `screenshots`, carries a claim, has
    monotonic `atMs` within its enclosing step, has the same claim where its step records it, and has a valid
-   non-empty `.png` or `.wire.json`; and any MP4 recording has a positive `mvhd` duration and `tkhd` dimensions.
+   non-empty `<name>.png`; and any MP4 recording has a positive `mvhd` duration and `tkhd` dimensions.
 2. **Claim support.** Each claim is compared with its own evidence and nothing else in the bundle. A checkpoint's
-   evidence is the text of its own snapshot: `<name>.wire.json` and `visibleTexts` in wire mode, and for a Simulator
-   `.png` the text macOS Vision OCR reads in it (`VNRecognizeTextRequest`, compiled from pure Objective-C with no
-   Swift and no third-party packages). On macOS, a helper build failure or OCR error/timeout fails the run rather
+   evidence is the text of its own screenshot: what macOS Vision OCR reads in the `.png` (`VNRecognizeTextRequest`,
+   compiled from pure Objective-C with no Swift and no third-party packages), or, in a test fixture, the text the
+   PNG carries in a `visible_texts` text chunk, which is read in place of OCR. On macOS, a helper build failure or OCR error/timeout fails the run rather
    than silently yielding no text; the helper is installed under a fixed executable name (`leannative-vision-ocr`)
    so macOS keeps its compiled Vision model cache across runs (after the first one-time on-device compilation for a
    machine and macOS build, OCR finishes in a fraction of a second per screenshot). A step's evidence is its own
@@ -340,17 +322,29 @@ The report (`--report`, schema `leannative.journey-qa-report/1`, written for a f
 `claims_supported_by_text_rules`, `unjudged`, `left_to_backend`, `allow_unjudged`, and each negative-control
 variant's outcome. Run `framework/native/ci/journey-qa --help` for all options.
 
+## Coverage
+
+Which of the app's Lean a journey run executed is LeanCov's to measure, a separate tool: build the app with its
+instrumentation, and set `LEAN_COV_FILE` and `LEAN_COV_SITES` in the environment `ui-tests` runs in. `ui-tests` and
+`Journey.launch` forward them into the simulator app's launch environment (never `LEAN_COV_DEFER_INIT`), resolving a
+relative `LEAN_COV_FILE` against the host's working directory, so an instrumented simulator build records
+source-level coverage directly. LeanNative itself keeps no record of a run's messages or commands.
+
 ## Framework tests
 
 The framework's own checks (`make check`, `cd framework/lean && lake test`) run:
 
-- `LeanNativeTest/English.lean`: verifies `Render.lean` and `Grammar.lean` VoiceOver Objective-C output,
-  `Html.allIds`, `slugify`, visible-English selectors, idempotent toggles, `Find.inside` duplicate-row
-  disambiguation, `--spec` / `--spec-out` byte identity, step-prefixed failure diagnostics, `themedCheckpoint`
-  (headless, light and dark simulators against a stand-in `simctl`, and no `LEANNATIVE_SIMULATOR_UDID`),
-  `failNext` against a small Keychain app, and refused steps.
+- `LeanNativeTest/English.lean`: runs journeys as `ui-tests` does, with the test as a stand-in for the simulator's
+  driver (it answers each command as `LNDriver.m` would, for a small vault form). It verifies the DSL verbs and the
+  commands they send, idempotent toggles, `Find.inside` duplicate-row disambiguation, step-prefixed failure
+  diagnostics and a driver's refusal, `SPEC.md` and `--spec-out` (exact Markdown, byte identity, none from a failed
+  run), the LeanCov variables `launch` forwards, `themedCheckpoint` (light and dark simulators against a stand-in
+  `simctl`, and no `LEANNATIVE_SIMULATOR_UDID`), and `Render.lean` / `Grammar.lean` VoiceOver Objective-C output,
+  `Html.allIds` and `slugify`.
 - `framework/scripts/tests/test_journey_qa.py`: verifies `journey-qa` pass cases, structural and claim failures,
-  hollow-step rejection, and negative-control enforcement against both honest and rubber-stamp external judges.
+  hollow-step rejection, and negative-control enforcement against both honest and rubber-stamp external judges. Its
+  screenshots carry their text in a `visible_texts` chunk, so it needs no Vision; one test compiles the OCR helper
+  and reads a real PNG on macOS.
 - `framework/scripts/tests/test_journey_qa_falsified.py`: falsifies a passing three-screen bundle one way at a
   time (a quoted value or number changed, approval and refusal flipped, a fluent false sentence, two checkpoints'
   claims swapped, a step's actions emptied) and checks that the heuristic backend rejects each or reports it not
