@@ -25,6 +25,8 @@ That checks, with no simulator:
 * `launch` forwarding the host's LeanCov variables; the options `Journey.main` no longer takes refused;
 * `themedCheckpoint` on light and dark simulators against a stand-in `simctl`, and without
   `LEANNATIVE_SIMULATOR_UDID`;
+* `drag` and `pressKey`: the commands they send, the actions they record, `parseKey`'s notation (`Html.key`'s), a
+  key that is not one refused before anything is pressed, and `frame` / `focused` read from `describe`;
 * `LeanNativeShell`'s per-node Grammar/Render AST VoiceOver properties (`isAccessibilityElement`,
   `accessibilityLabel`, `accessibilityValue`). -/
 
@@ -131,8 +133,9 @@ def standIn (state : IO.Ref Vault) (cmd : Json) : IO Json := do
   | "describe" =>
     match el? with
     | some el => return ok [("exists", Json.bool true), ("type", Json.str el.kind), ("label", Json.str el.label),
-                            ("value", Json.str el.value)]
-    | none => return refuse missing
+                            ("value", Json.str el.value), ("frame", Json.str "{{16, 120.5}, {358, 44}}"),
+                            ("focused", Json.bool (el.kind == "field" && el.label == "Vault name"))]
+    | none => return ok [("exists", Json.bool false)]
   | "tap" =>
     match el? with
     | none => return refuse missing
@@ -148,6 +151,21 @@ def standIn (state : IO.Ref Vault) (cmd : Json) : IO Json := do
     | some { kind := "field", label := "Budget in sats", .. } =>
       state.set { m with amount := (cmd.getObjValAs? String "text").toOption.getD "" }; return ok
     | _ => return refuse missing
+  -- the banner pulled down far enough clears the form; a shorter drag leaves it
+  | "drag" =>
+    match el? with
+    | none => return refuse missing
+    | some el =>
+      let dy := (cmd.getObjValAs? Int "dy").toOption.getD 0
+      if el.label == "Vault ready for co-signing" && dy ≥ 300 then state.set {}
+      return ok
+  -- cmd-return is Create vault's key
+  | "key" =>
+    let key := (cmd.getObjValAs? String "key").toOption.getD ""
+    let mods := (cmd.getObjValAs? (List String) "modifiers").toOption.getD []
+    let ready := !m.vault.trimAscii.isEmpty && !m.amount.trimAscii.isEmpty
+    if key == "return" && mods == ["cmd"] && ready then state.set { m with submitted := true }
+    return ok
   | _ => return ok
 
 /-! ## Journeys against the stand-in -/
@@ -255,6 +273,31 @@ def themedJourney : Journey :=
       launch
       see "Window spend"
       themedCheckpointWith fakeSimctl "01-themed" "Screen shows 'Window spend'" (settle := 0)
+
+def keysAndDragJourney : Journey :=
+  journey "Keys and a drag" (slug := "keys-drag") where
+    step "Pressing 'cmd+return' with the form filled shows 'Vault ready for co-signing'" do
+      launch
+      enter "Treasury" into "Vault name"
+      expect (← focused (.field "Vault name")) "the Vault name field does not have the keyboard"
+      expect (!(← focused (.field "Budget in sats"))) "the Budget in sats field has the keyboard"
+      enter "200" into "Budget in sats"
+      pressKey "cmd+return"
+      see "Vault ready for co-signing"
+    step "Dragging the banner down by 400 points clears the form to '0 of 250'" do
+      let some r ← frame (.labeled "Window spend") | failure "Window spend has no frame"
+      expectEq "Window spend's frame" r { x := 16, y := 120.5, width := 358, height := 44 }
+      expectEq "a missing element's frame" (← frame (.labeled "No such row")) none
+      press (.labeled "Window spend") 0.5 (offset := some (24, 10))
+      drag (Find.text "^Vault ready") 0 400
+      seeNo "Vault ready for co-signing"
+      see "Window spend" is "0 of 250"
+
+def badKeyJourney : Journey :=
+  journey "A key that is not one" (slug := "bad-key") where
+    step "Pressing 'cmd+hyper+k' is refused before anything is pressed" do
+      launch
+      pressKey "cmd+hyper+k"
 
 /-! ## Structured Grammar/Render AST VoiceOver assertions -/
 
@@ -649,6 +692,59 @@ def testVerbsAndSpec (selfExe : System.FilePath) : IO Unit := do
   IO.FS.removeDirAll dir
 
 
+/-- `parseKey` takes `Html.key`'s notation, and `Rect.parse` `NSStringFromCGRect`'s. -/
+def testKeyAndFrameParsing : IO Unit := do
+  let ok (spec : String) (want : String × List String) :=
+    check s!"parseKey {spec}" ((parseKey spec).toOption == some want) s!"{repr (parseKey spec).toOption}"
+  ok "down" ("down", [])
+  ok "cmd+k" ("k", ["cmd"])
+  ok "Cmd+Shift+N" ("n", ["cmd", "shift"])
+  ok "ctrl+alt+right" ("right", ["ctrl", "alt"])
+  ok "cmd++" ("+", ["cmd"])
+  ok "+" ("+", [])
+  ok "[" ("[", [])
+  for bad in ["", "cmd+", "hyper+k", "cmd+pageup", "kk"] do
+    check s!"parseKey refuses {(Json.str bad).compress}" (parseKey bad).toOption.isNone
+  check "Rect.parse reads NSStringFromCGRect"
+    (Rect.parse "{{-12.5, 300}, {390, 44.33}}" == some { x := -12.5, y := 300, width := 390, height := 44.33 })
+  check "Rect.parse refuses what is not a frame" (Rect.parse "{{1, 2}, {3}}" == none && Rect.parse "" == none)
+
+/-- `drag` and `pressKey` against the stand-in: the commands, the recorded actions, and a bad key refused before
+anything is sent. -/
+def testDragAndKeys (selfExe : System.FilePath) : IO Unit := do
+  let dir ← IO.FS.createTempDir
+  let runDir := dir / "keys-drag"
+  let (rc, commands, printed) ← runWithStandIn selfExe #["--run-keys-drag", runDir.toString] runDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "pressKey and drag journey passes against the stand-in" (rc == 0) printed
+  let keys := commands.filter (opOf · == "key")
+  check "pressKey sends the key and its modifiers"
+    (keys.size == 1 && (keys[0]!.getObjValAs? String "key").toOption == some "return" &&
+     (keys[0]!.getObjValAs? (List String) "modifiers").toOption == some ["cmd"]) s!"{keys}"
+  let drags := commands.filter (opOf · == "drag")
+  check "drag sends the element and the offset in points"
+    (drags.size == 1 && (drags[0]!.getObjVal? "find").toOption == some (Find.text "^Vault ready").toJson &&
+     (drags[0]!.getObjValAs? Int "dx").toOption == some 0 && (drags[0]!.getObjValAs? Int "dy").toOption == some 400)
+    s!"{drags}"
+  let presses := commands.filter (opOf · == "press")
+  check "press at an offset sends the point from the element's corner"
+    (presses.size == 1 && ((presses[0]!.getObjValAs? Json "at").toOption.map fun a =>
+      ((a.getObjValAs? Float "x").toOption, (a.getObjValAs? Float "y").toOption)) == some (some 24, some 10))
+    s!"{presses}"
+  let arr ← journeysOf runDir
+  let steps := ((arr[0]?.map fun j => (j.getObjValAs? (Array Json) "steps").toOption.getD #[]).getD #[])
+  let actsOf (i : Nat) := ((steps[i]?.map fun s => (s.getObjValAs? (Array String) "actions").toOption.getD #[]).getD #[])
+  check "pressKey is recorded as the step's action, with the key as written"
+    ((actsOf 0).contains "pressKey \"cmd+return\"") s!"{actsOf 0}"
+  check "drag is recorded as the step's action, with its offset"
+    ((actsOf 1).contains "drag a text matching ^Vault ready by (0, 400)") s!"{actsOf 1}"
+  let badDir := dir / "bad-key"
+  let (badRc, badCommands, badOut) ← runWithStandIn selfExe #["--run-bad-key", badDir.toString] badDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "a key that is not one fails its step, saying why, and nothing is pressed"
+    (badRc != 0 && (badOut.find? "\"hyper\" is not a modifier").isSome && !badCommands.any (opOf · == "key")) badOut
+  IO.FS.removeDirAll dir
+
 def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
   let dir ← IO.FS.createTempDir
   -- 1. forwards LEAN_COV_FILE & LEAN_COV_SITES, omits LEAN_COV_DEFER_INIT, preserves caller overrides, and writes
@@ -802,14 +898,18 @@ def main (args : List String) : IO UInt32 := do
   | "--run-sim-cov" :: rest => LeanNative.Journey.main [simCovJourney] rest
   | "--run-sim-fail" :: rest => LeanNative.Journey.main [simFailJourney] rest
   | "--run-themed" :: rest => LeanNative.Journey.main [themedJourney] rest
+  | "--run-keys-drag" :: rest => LeanNative.Journey.main [keysAndDragJourney] rest
+  | "--run-bad-key" :: rest => LeanNative.Journey.main [badKeyJourney] rest
   | _ =>
     testVoiceOverAccessibility
     testAllIds
     testRenderSpec
     testEnvForwardingPure
+    testKeyAndFrameParsing
     testVerbsAndSpec (← IO.appPath)
     testSimulatorEnvAndSpec (← IO.appPath)
     testThemedCheckpoint (← IO.appPath)
+    testDragAndKeys (← IO.appPath)
     let n ← failures.get
     IO.println (if n == 0 then "english-journey: all passed" else s!"english-journey: {n} FAILED")
     return if n == 0 then 0 else 1

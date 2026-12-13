@@ -1,8 +1,8 @@
 # Living Specification
 
-## 1. Counting, typing, text patterns, refused steps and the Home button on the Demo tab
+## 1. Counting, typing, text patterns, keys, refused steps and the Home button on the Demo tab
 
-A person counts with '+1' as the Lean model does, types names into the greeting, finds the count and the caption by pattern, is refused a missing control and a disabled one, and sends the app to the background and back.
+A person counts with '+1' as the Lean model does, types names into the greeting, finds the count and the caption by pattern, counts with the keyboard's keys, is refused a missing control and a disabled one, and sends the app to the background and back.
 
 ### Steps
 
@@ -10,6 +10,7 @@ A person counts with '+1' as the Lean model does, types names into the greeting,
 - ✓ Tapping '+1' twice gives the count the app's own update gives: 'Count: 2'
 - ✓ Typing replaces the name: 'Hello, Ada', then 'Hello, Grace Hopper', and an empty name is 'Nobody yet'
 - ✓ Patterns: 'Count: 12' has two digits, and the caption ends in 'inside the iOS app.'
+- ✓ The keys 'cmd+k' and 'down' each count one: 'Count: 13', then 'Count: 14'
 - ✓ Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was
 - ✓ The Home button and back: the log says 'went to the background' and 'back in the foreground'
 
@@ -19,12 +20,13 @@ A person counts with '+1' as the Lean model does, types names into the greeting,
 
 ## 2. The sheet, the alert, the Copies stepper, and a probe below the fold
 
-A person opens and closes the sheet, answers the alert, holds the Copies stepper up to 5 and back to 1, then scrolls the Probes tab to its last probe and asks it.
+A person opens and closes the sheet, pulls it down to close it, answers the alert, holds the Copies stepper up to 5 and back to 1, then scrolls the Probes tab to its last probe and asks it.
 
 ### Steps
 
 - ✓ The Widgets tab shows 'Fee priority' and 'Copies'
 - ✓ 'Open sheet' shows 'Swipe down or tap Close.' until 'Close'
+- ✓ 'Open sheet' again, and a drag of 'Swipe down or tap Close.' downwards closes the sheet
 - ✓ 'Alert' shows 'An alert' until its 'OK'
 - ✓ Holding the stepper's halves takes 'Copies' to '5' and back to '1'
 - ✓ The last probe, 'Push complete (the first notice)', is scrolled to, tapped and answered
