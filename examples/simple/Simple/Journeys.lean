@@ -1,5 +1,4 @@
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
 import Simple.App
 
@@ -8,9 +7,7 @@ import Simple.App
     APP_DIR=examples/simple APP_ROOT=Simple SCHEME=Simple \
       UI_JOURNEY="$PWD/examples/simple/.lake/build/bin/journeys" framework/native/ci/ui-tests
 
-or headless against the app's own `update` and `view` (LeanNative.Journey.Wire), emitting `SPEC.md`:
-
-    examples/simple/.lake/build/bin/journeys --spec /tmp/simple-wire
+on a simulator; a passing run writes `SPEC.md`, which must be `JOURNEYS_SPEC.md` beside the package (CI diffs them).
 
 Every step addresses only the visible English words on screen — no parallel `Ids.lean` catalog and no raw
 `waitUntil` polling closures — while still checking outcomes against `Simple.update`. -/
@@ -64,4 +61,4 @@ end Simple.Journeys
 
 open Simple.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [tour] args (wire := some (LeanNative.Journey.Wire.app Simple.app))
+  LeanNative.Journey.main [tour] args

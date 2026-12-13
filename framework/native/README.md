@@ -109,7 +109,7 @@ whenever another app is in front, and the Mac takes no app-switcher snapshots.
 
 | capability | Mac Catalyst (native-demo, ad-hoc signed, arm64 and x86_64 under Rosetta) |
 |---|---|
-| `auth` | LocalAuthentication is available (Touch ID or the login password); not exercised headless. Its sheet is another process's, and hiding the app does not dismiss it: an answer given after the app was hidden is dropped (team-signed, below) |
+| `auth` | LocalAuthentication is available (Touch ID or the login password); not exercised by the selftest. Its sheet is another process's, and hiding the app does not dismiss it: an answer given after the app was hidden is dropped (team-signed, below) |
 | `keychain.*` | Catalyst uses the data-protection keychain: an ad-hoc build has no keychain access group, so writes answer `status: -34018` (errSecMissingEntitlement) and reads `null`; a build signed with a team identity has one. An item behind the person's presence (`access`) has not been tried on a Mac |
 | `clipboard.*`, `paths`, `documents`, `exclude-from-backup`, `open`, `build` | available (UIKit's pasteboard is the Mac's) |
 | `http.get` | available, SOCKS included (the SOCKS probe answers 200 with ATYP 3) |
@@ -328,7 +328,7 @@ each run answering `bgtask.complete` with its outcome and its launch's tag, exce
 its identifier superseded, which answers nothing (the shell has ended its task); `BackgroundTasks.systemEvent?`
 reads both events, tag and all. The module documentation states every race and
 failure case, and `LeanNativeTest/BackgroundRun.lean` (`make check`) tests each one with gates. native-demo
-runs iOS-launched tasks through it, and its headless selftest runs one run to completion and one past
+runs iOS-launched tasks through it, and its selftest runs one run to completion and one past
 its deadline (verified on the iOS 27 simulator and under Mac Catalyst on arm64 and x86_64). These are
 tests, not proofs.
 
@@ -508,8 +508,7 @@ for a face that `notifyutil -p com.apple.BiometricKit_Sim.pearl.match` supplies 
 kept context's reads were seen to work there). And for a simulator whose Keychain refuses the access control for want of a passcode (`-25293`), the
 shell stores the item in the plain class, there only (`#if TARGET_OS_SIMULATOR`), and answers
 `"access":"unlocked"`, as `auth` notes a simulator without a passcode; no simulator here did. So that the
-Keychain refuses an unauthenticated read is a device's to show (`keychain-user-presence`, below); the headless
-driver's fake shell models the refusal, so an app's journeys meet it there.
+Keychain refuses an unauthenticated read is a device's to show (`keychain-user-presence`, below).
 
 **Typed clients: `LeanNative.Native.Client.*`** (optional; import them). `Client.Auth`, `Client.WebAuth`, `Client.Keychain`,
 `Client.Http`, `Client.CloudKit`, `Client.Push` and `Client.Bluetooth` build each capability's arguments from a typed
@@ -651,7 +650,7 @@ APP_DIR=examples/native-demo APP_ROOT=NativeDemo SCHEME=NativeDemo \
   UI_JOURNEY="$PWD/examples/native-demo/.lake/build/bin/journeys" framework/native/ci/ui-tests
 ```
 
-`ios-app.yml` takes `ui-journey:`, the name of the app package's executable, then any journey names: built, then run as `UI_JOURNEY` (`ui-journey: journeys counting` runs only `counting`).
+`ios-app.yml` takes `ui-journey:`, the name of the app package's executable, then any journey names: built, then run as `UI_JOURNEY` (`ui-journey: journeys demo` runs only `demo`).
 
 **One snapshot per look.** Every `XCUIElementQuery` makes the app walk its whole accessibility tree, fetching each
 element's attributes, on its main thread; a step that asked `exists`, `hittable`, `isEnabled` and then tapped
@@ -669,46 +668,14 @@ scrolls from 2.4 s to 1.5 s, `text` from 0.4 s to under 0.1 s. XCTest's idle wai
 private interaction option, tried with either bit) had touches land during a screen's transition, which UIKit
 drops, and journeys lost taps.
 
-**Headless: the app itself.** A LeanNative app is a `Wire` tree and a proven dispatcher, so a journey can also
-drive the app with nothing rendered: `LEANNATIVE_DRIVER=wire <journeys> <evidence dir>`
-(`LeanNative.Journey.Wire`; the executable's `main` passes the app as `Journey.main`'s `wire`). The journeys
-executable runs the app as a child of itself with a fake shell (a Keychain kept in a file, authentication that
-says yes and with `keep` gives a context, which `auth.end` and the app's going to the background end (there is
-no clock: not its time), an item behind the person's presence that is read only under a live one, `-25308`
-otherwise, paths under `<evidence dir>/wire`, a clipboard, no network, no Bluetooth, no iCloud account) and
-answers each step from the current view: an element is what a person would see (the selected tab, under the
-innermost sheet, under its alert), its text what XCTest reads from the view the identifier lands on, a tap the
-event the node advertises, sent through `Session.step` as the shell sends a touch; a node that advertises no
-event, or a disabled control, is refused. `shot` writes the visible tree as `<name>.wire.json`. No simulator, no
-XCTest, no `ui-tests`: a step costs a tree walk, so an app's journeys belong beside its other headless tests
-(native-demo's eight take about two seconds: its refusals journey, which waits out two refusals on purpose, launches
-with `LEANNATIVE_WIRE_APPEAR_TIMEOUT` and `LEANNATIVE_WIRE_ENABLED_TIMEOUT` of half a second, in place of the
-kit's 20 s and 15 s; either can also be set for a whole run). What it does not
-test is the renderer, real touches and the shell's capabilities: keep one simulator run for those, and for the
-screenshots and recording.
+**On a simulator only.** Journeys drive the real app: its renderer, its shell, real touches. What a person
+cannot do through the screen (make a capability fail, send a malformed answer) is a unit test of the code that
+handles it, as the typed clients' fixtures are (`LeanNativeTest/Clients.lean`). Which of the app's Lean a run
+executed is LeanCov's to measure, a separate tool: with `LEAN_COV_FILE` and `LEAN_COV_SITES` set, `ui-tests` and
+`Journey.launch` pass them to an instrumented simulator build ([docs/JOURNEYS.md](../../docs/JOURNEYS.md#coverage)).
 
-**Failures on purpose.** Headless, the shell is the journey's own, so a journey can make it fail:
-`failNext "keychain.get"` has the next answer to that capability fail as the system's would (a locked device's
-Keychain, `-25308`; a cancelled authentication, `userCancel`; iCloud or HTTP without a network), `times` makes it
-the next several, `answer` gives the failure itself, `when` takes only requests with these arguments (`"*"`: any
-value; a read under an authentication, `context`, and not the app's reads in the background), and a family ends in
-a dot (`cloudkit.`). Then the shell
-answers as before; a relaunch forgets what is not spent. In a simulator the shell is the real one, and
-`failNext` fails the journey saying so (`headless` tells a journey which it is in). native-demo's `failures`
-journey makes a Keychain read fail and reads the probe's answer.
-
-**What the journeys did.** Headless, each run of the app keeps a record (`LEANNATIVE_COVERAGE`, which the
-journeys executable sets for its child: `Native.Recorder`, `LeanNative.Record`): every message `update` took and
-command `perform` was given, every capability asked for and how many of its answers failed, every element
-identifier a view showed. Messages and commands are named by tag (`LeanNative.Tag`: a constructor's name, with a
-tagged field's tag after a dot, `home.feeBump`, `host.loaded.error`) when the app passed as `wire` has `tagging`
-(`Native.Tagging.derived`). Deriving the tags needs `Lean`, so an app derives them in its journeys executable
-(`import LeanNative.TagDeriving`, `deriving instance LeanNative.Tag for HomeMsg, Msg, Cmd`), never in the app that
-ships. `<evidence dir>/coverage.json` adds the runs up, for each journey and for all, with `neverMsgs` and
-`neverCmds`: what the app has that no journey sent or ran; the log's last lines say how many came of how many.
-
-CI runs them on both platforms (check.yml): `ui` on an iOS simulator, `ui-catalyst` under Mac Catalyst on
-the same GitHub-hosted macOS runner (an arm64 virtual Mac), each with its evidence exported. Under
+CI runs them on both platforms (check.yml): its `check` job on an iOS simulator, `ui-catalyst` under Mac
+Catalyst on a GitHub-hosted macOS runner (an arm64 virtual Mac), each with its evidence exported. Under
 Catalyst every test runs but Face ID: the click, scroll-wheel and Command-A paths, the selftest (BackgroundRun
 and the EffectScope drain as on iOS; the typed Keychain calls answer `unsupported status -34018`, an ad-hoc
 Mac app having no keychain access group, and reads `ok none`; HTTP and CloudKit as on iOS), and the
@@ -727,7 +694,7 @@ the Mac (a Mac Catalyst team profile that lists the Mac) and asks Apple for noth
 ```
 SIGN=(CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=<team> "CODE_SIGN_IDENTITY=Apple Development"
       CODE_SIGN_ENTITLEMENTS="$PWD/examples/native-demo/ios/NativeDemo-team.entitlements")
-# the selftest, headless: no UI test, nothing takes over the Mac
+# the selftest alone: no UI test, nothing takes over the Mac
 PREPARE_ONLY=1 APP_DIR=examples/native-demo APP_ROOT=NativeDemo SCHEME=NativeDemo \
   framework/native/ci/build-ios Debug maccatalyst
 xcodebuild -project examples/native-demo/ios/NativeDemo.xcodeproj -scheme NativeDemo \
@@ -799,11 +766,11 @@ the console: `passed`, `failed` (the line is quoted) or `not reached`, never inf
 
 | check | what the run shows | how |
 |---|---|---|
-| `selftest`, `tcp`, `background-run`, `effect-scope` | the selftest on a device: Lean's libuv TCP, BackgroundRun's completion and expiry, EffectScope's drain | headless |
-| `keychain-device-only` | the typed client's create-only `add`, `alreadyExists`, read, delete, read after delete, in the shell's device-only class (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) | headless |
-| `keychain-classes` | a `synchronizable` item written and read, and unseen by a device-only read (`-25300`) | headless |
+| `selftest`, `tcp`, `background-run`, `effect-scope` | the selftest on a device: Lean's libuv TCP, BackgroundRun's completion and expiry, EffectScope's drain | unattended |
+| `keychain-device-only` | the typed client's create-only `add`, `alreadyExists`, read, delete, read after delete, in the shell's device-only class (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`) | unattended |
+| `keychain-classes` | a `synchronizable` item written and read, and unseen by a device-only read (`-25300`) | unattended |
 | `keychain-user-presence` | an item behind the person's presence: added so and its flag read back; another upgraded in place (`protect`, and again, changing nothing); both refused to a read without an authentication (`-25308`), nobody asked; then, after one Face ID answer (`auth` with `keep`), both read under it, the second with no second prompt, and the first refused again after `auth.end`; `set` over one and a `synchronizable` one refused; nothing left behind. The selftest's line `keychain-user-presence: PASS: …` says each | the person, once |
-| `bgtask-schedule` | `bgtask.refreshStatus` `available`; `bgtask.schedule` accepted for both tasks (the simulator and the Mac answer `unavailable`); an unlisted identifier refused | headless |
+| `bgtask-schedule` | `bgtask.refreshStatus` `available`; `bgtask.schedule` accepted for both tasks (the simulator and the Mac answer `unavailable`); an unlisted identifier refused | unattended |
 | `bgtask-launch` | iOS launches the refresh task (`{"bgtask":…}`); its BackgroundRun completes and answers `bgtask.complete` | lldb |
 | `bgtask-expiration` | iOS launches the processing task and expires it (`{"bgtaskExpired":…}`); its run ends `expired` | lldb |
 | `face-id` | `auth` answered `authenticated` | the person |

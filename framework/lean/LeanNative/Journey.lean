@@ -1,6 +1,5 @@
 import Lean.Data.Json
 import Std.Async
-import LeanNative.Record
 
 /-! # Journeys: an app's UI tests as Lean programs on the host
 
@@ -8,34 +7,33 @@ A journey is a Lean program that runs on the Mac, beside the simulator. It drive
 kit's driver (framework/native/testkit/LNDriver.m, one XCUITest that is the same for every app), and checks
 what it sees against anything on the host: the app's own Lean code, a node, a file. Each UI step is one
 command to the driver and one answer, so a step that cannot be done (an element that never appears, a
-control that stays disabled) fails the journey with the driver's reason.
+control that stays disabled) fails the journey with the driver's reason. A journey is written in the words on
+screen, with `LeanNative.Journey.English`:
 
-    def counts : Journey := ⟨"counts", do
-      launch
-      tap "inc"; tap "inc"
-      waitUntil 5 "the count reaches 2" do return (← text "count") == "Count: 2"⟩
+    open LeanNative LeanNative.Journey LeanNative.Journey.English
 
-    def main := Journey.main [counts]
+    def counting : Journey :=
+      journey "Counting to two" "A person taps '+1' twice, and the count is the one the model gives."
+        (slug := "counting")
+      where
+        step "Tapping '+1' twice shows 'Count: 2'" do
+          launch
+          click "+1" (times := 2)
+          see s!"Count: {([Msg.inc, .inc].foldl (fun m msg => update msg m) app.init).count}"
+          checkpoint "counted" "The counter reads 'Count: 2'"
+
+    def main (args : List String) : IO UInt32 := Journey.main [counting] args
 
 framework/native/ci/ui-tests runs an app's journeys when it is given `UI_JOURNEY`, the executable: it starts it
 with the evidence directory, the executable listens on 127.0.0.1 and writes its port to `<dir>/driver-port`,
 and `xcodebuild test` runs the driver alone, which connects to it. Each journey's result goes to
 `<dir>/journeys.json` and the log; a failed journey is also an XCTest failure in the result bundle, with the
-journey's message. Screenshots go to `<dir>/screenshots/<name>.png` and into the result bundle.
+journey's message. Screenshots go to `<dir>/screenshots/<name>.png` and into the result bundle. A run whose
+journeys all pass writes their living specification, `<dir>/SPEC.md` (`renderSpecMarkdown`).
 
-With `LEANNATIVE_DRIVER=wire` there is no simulator at all: the journeys executable runs the app itself, compiled
-into it, as a child process answering from its view tree (LeanNative.Journey.Wire; the executable's `main` passes
-the app as `wire`). A step costs a tree walk; what that does not test is the renderer and the shell.
-
-Headless, each run of the app keeps a record of what it did (`Native.Recorder`, `LeanNative.Record`): the messages
-`update` took and the commands `perform` was given, by tag when the app passed has `tagging` (`Native.Tagging`,
-derived with `LeanNative.TagDeriving` in the journeys executable), the capabilities it asked for and the answers
-that failed, and the element identifiers its views showed. `<dir>/coverage.json` adds them up, for each journey and
-for all, with the messages and commands that never came; the log says how many came of how many. And there the
-shell is the journey's, so a journey can have it fail (`failNext`): the next answers to a capability are the
-system's failure, where the app must show it and go on.
-
-Not under Mac Catalyst: its test runner is sandboxed, and whether it may connect to the host is untested. -/
+Journeys run on the iOS Simulator only. What a person cannot do through the screen (make a capability fail, send
+a malformed answer) is a unit test's, against the code that handles it. Not under Mac Catalyst: its test runner
+is sandboxed, and whether it may connect to the host is untested. -/
 
 namespace LeanNative.Journey
 open Lean Std.Async
@@ -99,17 +97,6 @@ def Find.describe : Find → String
   | .text p => s!"a text matching {p}"
   | .inside parent child => s!"{child.describe} in {parent}"
 
-/-- Who carries out the steps: XCTest's LNDriver, or the app itself, headless (LeanNative.Journey.Wire). -/
-inductive Mode where
-  | xctest
-  | wire
-  deriving BEq, Repr
-
-/-- The app itself, for `Mode.wire`: `LeanNative.Journey.Wire.app myApp`. -/
-structure WireApp where
-  /-- Runs the app headless as the driver, connected to the host on this port, until the journey ends it. -/
-  serve : UInt16 → IO Unit
-
 /-- A connection to a driver. -/
 structure Link where
   socket : TCP.Socket.Client
@@ -122,8 +109,6 @@ structure CheckpointRecord where
   claim : String
   atMs : Nat
   step : String := ""
-  wireSnapshot : Option String := none
-  visibleTexts : Array String := #[]
   deriving Repr, BEq, Inhabited
 
 def CheckpointRecord.toJson (c : CheckpointRecord) : Json :=
@@ -131,9 +116,7 @@ def CheckpointRecord.toJson (c : CheckpointRecord) : Json :=
     ("name", Json.str c.name),
     ("claim", Json.str c.claim),
     ("atMs", Lean.toJson c.atMs)
-  ] ++ (if c.step.isEmpty then [] else [("step", Json.str c.step)])
-    ++ (match c.wireSnapshot with | some p => [("wireSnapshot", Json.str p)] | none => [])
-    ++ (if c.visibleTexts.isEmpty then [] else [("visibleTexts", Lean.toJson c.visibleTexts)]))
+  ] ++ (if c.step.isEmpty then [] else [("step", Json.str c.step)]))
 
 /-- One structured English step inside a journey (`step "claim" do ...`). -/
 structure StepRecord where
@@ -166,14 +149,8 @@ structure ActiveStep where
 
 /-- The connection to the driver. -/
 structure Driver where
-  mode : Mode
-  /-- XCTest's driver, connected once; the headless app, connected again by each launch (none while it is not
-  running) -/
-  link : IO.Ref (Option Link)
-  server : TCP.Socket.Server
-  /-- `Mode.wire`: the running app's process, and where its files go -/
-  child : IO.Ref (Option (IO.Process.Child {}))
-  wireDir : Option String
+  /-- XCTest's driver, connected once -/
+  link : Link
   /-- where `shot` writes its PNGs (the driver also attaches them to the test) -/
   screenshots : Option String
   /-- the screenshots the running journey has taken, for journeys.json -/
@@ -181,12 +158,6 @@ structure Driver where
   /-- each command's count, total and longest time (ms) and the driver's looks (snapshots) for it in the running
   journey: where a journey's time goes -/
   timing : IO.Ref (Array (String × Nat × Nat × Nat × Nat))
-  /-- `Mode.wire`: the file the running app keeps its record in (`LEANNATIVE_COVERAGE`, `Native.Recorder`) -/
-  recordFile : Option System.FilePath := none
-  /-- what has been read of the running app's record, and what the running journey and all of them did -/
-  readSoFar : IO.Ref Tally
-  journeyTally : IO.Ref Tally
-  totalTally : IO.Ref Tally
   /-- monotonic timestamp (`IO.monoMsNow`) when the current journey began -/
   journeyStartMs : IO.Ref Nat
   /-- structured English steps completed (or failed) in the current journey -/
@@ -197,8 +168,6 @@ structure Driver where
   activeStep : IO.Ref (Option ActiveStep)
   /-- DSL actions executed outside any `step` -/
   topActions : IO.Ref (Array String)
-  /-- when true (`--spec-stdout`), progress lines go to stderr so stdout carries pure Markdown -/
-  logToStderr : Bool := false
 
 /-- What a journey runs in: IO, with the driver. -/
 abbrev UI := ReaderT Driver IO
@@ -208,14 +177,6 @@ def say (line : String) : IO Unit := do
   let out ← IO.getStdout
   out.putStrLn line
   out.flush
-
-def sayProgress (toStderr : Bool) (line : String) : IO Unit := do
-  if toStderr then
-    let err ← IO.getStderr
-    err.putStrLn line
-    err.flush
-  else
-    say line
 
 /-- Records one executed DSL action in the current `step` (or at top level when outside a `step`). -/
 def recordAction (action : String) : UI Unit := do
@@ -230,7 +191,7 @@ def failure (message : String) : IO α := throw (IO.userError message)
 /-- A socket operation of Std's TCP (its `native` call), waited for on this thread; past `deadline`
 (`IO.monoMsNow`), the journey fails with `late`. Not Std's `Async.block`: that finishes each operation with a
 task in Lean's shared pool, and in Lean 4.35 a pool with one idle worker never runs a task queued just behind one
-that never ends. native-demo's ticker was such a task, and the headless journeys hung in `send`. -/
+that never ends. native-demo's ticker was such a task, and a journey's `send` hung behind it. -/
 def awaitSocket (op : IO (IO.Promise (Except IO.Error α))) (deadline : Option Nat := none)
     (late : String := "") : IO α := do
   let done := (← op).result?
@@ -278,57 +239,6 @@ private def accept (server : TCP.Socket.Server) (waitMs : Nat) (who : String) : 
     IO.sleep 50
   failure "unreachable"
 
-private def okJson : Json := Json.mkObj [("ok", true)]
-
-/-- What the running app has recorded since it was last read, added to the journey's and the run's. -/
-def takeRecord (d : Driver) : IO Unit := do
-  let some file := d.recordFile | return
-  unless ← file.pathExists do return
-  let some j := (Json.parse (← IO.FS.readFile file)).toOption | return
-  let now := Tally.ofJson j
-  let fresh := now.sub (← d.readSoFar.get)
-  d.readSoFar.set now
-  d.journeyTally.modify (·.add fresh)
-  d.totalTally.modify (·.add fresh)
-
-/-- What the host does itself when the app runs headless (`Mode.wire`): launch (the journeys executable again, as
-`--wire-app <port>`, with the environment asked for), terminate, end; none for what the app answers (`shot` and
-`activate` among them). -/
-private def wireAnswer (d : Driver) (dir : String) (op : String) (fields : List (String × Json)) : IO (Option Json) := do
-  let field (k : String) := (fields.lookup k).getD Json.null
-  let stop : IO Unit := do
-    if let some c ← d.child.get then
-      d.child.set none
-      try c.kill catch _ => pure ()
-      discard <| c.wait
-      -- what it did, before the next launch starts a record of its own
-      takeRecord d
-      d.readSoFar.set {}
-      if let some file := d.recordFile then
-        try IO.FS.removeFile file catch _ => pure ()
-    d.link.set none
-  match op with
-  | "launch" =>
-    stop
-    let env : Array (String × Option String) := match (field "env").getObj? with
-      | .ok kvs => kvs.foldl (init := #[]) fun acc (k : String) (v : Json) =>
-          match v.getStr? with | .ok s => acc.push (k, some s) | .error _ => acc
-      | .error _ => #[]
-    let port := (← d.server.getSockName).port
-    IO.FS.createDirAll dir
-    let env := match d.recordFile with
-      | some file => env.push ("LEANNATIVE_COVERAGE", some file.toString)
-      | none => env
-    let child ← IO.Process.spawn { cmd := (← IO.appPath).toString, args := #["--wire-app", s!"{port}"],
-                                   env := env.push ("LEANNATIVE_WIRE_DIR", some dir) }
-    d.child.set (some child)
-    let socket ← accept d.server 60000 "the app (LeanNative.Journey.Wire.serve)"
-    d.link.set (some { socket, pending := ← IO.mkRef .empty })
-    return some okJson
-  | "terminate" => stop; return some okJson
-  | "end" => if (← d.link.get).isNone then return some okJson else return none
-  | _ => return none
-
 /-- `ms` more spent on `op`, and `looks` more snapshots, in the running journey's timing. -/
 private def timed (d : Driver) (op : String) (ms looks : Nat) : IO Unit :=
   d.timing.modify fun rows =>
@@ -352,9 +262,7 @@ def request (op : String) (fields : List (String × Json) := []) : UI Json := do
   return answer
 where
   go (d : Driver) : IO Json := do
-    if let some dir := d.wireDir then
-      if let some j ← wireAnswer d dir op fields then return j
-    let some l ← d.link.get | failure s!"{op}: the app is not running (launch it first)"
+    let l := d.link
     let line := (Json.mkObj (("op", Json.str op) :: fields)).compress ++ "\n"
     awaitSocket (l.socket.native.send #[line.toUTF8])
     let within := match fields.lookup "timeout" with
@@ -459,7 +367,7 @@ def state (f : Find) : UI State := do
   let j ← request "state" [("find", f.toJson)]
   return { present := ← bool j "exists", enabled := ← bool j "enabled", hittable := ← bool j "hittable" }
 
-/-- Raw driver description of `f` (its node JSON in `Mode.wire`; its type, label, and value in `Mode.xctest`). -/
+/-- The driver's description of `f`: its type, label, value, frame and children (`LNDriver.m`'s `describe`). -/
 def describe (f : Find) : UI Json :=
   request "describe" [("find", f.toJson)]
 
@@ -469,7 +377,7 @@ def scrollTo (f : Find) : UI Bool := do
   let j ← request "scroll" [("find", f.toJson)]
   let hittable ← bool j "hittable"
   if !hittable then
-    if let .ok why := j.getObjValAs? String "why" then sayProgress (← read).logToStderr s!"  {f.describe} cannot be tapped: {why}"
+    if let .ok why := j.getObjValAs? String "why" then say s!"  {f.describe} cannot be tapped: {why}"
   return hittable
 
 /-- A screenshot, attached to the test as `name` and written to the screenshots directory as `<name>.png`. -/
@@ -488,25 +396,9 @@ def activate : UI Unit := do
   recordAction "activate"
   discard <| request "activate"
 
-/-- Whether the app runs headless (`LEANNATIVE_DRIVER=wire`), where the shell is the journey's own. -/
-def headless : UI Bool := do return (← read).mode == .wire
-
-/-- (headless) The next `times` answers to the capability `cap` (a name, or a family ending in a dot,
-`cloudkit.`) fail: with `answer`, or as the system fails it (`Wire.Fault.defaultAnswer`: a locked device's Keychain,
-a cancelled authentication, no network). `when`: only requests whose arguments have these fields (`"*"`: with
-any value), so a read the app makes in the background does not take the failure meant for the one the journey
-causes. Then the shell answers as before. A relaunch forgets what is not spent. In a simulator the shell is the
-real one: the journey fails, saying so. -/
-def failNext (cap : String) (times : Nat := 1) (answer : Option Json := none) («when» : List (String × Json) := []) :
-    UI Unit := do
-  unless ← headless do failure s!"failNext {cap}: capabilities fail only headless (LEANNATIVE_DRIVER=wire)"
-  recordAction s!"failNext {(Json.str cap).compress}"
-  discard <| request "fault" ([("cap", Json.str cap), ("times", toJson times)] ++ answer.toList.map (("answer", ·)) ++
-    (if «when».isEmpty then [] else [("when", Json.mkObj «when»)]))
-
 /-- A line in the journey's log and the test's. -/
 def log (message : String) : UI Unit := do
-  sayProgress (← read).logToStderr s!"  {message}"
+  say s!"  {message}"
   discard <| request "log" [("message", Json.str message)]
 
 def pause (secs : Float) : UI Unit := IO.sleep (secs * 1000).toUInt32
@@ -566,19 +458,8 @@ def LeanNative.Journey.story (j : LeanNative.Journey) : String :=
 namespace LeanNative.Journey
 open Lean Std.Async
 
-/-- `<dir>/coverage.json`: what the journeys did together (`total`, a `Tally`), the messages and commands that
-never came (`neverMsgs`, `neverCmds`: the app's lists less what came), and which each journey sent and ran. And a
-line for the log. -/
-def writeCoverage (dir : System.FilePath) (total : Tally) (each : Array (String × Tally)) (toStderr : Bool := false) : IO Unit := do
-  let names (m : Std.HashMap String Nat) : Json := toJson ((m.toArray.map (·.1)).qsort (· < ·))
-  let perJourney := Json.mkObj (each.toList.map fun (name, t) =>
-    (name, Json.mkObj [("msgs", names t.msgs), ("cmds", names t.cmds), ("caps", names t.caps)]))
-  let j := Json.mkObj [("total", total.toJson), ("neverMsgs", toJson (Tally.never total.allMsgs total.msgs)),
-                       ("neverCmds", toJson (Tally.never total.allCmds total.cmds)), ("journeys", perJourney)]
-  IO.FS.writeFile (dir / "coverage.json") (j.pretty ++ "\n")
-  sayProgress toStderr s!"journeys: the app took {total.summary} (coverage.json)"
-
-/-- Deterministic living specification Markdown generated from executed journeys (`--spec` / `--spec-out`). -/
+/-- The living specification: deterministic Markdown of the journeys a passing run executed (`<dir>/SPEC.md`, and
+`--spec-out`'s path). -/
 def renderSpecMarkdown (entries : Array (Journey × Array StepRecord × Array CheckpointRecord)) : String := Id.run do
   let mut lines : Array String := #["# Living Specification", ""]
   let mut idx := 0
@@ -609,67 +490,43 @@ def renderSpecMarkdown (entries : Array (Journey × Array StepRecord × Array Ch
   return "\n".intercalate lines.toList ++ "\n"
 
 private structure CliOpts where
-  specMode : Bool := false
-  specStdout : Bool := false
   specOut : Option System.FilePath := none
-  forceWire : Bool := false
   positional : List String := []
 
 private def parseCliOpts : List String → Except String CliOpts
   | [] => .ok {}
-  | "--spec" :: rest => do
-    let o ← parseCliOpts rest
-    return { o with specMode := true }
-  | "--spec-stdout" :: rest => do
-    let o ← parseCliOpts rest
-    return { o with specMode := true, specStdout := true }
   | "--spec-out" :: out :: rest => do
     let o ← parseCliOpts rest
-    return { o with specMode := true, specOut := some (System.FilePath.mk out) }
+    return { o with specOut := some (System.FilePath.mk out) }
   | ["--spec-out"] => .error "--spec-out requires an output file path"
-  | "--wire" :: rest => do
-    let o ← parseCliOpts rest
-    return { o with forceWire := true }
   | arg :: rest => do
+    if arg.startsWith "--" then
+      throw s!"{arg}: not an option (journeys run on the simulator, through framework/native/ci/ui-tests; a passing run writes SPEC.md, and --spec-out <path> a copy)"
     let o ← parseCliOpts rest
     return { o with positional := arg :: o.positional }
 
-/-- An app's journey executable: `main := Journey.main [j₁, j₂, …] args (wire := some (Wire.app app))`, run by framework/native/ci/ui-tests as
-`<exe> [journey names…] <evidence dir>` (all of them when no name is given; UI_JOURNEY="<exe> <name>" runs one). It listens on 127.0.0.1, writes the
-port to `<dir>/driver-port`, waits for the driver (LEANNATIVE_DRIVER_WAIT seconds, default 3600: xcodebuild
-builds the tests first), runs the journeys in order (one that fails is reported to the driver as a test failure,
-and the next still runs), and writes `<dir>/journeys.json` (each journey's result, time and screenshots). 1 if any failed.
-With `LEANNATIVE_DRIVER=wire` (and `wire` given) the app runs headless in a child of this executable
-(`<exe> --wire-app <port>`, which this `main` answers by serving the app), and then writes `<dir>/coverage.json`
-too, from the record each run of the app kept.
-Passing simulator runs (`Mode.xctest`) also write deterministic Markdown to `<dir>/SPEC.md` alongside
-`journeys.json` (and to `<path>` when `--spec-out <path>` is passed). With `--spec` (and optional
-`--spec-out <path>` / `--spec-stdout`), runs headless (`Mode.wire` when `wire` is given and
-`LEANNATIVE_DRIVER` is unset) and writes the same Markdown to `<dir>/SPEC.md` (and `<path>` when
-`--spec-out` is passed). -/
-def main (journeys : List Journey) (args : List String) (wire : Option WireApp := none) : IO UInt32 := do
-  if let ["--wire-app", port] := args then
-    match wire, port.toNat? with
-    | some w, some p => w.serve p.toUInt16; return 0
-    | none, _ => IO.eprintln "--wire-app: this executable's journeys were given no app (Journey.main's wire)"; return 2
-    | _, none => IO.eprintln s!"--wire-app: not a port: {port}"; return 2
+/-- An app's journey executable: `main := Journey.main [j₁, j₂, …] args`, run by framework/native/ci/ui-tests as
+`<exe> [--spec-out <path>] [journey names…] <evidence dir>` (all of them when no name is given; UI_JOURNEY="<exe>
+<name>" runs one). It listens on 127.0.0.1, writes the port to `<dir>/driver-port`, waits for the driver
+(LEANNATIVE_DRIVER_WAIT seconds, default 3600: xcodebuild builds the tests first), runs the journeys in order (one
+that fails is reported to the driver as a test failure, and the next still runs), and writes `<dir>/journeys.json`
+(each journey's result, time and screenshots). 1 if any failed. A run whose journeys all passed also writes their
+living specification (`renderSpecMarkdown`) to `<dir>/SPEC.md`, and to `<path>` when `--spec-out <path>` is given;
+a failed run writes neither. -/
+def main (journeys : List Journey) (args : List String) : IO UInt32 := do
   let opts ← match parseCliOpts args with
     | .ok o => pure o
     | .error err => IO.eprintln err; return 2
-  let toStderr := opts.specStdout
-  let (dirStr, names) ← match opts.positional.getLast? with
-    | some d => pure (d, opts.positional.dropLast)
-    | none =>
-      if opts.specMode then
-        let tmp := s!"/tmp/leannative-spec-{← IO.monoMsNow}"
-        pure (tmp, [])
-      else
-        IO.eprintln "usage: <journeys> [--spec] [--spec-out <file>] [journey names…] <evidence directory>"
-        return 2
+  let some dirStr := opts.positional.getLast?
+    | IO.eprintln "usage: <journeys> [--spec-out <file>] [journey names…] <evidence directory>"; return 2
+  let names := opts.positional.dropLast
   let matchesName (j : Journey) (n : String) : Bool := j.name == n || j.title == n
   let chosen := if names.isEmpty then journeys else journeys.filter fun j => names.any (matchesName j)
   if let some unknown := names.find? (fun n => !journeys.any (matchesName · n)) then
     IO.eprintln s!"no journey named {unknown}: {journeys.map (·.name)}"; return 2
+  if let some driver ← IO.getEnv "LEANNATIVE_DRIVER" then
+    unless driver.isEmpty || driver == "xctest" do
+      IO.eprintln s!"LEANNATIVE_DRIVER: journeys run on the simulator's driver, xctest, not {driver}"; return 2
   let dir : System.FilePath := dirStr
   IO.FS.createDirAll dir
   let shots := dir / "screenshots"
@@ -678,45 +535,25 @@ def main (journeys : List Journey) (args : List String) (wire : Option WireApp :
   server.bind (.v4 { addr := Std.Net.IPv4Addr.ofParts 127 0 0 1, port := 0 })
   server.listen 1
   let port := (← server.getSockName).port
-  let envDriver ← IO.getEnv "LEANNATIVE_DRIVER"
-  let driver :=
-    if opts.forceWire || (opts.specMode && wire.isSome && envDriver.isNone) then "wire"
-    else envDriver.getD "xctest"
-  let wireDir ← if driver == "wire" then
-      if wire.isNone then IO.eprintln "LEANNATIVE_DRIVER=wire: this executable's journeys were given no app (Journey.main's wire)"; return 2
-      pure (some (dir / "wire").toString)
-    else pure none
-  unless driver == "xctest" || driver == "wire" do
-    IO.eprintln s!"LEANNATIVE_DRIVER: xctest or wire, not {driver}"; return 2
-  let link ← IO.mkRef none
-  if wireDir.isNone then
-    -- written whole, then renamed: ui-tests reads it as soon as it exists
-    IO.FS.writeFile (dir / "driver-port.tmp") s!"{port}\n"
-    IO.FS.rename (dir / "driver-port.tmp") (dir / "driver-port")
-    sayProgress toStderr s!"journeys: listening on 127.0.0.1:{port}"
-    let waitSecs := ((← IO.getEnv "LEANNATIVE_DRIVER_WAIT").bind String.toNat?).getD 3600
-    let .ok socket ← (accept server (waitSecs * 1000) "the driver (did xcodebuild run LNDriver/testDrive?)").toBaseIO
-      | sayProgress toStderr s!"journeys: the driver did not connect within {waitSecs} s (did xcodebuild run LNDriver/testDrive? xcodebuild.log)"; return 1
-    link.set (some { socket, pending := ← IO.mkRef .empty })
-  else
-    sayProgress toStderr s!"journeys: the app itself, headless, on 127.0.0.1:{port}"
-  let d : Driver := { mode := if wireDir.isSome then .wire else .xctest, link, server,
-                      child := ← IO.mkRef none, wireDir, screenshots := some shots.toString, taken := ← IO.mkRef #[],
-                      timing := ← IO.mkRef #[],
-                      recordFile := wireDir.map fun w => (w : System.FilePath) / "record.json",
-                      readSoFar := ← IO.mkRef {}, journeyTally := ← IO.mkRef {}, totalTally := ← IO.mkRef {},
-                      journeyStartMs := ← IO.mkRef 0, steps := ← IO.mkRef #[], checkpoints := ← IO.mkRef #[],
-                      activeStep := ← IO.mkRef none, topActions := ← IO.mkRef #[], logToStderr := toStderr }
-  let mut tallies : Array (String × Tally) := #[]
+  -- written whole, then renamed: ui-tests reads it as soon as it exists
+  IO.FS.writeFile (dir / "driver-port.tmp") s!"{port}\n"
+  IO.FS.rename (dir / "driver-port.tmp") (dir / "driver-port")
+  say s!"journeys: listening on 127.0.0.1:{port}"
+  let waitSecs := ((← IO.getEnv "LEANNATIVE_DRIVER_WAIT").bind String.toNat?).getD 3600
+  let .ok socket ← (accept server (waitSecs * 1000) "the driver (did xcodebuild run LNDriver/testDrive?)").toBaseIO
+    | say s!"journeys: the driver did not connect within {waitSecs} s (did xcodebuild run LNDriver/testDrive? xcodebuild.log)"; return 1
+  let d : Driver := { link := { socket, pending := ← IO.mkRef .empty }, screenshots := some shots.toString,
+                      taken := ← IO.mkRef #[], timing := ← IO.mkRef #[], journeyStartMs := ← IO.mkRef 0,
+                      steps := ← IO.mkRef #[], checkpoints := ← IO.mkRef #[], activeStep := ← IO.mkRef none,
+                      topActions := ← IO.mkRef #[] }
   let mut results : Array Json := #[]
   let mut specEntries : Array (Journey × Array StepRecord × Array CheckpointRecord) := #[]
   let mut failed := 0
   for j in chosen do
     let header := if j.title == j.name then j.name else s!"{j.name} — {j.title}"
-    sayProgress toStderr s!"journey {header}"
+    say s!"journey {header}"
     d.taken.set #[]
     d.timing.set #[]
-    d.journeyTally.set {}
     d.steps.set #[]
     d.checkpoints.set #[]
     d.activeStep.set none
@@ -725,8 +562,6 @@ def main (journeys : List Journey) (args : List String) (wire : Option WireApp :
     d.journeyStartMs.set start
     let outcome ← (j.run.run d).toBaseIO
     let secs := (Float.ofNat ((← IO.monoMsNow) - start)) / 1000
-    takeRecord d
-    tallies := tallies.push (j.name, ← d.journeyTally.get)
     let timing ← d.timing.get
     let steps ← d.steps.get
     let checkpoints ← d.checkpoints.get
@@ -743,15 +578,15 @@ def main (journeys : List Journey) (args : List String) (wire : Option WireApp :
       (if topActions.isEmpty then [] else [("actions", toJson topActions)])
     match outcome with
     | .ok () =>
-      sayProgress toStderr s!"journey {j.name}: passed ({secs} s)"
-      sayProgress toStderr s!"  driver: {timingSummary timing}"
+      say s!"journey {j.name}: passed ({secs} s)"
+      say s!"  driver: {timingSummary timing}"
       results := results.push (Json.mkObj ([("name", Json.str j.name)] ++ storyFields ++
                                            [("passed", Json.bool true), ("seconds", toJson secs),
                                             ("screenshots", toJson (← d.taken.get)), ("driver", timingJson)]))
     | .error e =>
       failed := failed + 1
-      sayProgress toStderr s!"journey {j.name}: FAILED ({secs} s): {e}"
-      sayProgress toStderr s!"  driver: {timingSummary timing}"
+      say s!"journey {j.name}: FAILED ({secs} s): {e}"
+      say s!"  driver: {timingSummary timing}"
       results := results.push (Json.mkObj ([("name", Json.str j.name)] ++ storyFields ++
                                            [("passed", Json.bool false), ("seconds", toJson secs),
                                             ("failure", Json.str (toString e)), ("screenshots", toJson (← d.taken.get)),
@@ -762,13 +597,8 @@ def main (journeys : List Journey) (args : List String) (wire : Option WireApp :
         discard <| (request "terminate").run d
       catch _ => pure ()
   try discard <| (request "end").run d catch _ => pure ()
-  if let some c ← d.child.get then
-    try c.kill catch _ => pure ()
-    discard <| c.wait
-    takeRecord d
   IO.FS.writeFile (dir / "journeys.json") ((Json.arr results).pretty ++ "\n")
-  if d.recordFile.isSome then writeCoverage dir (← d.totalTally.get) tallies toStderr
-  if (d.mode == .xctest && failed == 0) || (d.mode == .wire && opts.specMode) then
+  if failed == 0 then
     let specMd := renderSpecMarkdown specEntries
     let specPath := dir / "SPEC.md"
     IO.FS.writeFile specPath specMd
@@ -776,14 +606,10 @@ def main (journeys : List Journey) (args : List String) (wire : Option WireApp :
       if let some p := outPath.parent then
         if !p.toString.isEmpty then IO.FS.createDirAll p
       IO.FS.writeFile outPath specMd
-      sayProgress toStderr s!"journeys: wrote living specification to {outPath}"
+      say s!"journeys: wrote living specification to {outPath}"
     else
-      sayProgress toStderr s!"journeys: wrote living specification to {specPath}"
-    if opts.specStdout then
-      let out ← IO.getStdout
-      out.putStr specMd
-      out.flush
-  sayProgress toStderr s!"journeys: {chosen.length - failed} passed, {failed} failed"
+      say s!"journeys: wrote living specification to {specPath}"
+  say s!"journeys: {chosen.length - failed} passed, {failed} failed"
   return if failed == 0 then 0 else 1
 
 end LeanNative.Journey

@@ -1,6 +1,6 @@
 # The LeanNative framework's own checks; the root Makefile runs them.
 #   make check         build · axiom gate · protocol harness against the fake CLI and both Lean shells · native
-#                      support tests (the manifest's too) · the journey driver's patterns and Html's
+#                      support tests (the manifest's too) · the journeys' text patterns and Html's
 #                      decorations · the release tool (App Store Connect against a fake) · the CI scripts'
 #                      tests (export-evidence)
 PY   := /opt/homebrew/bin/python3
@@ -10,7 +10,7 @@ BIN  := lean/.lake/build/bin
 .PHONY: build axioms protocol native-support release scripts check
 
 build:
-	cd lean && lake build && lake build LeanNative.Journey LeanNative.Journey.Wire LeanNative.Journey.English LeanNative.TagDeriving
+	cd lean && lake build && lake build LeanNative.Journey LeanNative.Journey.English LeanNative.Journey.Regex
 
 axioms:
 	scripts/check-axioms.sh lean LeanNative/Proofs.lean
@@ -30,16 +30,17 @@ protocol:
 	for run in fake_cli.py cli-test-app cmdcli-test-app; do echo "protocol_test.py: $$run"; cat "$$out/$$run"; done; \
 	rm -rf "$$out"; exit $$status
 
-# The optional native support modules (LeanNative/Native/*), headless: BackgroundRun's lifecycle, the typed
-# clients against wire fixtures, EffectScope's invalidation, and the app manifest's checks and spec; the journey
-# driver's text patterns (Journey.Regex, escapeRegex) and Html's chained decorations on the wire; and the native
-# runtime itself (Native.runtime) with a `perform` that throws, and the record a run keeps.
+# The optional native support modules (LeanNative/Native/*), with no simulator: BackgroundRun's lifecycle, the
+# typed clients against wire fixtures, EffectScope's invalidation, and the app manifest's checks and spec; the
+# journeys' text patterns (Journey.Regex, escapeRegex) and Html's chained decorations on the wire; the native
+# runtime itself (Native.runtime) with a `perform` that throws; and the English journey DSL against a stand-in
+# for the simulator's driver.
 native-support:
 	cd lean && lake build background-run-test clients-test effect-scope-test manifest-test regex-test html-test \
-	  native-runtime-test record-test english-journey-test \
+	  native-runtime-test english-journey-test \
 	  && .lake/build/bin/background-run-test && .lake/build/bin/clients-test && .lake/build/bin/effect-scope-test \
 	  && .lake/build/bin/manifest-test && .lake/build/bin/regex-test && .lake/build/bin/html-test \
-	  && .lake/build/bin/native-runtime-test && .lake/build/bin/record-test && .lake/build/bin/english-journey-test
+	  && .lake/build/bin/native-runtime-test && .lake/build/bin/english-journey-test
 
 # The release tool (LeanNativeRelease) against openssl, plutil, codesign and clang on this Mac: tokens, the
 # policy, a small signed app through the bundle checks, and every App Store Connect step but `upload` against

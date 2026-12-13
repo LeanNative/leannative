@@ -10,14 +10,14 @@
    - every English `step` recorded at least one DSL action, and the journey recorded verification actions
      (`see`, `seeNo`, `isEnabled`, `isDisabled`);
    - every `checkpoint` is listed in top-level `screenshots`, carries a claim, has monotonic timestamps (`atMs`)
-     consistent with its step, and has a valid `.png` and/or `.wire.json` snapshot;
+     consistent with its step, and has a valid `.png` screenshot;
    - a screen recording MP4, when present, has `mvhd`/`tkhd` headers with a positive duration and dimensions.
      Only the headers are read.
 
 2. Claim support, by text rules (every backend). A claim's evidence is its own, never the whole bundle's: for a
-   checkpoint, the text of that checkpoint's snapshot (`<name>.wire.json`, `visibleTexts`, a PNG's embedded
-   `visible_texts`, and on macOS the text Vision OCR reads in the PNG, each line also with its number-like words
-   read as digits where Vision confuses them, "O of 250" as "0 of 250"); for a step, that step's recorded DSL
+   checkpoint, the text of that checkpoint's screenshot (on macOS the text Vision OCR reads in the PNG, each
+   line also with its number-like words read as digits where Vision confuses them, "O of 250" as "0 of 250"; or
+   a PNG's embedded `visible_texts` text chunk, which test fixtures carry); for a step, that step's recorded DSL
    actions (its `checkpoint` actions apart, which only repeat claims). Three kinds of thing in a claim are
    checked, and each must be supported or the run fails:
    - a quoted string ("…" or '…') must occur, with the same case, in one evidence string, on word boundaries;
@@ -266,154 +266,6 @@ def mp4_info(path: Path):
     if width <= 0 or height <= 0:
         raise QAFailure(f"{path.name}: MP4 has no positive video track dimensions")
     return {"duration_seconds": duration, "width": width, "height": height, "bytes": len(data)}
-
-
-def collect_wire_texts(node):
-    """Extracts visible strings from a `<name>.wire.json` Wire tree, skipping off-screen and hidden nodes."""
-    out = []
-
-    def add(val):
-        if isinstance(val, str):
-            s = val.strip()
-            if s and s not in out:
-                out.append(s)
-
-    def is_hidden(n):
-        return isinstance(n, dict) and (n.get("hidden") is True or n.get("visible") is False)
-
-    def is_overlay(n):
-        return isinstance(n, dict) and n.get("t") in ("sheet", "alert")
-
-    def visible_children(n):
-        if not isinstance(n, dict) or is_hidden(n):
-            return []
-        kids = n.get("c")
-        if not isinstance(kids, list):
-            return []
-        t = n.get("t", "")
-        if t == "disclosure":
-            return kids if n.get("expanded") is True else []
-        if t == "tabs":
-            sel = n.get("selected", 0)
-            if isinstance(sel, int) and not isinstance(sel, bool) and 0 <= sel < len(kids):
-                return [kids[sel]]
-            return []
-        if t == "split":
-            shown = n.get("shown", 0)
-            if isinstance(shown, int) and not isinstance(shown, bool) and 0 <= shown < len(kids):
-                return [kids[shown]]
-            return []
-        return kids
-
-    def visible_overlays(n):
-        found = []
-        for k in visible_children(n):
-            if is_hidden(k):
-                continue
-            if is_overlay(k):
-                found.append(k)
-            else:
-                found.extend(visible_overlays(k))
-        return found
-
-    def select_base(cur, tab_labels):
-        if not isinstance(cur, dict) or is_hidden(cur):
-            return tab_labels, cur
-        t = cur.get("t", "")
-        kids = cur.get("c") if isinstance(cur.get("c"), list) else []
-        if t == "tabs":
-            ls = [l for l in (cur.get("labels") or []) if isinstance(l, str)]
-            sel = cur.get("selected", 0)
-            if isinstance(sel, int) and not isinstance(sel, bool) and 0 <= sel < len(kids):
-                return select_base(kids[sel], ls)
-            return ls, cur
-        if t == "split":
-            shown = cur.get("shown", 0)
-            if isinstance(shown, int) and not isinstance(shown, bool) and 0 <= shown < len(kids):
-                return select_base(kids[shown], tab_labels)
-            return tab_labels, cur
-        return tab_labels, cur
-
-    def resolve_scene(root):
-        tab_labels, base = select_base(root, [])
-        cur = base
-        while True:
-            overlays = visible_overlays(cur)
-            alerts = [o for o in overlays if o.get("t") == "alert"]
-            if alerts:
-                return [], alerts[0]
-            if overlays:
-                tab_labels = []
-                cur = overlays[-1]
-                continue
-            return tab_labels, cur
-
-    def is_hidden_list_action(in_list, n):
-        if not in_list or n.get("t") != "button":
-            return False
-        decor = n.get("decor")
-        if not isinstance(decor, dict):
-            return False
-        swipe = decor.get("swipe")
-        in_menu = decor.get("menu") is True
-        pointer = decor.get("pointer")
-        return swipe in ("leading", "trailing") or in_menu or (isinstance(pointer, str) and bool(pointer))
-
-    def walk(n, in_list=False):
-        if not isinstance(n, dict) or is_hidden(n) or is_hidden_list_action(in_list, n):
-            return
-        t = n.get("t", "")
-        if t == "text":
-            add(n.get("s"))
-        elif t in ("button", "toggle", "progress", "share", "link"):
-            add(n.get("label"))
-        elif t == "labeled":
-            add(n.get("label"))
-            add(n.get("value"))
-        elif t == "input":
-            add(n.get("label"))
-            if n.get("kind") == "secure":
-                if not n.get("value"):
-                    add(n.get("placeholder"))
-            else:
-                add(n.get("value") or n.get("placeholder"))
-        elif t == "field":
-            add(n.get("value") or n.get("placeholder"))
-        elif t == "picker":
-            add(n.get("label"))
-            opts = n.get("options") or []
-            sel = n.get("selected", 0)
-            if isinstance(opts, list) and isinstance(sel, int) and 0 <= sel < len(opts):
-                add(opts[sel])
-        elif t == "stepper":
-            add(n.get("label"))
-            if n.get("detail"):
-                add(n.get("detail"))
-            elif "value" in n:
-                add(str(n.get("value")))
-        elif t == "section":
-            add(n.get("header"))
-            add(n.get("footer"))
-        elif t in ("screen", "sheet", "disclosure"):
-            add(n.get("title"))
-        elif t in ("alert", "empty"):
-            add(n.get("title"))
-            add(n.get("message"))
-        elif t == "tabs":
-            for lbl in n.get("labels") or []:
-                add(lbl)
-        child_in_list = in_list or (t == "list")
-        for child in visible_children(n):
-            if not is_overlay(child):
-                walk(child, child_in_list)
-
-    if not isinstance(node, dict) or is_hidden(node):
-        return out
-    tab_labels, active = resolve_scene(node)
-    for lbl in tab_labels:
-        add(lbl)
-    walk(active, False)
-    return out
 
 
 # On macOS, the first Accurate VNRecognizeTextRequest run for a given executable basename + OS build
@@ -717,11 +569,10 @@ def resolve_paths(bundle_dir: Path, media_dir: Path = None, journeys_file: Path 
             if mp4 not in videos:
                 videos.append(mp4)
 
-    coverage_path = bundle_dir / "coverage.json"
-    return jpath, shot_dirs, videos, (coverage_path if coverage_path.is_file() else None)
+    return jpath, shot_dirs, videos
 
 
-def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, require_video=False, require_png=False):
+def audit_deterministic(journeys_data, shot_dirs, videos, require_video=False, require_png=False):
     """Runs deterministic structural + semantic alignment checks. Returns (findings_errors, summary_dict)."""
     errors = []
     if not isinstance(journeys_data, list) or len(journeys_data) == 0:
@@ -735,15 +586,6 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
             errors.append(str(exc))
     elif require_video:
         errors.append("missing screen recording MP4 (--require-video)")
-
-    if coverage_path:
-        try:
-            cov = json.loads(coverage_path.read_text())
-            total_msgs = ((cov.get("total") or {}).get("msgs")) or {}
-            if not isinstance(total_msgs, dict):
-                errors.append("coverage.json: total.msgs is not an object")
-        except ValueError as exc:
-            errors.append(f"coverage.json is not valid JSON: {exc}")
 
     checkpoint_summaries = []
     total_steps = 0
@@ -877,19 +719,16 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                     )
 
             png_path = None
-            wire_path = None
             for sdir in shot_dirs:
                 p = sdir / f"{cp_name}.png"
-                w = sdir / f"{cp_name}.wire.json"
                 if p.is_file() and png_path is None:
                     png_path = p
-                if w.is_file() and wire_path is None:
-                    wire_path = w
 
-            if require_png and png_path is None:
-                errors.append(f"journey '{jname}': checkpoint '{cp_name}' has no PNG screenshot (--require-png)")
-            if png_path is None and wire_path is None:
-                errors.append(f"journey '{jname}': checkpoint '{cp_name}' has neither {cp_name}.png nor {cp_name}.wire.json")
+            if png_path is None:
+                errors.append(
+                    f"journey '{jname}': checkpoint '{cp_name}' has no PNG screenshot {cp_name}.png"
+                    + (" (--require-png)" if require_png else "")
+                )
                 continue
 
             visible_texts = []
@@ -906,19 +745,6 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                     msg = str(exc)
                     if msg not in errors:
                         errors.append(msg)
-
-            if wire_path is not None:
-                try:
-                    wire_tree = json.loads(wire_path.read_text())
-                    for t in collect_wire_texts(wire_tree):
-                        if t not in visible_texts:
-                            visible_texts.append(t)
-                except ValueError as exc:
-                    errors.append(f"{wire_path.name}: invalid JSON ({exc})")
-
-            for t in cp.get("visibleTexts") or []:
-                if isinstance(t, str) and t.strip() and t.strip() not in visible_texts:
-                    visible_texts.append(t.strip())
 
             step_actions = (step_by_title.get(cp_step) or {}).get("actions") or all_journey_actions
 
@@ -943,7 +769,6 @@ def audit_deterministic(journeys_data, shot_dirs, videos, coverage_path=None, re
                 "atMs": at_ms,
                 "png": str(png_path) if png_path else None,
                 "png_size": png_dims,
-                "wire_snapshot": str(wire_path) if wire_path else None,
                 "visible_texts": visible_texts,
                 "step_actions": step_actions,
             })
@@ -1297,7 +1122,7 @@ def evaluate_bundle(
     negative_control: bool = True,
     allow_unjudged: bool = False,
 ):
-    jpath, shot_dirs, videos, coverage_path = resolve_paths(bundle_dir, media_dir, journeys_file)
+    jpath, shot_dirs, videos = resolve_paths(bundle_dir, media_dir, journeys_file)
     try:
         journeys_data = json.loads(jpath.read_text())
     except ValueError as exc:
@@ -1309,7 +1134,6 @@ def evaluate_bundle(
         journeys_data,
         shot_dirs,
         videos,
-        coverage_path=coverage_path,
         require_video=require_video,
         require_png=require_png,
     )
@@ -1366,7 +1190,6 @@ def evaluate_bundle(
                 bad_journeys,
                 shot_dirs,
                 videos,
-                coverage_path=coverage_path,
                 require_video=False,
                 require_png=False,
             )
@@ -1400,7 +1223,7 @@ def evaluate_bundle(
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("bundle", type=Path, help="Journey evidence directory (wire output or ui-tests output)")
+    parser.add_argument("bundle", type=Path, help="Journey evidence directory (ui-tests output)")
     parser.add_argument("--media", type=Path, default=None, help="Optional journey-media output directory")
     parser.add_argument("--journeys", type=Path, default=None, help="Optional explicit path to journeys.json")
     parser.add_argument(

@@ -1,5 +1,4 @@
 import Lean
-import LeanNative.Html
 import LeanNative.Journey
 
 /-! # English Journeys: inline GOOS user stories and visible-English UI steps
@@ -25,9 +24,8 @@ maintaining a parallel `Ids.lean` catalog or hand-rolled `waitUntil` polling loo
           see "Hello, Ada"
 
 Every step records its start/end timestamps, executed DSL actions, and visual QA checkpoints in `journeys.json`.
-Passing simulator runs emit a deterministic Markdown living specification to `<dir>/SPEC.md` alongside
-`journeys.json` (and honor `--spec-out <path>`), as does passing `--spec` (and optional `--spec-out SPEC.md`)
-to `Journey.main` in headless mode. -/
+A passing simulator run writes a deterministic Markdown living specification to `<dir>/SPEC.md` beside
+`journeys.json` (and to `--spec-out <path>` when given). -/
 
 namespace LeanNative.Journey.English
 open Lean Lean.Parser.Term LeanNative LeanNative.Journey
@@ -72,7 +70,7 @@ def runStep (claim : String) (body : UI Unit) : UI Unit := do
     let acts := (done.map (·.actions)).getD #[]
     let cps := (done.map (·.checkpoints)).getD #[]
     d.steps.modify (·.push { title := claim, startMs, endMs, passed := true, actions := acts, checkpoints := cps })
-    sayProgress d.logToStderr s!"  ✓ {claim} ({formatTenths (endMs - startMs)} s)"
+    say s!"  ✓ {claim} ({formatTenths (endMs - startMs)} s)"
   catch e =>
     let endMs := (← IO.monoMsNow) - jStart
     let done ← d.activeStep.get
@@ -84,191 +82,17 @@ def runStep (claim : String) (body : UI Unit) : UI Unit := do
       title := claim, startMs, endMs, passed := false,
       actions := acts, checkpoints := cps, failure := some rawErr
     })
-    sayProgress d.logToStderr s!"  ✗ {claim} ({formatTenths (endMs - startMs)} s): {rawErr}"
+    say s!"  ✗ {claim} ({formatTenths (endMs - startMs)} s): {rawErr}"
     failure s!"step {(Json.str claim).compress}: {rawErr}"
 
-private def jsonHidden (j : Json) : Bool :=
-  (j.getObjValAs? Bool "hidden").toOption == some true ||
-  (j.getObjValAs? Bool "visible").toOption == some false
-
-private def jsonTag (j : Json) : String :=
-  (j.getObjValAs? String "t").toOption.getD ""
-
-private def jsonIsOverlay (j : Json) : Bool :=
-  let t := jsonTag j
-  t == "sheet" || t == "alert"
-
-/-- The shown content of a `tabs` node: its one child when it has one (`Html.tabs` takes the selected tab's
-content), else the child at the selected index (an app that passes every tab's content). -/
-private def selectedTab (j : Json) (kids : Array Json) : Option Json :=
-  if kids.size == 1 then kids[0]?
-  else kids[(j.getObjValAs? Nat "selected").toOption.getD 0]?
-
-/-- Visible structural children of a `Wire.toJson` node: excludes collapsed disclosure bodies,
-unselected tabs, and unshown split columns. -/
-private def visibleWireChildren (j : Json) : Array Json :=
-  if jsonHidden j then #[]
-  else
-    let kids := (j.getObjValAs? (Array Json) "c").toOption.getD #[]
-    match jsonTag j with
-    | "disclosure" =>
-      if (j.getObjValAs? Bool "expanded").toOption == some true then kids else #[]
-    | "tabs" =>
-      match selectedTab j kids with
-      | some k => #[k]
-      | none => #[]
-    | "split" =>
-      let shown := (j.getObjValAs? Nat "shown").toOption.getD 0
-      match kids[shown]? with
-      | some k => #[k]
-      | none => #[]
-    | _ => kids
-
-/-- First-level visible overlays (`sheet` / `alert`) presented inside `j`, mirroring `Wire.Elem.overlays`. -/
-private partial def visibleWireOverlays (j : Json) : Array Json := Id.run do
-  let mut out : Array Json := #[]
-  for k in visibleWireChildren j do
-    if jsonHidden k then continue
-    if jsonIsOverlay k then
-      out := out.push k
-    else
-      for o in visibleWireOverlays k do
-        out := out.push o
-  return out
-
-/-- Resolves a `Wire.toJson` snapshot to the active visible presentation and uncovered tab-bar labels,
-mirroring `LeanNative.Journey.Wire.scene`. -/
-private partial def resolveVisibleScene (j : Json) : Array String × Json :=
-  let (tabLabels, base) := selectBase j #[]
-  descend base tabLabels
-where
-  selectBase (cur : Json) (tabs : Array String) : Array String × Json :=
-    if jsonHidden cur then (tabs, cur)
-    else
-      let kids := (cur.getObjValAs? (Array Json) "c").toOption.getD #[]
-      match jsonTag cur with
-      | "tabs" =>
-        let ls := (cur.getObjValAs? (Array String) "labels").toOption.getD #[]
-        match selectedTab cur kids with
-        | some k => selectBase k ls
-        | none => (ls, cur)
-      | "split" =>
-        let shown := (cur.getObjValAs? Nat "shown").toOption.getD 0
-        match kids[shown]? with
-        | some k => selectBase k tabs
-        | none => (tabs, cur)
-      | _ => (tabs, cur)
-  descend (cur : Json) (tabs : Array String) : Array String × Json :=
-    let os := visibleWireOverlays cur
-    match os.find? (fun o => jsonTag o == "alert") with
-    | some a => (#[], a)
-    | none =>
-      match os.back? with
-      | some s => descend s #[]
-      | none => (tabs, cur)
-
-/-- List-row action buttons (`decor.swipe`, `decor.menu`, `decor.pointer`) are hidden in UIKit
-(`Render.lean`'s `LNRowActions`: `hidden = YES`, `accessibilityElementsHidden = YES`). -/
-private def isHiddenListAction (inList : Bool) (j : Json) : Bool :=
-  if !inList || jsonTag j != "button" then false
-  else
-    match j.getObjVal? "decor" with
-    | .error _ => false
-    | .ok decor =>
-      let swipe := (decor.getObjValAs? String "swipe").toOption.getD "none"
-      let inMenu := (decor.getObjValAs? Bool "menu").toOption.getD false
-      let pointer := (decor.getObjValAs? String "pointer").toOption.getD ""
-      (swipe == "leading" || swipe == "trailing") || inMenu || !pointer.isEmpty
-
-/-- Extracts all non-empty visible strings from a `Wire.toJson` snapshot in depth-first order, skipping
-off-screen and hidden nodes (unselected tabs, unshown split columns, screens covered by sheets/alerts,
-collapsed disclosure bodies, hidden list-row swipe/menu/pointer actions, and masked secure input values). -/
-partial def collectWireTexts (j : Json) : Array String := Id.run do
-  let pushUnique (arr : Array String) (s : String) : Array String :=
-    let t := s.trimAscii.toString
-    if t.isEmpty || arr.contains t then arr else arr.push t
-  let rec walk (inList : Bool) (n : Json) (acc : Array String) : Array String := Id.run do
-    if jsonHidden n || isHiddenListAction inList n then return acc
-    let mut acc := acc
-    let str? (k : String) : Option String := (n.getObjValAs? String k).toOption
-    let tag := jsonTag n
-    match tag with
-    | "text" =>
-      if let some s := str? "s" then acc := pushUnique acc s
-    | "button" | "toggle" | "progress" | "share" | "link" =>
-      if let some l := str? "label" then acc := pushUnique acc l
-    | "labeled" =>
-      if let some l := str? "label" then acc := pushUnique acc l
-      if let some v := str? "value" then acc := pushUnique acc v
-    | "input" =>
-      if let some l := str? "label" then acc := pushUnique acc l
-      let kind := (str? "kind").getD "plain"
-      let v := (str? "value").getD ""
-      let p := (str? "placeholder").getD ""
-      if kind == "secure" then
-        if v.isEmpty then acc := pushUnique acc p
-      else
-        acc := pushUnique acc (if v.isEmpty then p else v)
-    | "field" =>
-      let v := (str? "value").getD ""
-      let p := (str? "placeholder").getD ""
-      acc := pushUnique acc (if v.isEmpty then p else v)
-    | "picker" =>
-      if let some l := str? "label" then acc := pushUnique acc l
-      let opts := ((n.getObjValAs? (Array String) "options").toOption).getD #[]
-      let sel := ((n.getObjValAs? Nat "selected").toOption).getD 0
-      if let some chosen := opts[sel]? then acc := pushUnique acc chosen
-    | "stepper" =>
-      if let some l := str? "label" then acc := pushUnique acc l
-      let d := (str? "detail").getD ""
-      if !d.isEmpty then acc := pushUnique acc d
-      else if let some v := (n.getObjValAs? Nat "value").toOption then acc := pushUnique acc s!"{v}"
-    | "section" =>
-      if let some h := str? "header" then acc := pushUnique acc h
-      if let some f := str? "footer" then acc := pushUnique acc f
-    | "screen" | "sheet" | "disclosure" =>
-      if let some t := str? "title" then acc := pushUnique acc t
-    | "alert" | "empty" =>
-      if let some t := str? "title" then acc := pushUnique acc t
-      if let some m := str? "message" then acc := pushUnique acc m
-    | "tabs" =>
-      let ls := ((n.getObjValAs? (Array String) "labels").toOption).getD #[]
-      for l in ls do acc := pushUnique acc l
-    | _ => pure ()
-    let childInList := inList || tag == "list"
-    for k in visibleWireChildren n do
-      if !jsonIsOverlay k then
-        acc := walk childInList k acc
-    return acc
-  if jsonHidden j then return #[]
-  let (tabLabels, active) := resolveVisibleScene j
-  let mut acc : Array String := #[]
-  for l in tabLabels do acc := pushUnique acc l
-  return walk false active acc
-
-/-- Captures a screenshot (`<name>.png` on Simulator, `<name>.wire.json` in `Mode.wire`) paired with an English
-visual QA claim, recording `{ name, claim, atMs }` in `journeys.json` while keeping `"screenshots"` intact. -/
+/-- Takes a screenshot (`screenshots/<name>.png`) paired with an English visual QA claim, recording
+`{ name, claim, atMs, step }` in `journeys.json` while keeping `"screenshots"` intact. -/
 def checkpoint (name : String) (claim : String) : UI Unit := do
   shot name
   let d ← read
   let atMs := (← IO.monoMsNow) - (← d.journeyStartMs.get)
   let stepTitle := ((← d.activeStep.get).map (·.title)).getD ""
-  let (wireSnap, visTexts) ←
-    if d.mode == .wire then
-      match d.screenshots with
-      | some dir =>
-        let p := System.FilePath.mk dir / s!"{name}.wire.json"
-        if ← p.pathExists then
-          match Json.parse (← IO.FS.readFile p) with
-          | .ok j => pure (some s!"screenshots/{name}.wire.json", collectWireTexts j)
-          | .error _ => pure (some s!"screenshots/{name}.wire.json", #[])
-        else pure (none, #[])
-      | none => pure (none, #[])
-    else pure (none, #[])
-  let cp : CheckpointRecord := {
-    name := name, claim := claim, atMs := atMs,
-    step := stepTitle, wireSnapshot := wireSnap, visibleTexts := visTexts
-  }
+  let cp : CheckpointRecord := { name := name, claim := claim, atMs := atMs, step := stepTitle }
   d.checkpoints.modify (·.push cp)
   if let some st ← d.activeStep.get then
     d.activeStep.set (some { st with checkpoints := st.checkpoints.push cp })
@@ -292,7 +116,6 @@ to redraw after each appearance change. -/
 def themedCheckpointWith (run : Array String → IO String) (name claim : String) (settle : Float := 0.3) :
     UI Unit := do
   checkpoint name claim
-  if ← headless then return
   let some udid := (← IO.getEnv "LEANNATIVE_SIMULATOR_UDID").filter (!·.isEmpty)
     | failure s!"themedCheckpoint {name}: LEANNATIVE_SIMULATOR_UDID is not set (framework/native/ci/ui-tests sets it to the simulator it runs on)"
   let previous ← run #["ui", udid, "appearance"]
@@ -307,12 +130,11 @@ def themedCheckpointWith (run : Array String → IO String) (name claim : String
     discard <| run #["ui", udid, "appearance", previous]
     pause settle
 
-/-- `checkpoint name claim`, then in a simulator the same screen in the other appearance as one more screenshot,
+/-- `checkpoint name claim`, then the same screen in the simulator's other appearance as one more screenshot,
 `<name>-dark` (or `<name>-light` when the simulator is dark). The simulator is the one `ui-tests` runs on
 (`LEANNATIVE_SIMULATOR_UDID`), never whichever happens to be booted, so journeys on other simulators of the same Mac
-are not touched; its appearance is put back however the shot ends. Headless there is no appearance and it is
-`checkpoint` alone, so the run's `SPEC.md` and the claims `journey-qa` judges are the same with either driver: the
-second screenshot carries no claim of its own. -/
+are not touched; its appearance is put back however the shot ends. The second screenshot carries no claim of its
+own, so the run's `SPEC.md` and the claims `journey-qa` judges are those of a plain `checkpoint`. -/
 def themedCheckpoint (name claim : String) : UI Unit :=
   themedCheckpointWith simctl name claim
 
@@ -320,8 +142,8 @@ def themedCheckpoint (name claim : String) : UI Unit :=
 def launchEnv (env : List (String × String)) : UI Unit :=
   launch env
 
-private def retryStepSecs : UI Float := do
-  return if (← headless) then 0.02 else 0.2
+/-- How often the English verbs look again while they wait, in seconds. -/
+private def retryStepSecs : Float := 0.2
 
 /-! ## Target resolution by visible English labels (with `Find` escape hatch for duplicate rows) -/
 
@@ -422,7 +244,7 @@ private def resolveClickFind [IntoClick α] (target : α) (within : Float := 2.0
   match cands with
   | [single] => return single
   | _ =>
-    let step ← retryStepSecs
+    let step := retryStepSecs
     let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
     repeat
       for f in cands do
@@ -442,14 +264,12 @@ def click [IntoClick α] (target : α) (times : Nat := 1) : UI Unit := do
 def tapButton (label : String) (times : Nat := 1) : UI Unit :=
   click label (times := times)
 
+/-- A switch's state from the driver's `describe`: XCTest reads a `UISwitch`'s value as "1" or "0". -/
 private def toggleStateOf (j : Json) : Option Bool :=
-  match (j.getObjVal? "node").toOption.bind (fun n => (n.getObjValAs? Bool "on").toOption) with
-  | some b => some b
-  | none =>
-    match (j.getObjValAs? String "value").toOption with
-    | some "1" | some "true" => some true
-    | some "0" | some "false" => some false
-    | _ => none
+  match (j.getObjValAs? String "value").toOption with
+  | some "1" | some "true" => some true
+  | some "0" | some "false" => some false
+  | _ => none
 
 /-- Sets toggle `target` to `on` (inspecting current state via `describe`, tapping iff `current != on`,
 and failing if the toggle does not reach the requested state within timeout). -/
@@ -466,7 +286,7 @@ def setToggle [IntoToggle α] (target : α) (on : Bool) (within : Float := 10.0)
       tap f
       let want := if on then "on" else "off"
       let confirmWithin := max 0.0 (min within 3.0)
-      let step ← retryStepSecs
+      let step := retryStepSecs
       let deadline := (← IO.monoMsNow) + (confirmWithin * 1000).toUInt64.toNat
       let checkNow : UI (Except String Unit) := do
         let after ← describe f
@@ -508,7 +328,7 @@ def chooseFrom [IntoPicker α] (option : String) (target : α) : UI Unit := do
 /-! ## Auto-polling English expectations with actual-vs-expected diagnostics -/
 
 private def pollExpectation (within : Float) (attempt : UI (Except String Unit)) : UI Unit := do
-  let step ← retryStepSecs
+  let step := retryStepSecs
   let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
   let mut lastErr := "condition did not hold"
   repeat

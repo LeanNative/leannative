@@ -1,31 +1,35 @@
-import LeanNative.Native
+import LeanNative.Html
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
+import LeanNative.Journey.Regex
 import LeanNativeShell.Render
 
-/-! # English Journey DSL, Visible-English `Find` selectors, VoiceOver labels, and `--spec`
+/-! # The English journey DSL against a stand-in for the simulator's driver, VoiceOver labels, and SPEC.md
 
-Exercises the full visible-English UI surface in headless `Mode.wire` against a miniature vault/form app with zero
-`Html.identified` wrappers on normal controls (plus duplicate-row disambiguation via `Find.inside`), verifying:
+Journeys run on the iOS Simulator only, through the test kit's driver (`LNDriver.m`). Here this executable runs its
+own journeys as `Journey.main` does under `ui-tests`, and the test itself is the driver: it reads each command the
+journeys send and answers it as `LNDriver.m` would for a small vault form (`screen`), a stand-in with no UIKit in it.
+That checks, with no simulator:
 
 * `journey "Title" "Story" where` and `(slug := ...)` metadata, while `⟨"legacy", do ...⟩` stays intact;
 * `step "Claim" do`, action recording (without `checkpoint` disguising hollow steps), and step-prefixed
   actual-vs-expected error diagnostics;
-* `enter ... into ...`, `click` / `tapButton`, `turnOn` / `turnOff` (idempotent via `"describe"`, and failing
-  explicitly when a toggle never changes state), `choose ... from ...`, `see ... is ...`, `see ...` / `seeText`,
-  `seeNo`, `isEnabled` / `isDisabled`;
-* `collectWireTexts` skipping off-screen and hidden nodes (collapsed disclosures, unselected tabs, unshown split
-  columns, screens covered by sheets/alerts, list-row swipe/menu/pointer actions, masked secure inputs);
-* `Wire.find` `.button` scoping under `Find.inside` not leaking open picker options outside the parent;
-* `checkpoint` writing `screenshots/<name>.wire.json` and recording `{ name, claim, atMs, visibleTexts }` in
-  `journeys.json` while keeping top-level `"screenshots"` compatible with `export-evidence`;
-* `--spec` and `--spec-out` emitting deterministic living-specification Markdown;
-* `LeanNativeShell`'s per-node Grammar/Render AST and rendered `Html`/`Wire` accessibility properties
-  (`isAccessibilityElement`, `accessibilityLabel`, `accessibilityValue`). -/
+* `enter ... into ...`, `click` / `tapButton`, `turnOn` / `turnOff` (idempotent via `describe`, and failing
+  explicitly when a toggle never changes state), `choose ... from ...`, `see ... is ...`, `see ...`, `seeNo`,
+  `isEnabled` / `isDisabled`, `Find.inside`, and the commands each sends;
+* a driver's refusal failing its step with the driver's reason;
+* `checkpoint` recording `{ name, claim, atMs, step }` in `journeys.json` while keeping top-level `"screenshots"`
+  compatible with `export-evidence`;
+* `SPEC.md` from a passing run, byte for byte, in the evidence directory and at `--spec-out`, and none from a
+  failing run; `renderSpecMarkdown` itself;
+* `launch` forwarding the host's LeanCov variables; the options `Journey.main` no longer takes refused;
+* `themedCheckpoint` on light and dark simulators against a stand-in `simctl`, and without
+  `LEANNATIVE_SIMULATOR_UDID`;
+* `LeanNativeShell`'s per-node Grammar/Render AST VoiceOver properties (`isAccessibilityElement`,
+  `accessibilityLabel`, `accessibilityValue`). -/
 
 namespace LeanNativeTest.English
-open Lean LeanNative LeanNative.Native LeanNative.Journey LeanNative.Journey.English
+open Lean LeanNative LeanNative.Journey LeanNative.Journey.English
 
 initialize failures : IO.Ref Nat ← IO.mkRef 0
 
@@ -36,56 +40,117 @@ def check (name : String) (ok : Bool) (detail : String := "") : IO Unit := do
     IO.println s!"FAIL {name}{if detail.isEmpty then "" else s!": {detail}"}"
     failures.modify (· + 1)
 
-structure Model where
+/-! ## The stand-in driver's app: a vault form -/
+
+def feeOptions : List String := ["Standard", "Fast", "Urgent"]
+
+/-- The vault form's state, as the stand-in driver keeps it between commands. -/
+structure Vault where
   vault : String := ""
   amount : String := ""
   autoBackup : Bool := false
   fee : Nat := 0
+  pickerOpen : Bool := false
   submitted : Bool := false
   deriving Inhabited
 
-inductive Msg where
-  | vault (s : String)
-  | amount (s : String)
-  | backup (on : Bool)
-  | fee (idx : Nat)
-  | create
-  | reset
-  | noop
+/-- One element on the stand-in's screen, as XCTest would find it: its kind, its label, its value, and the
+identified row it is in (`Find.inside`). -/
+structure El where
+  kind : String
+  label : String
+  value : String := ""
+  enabled : Bool := true
+  row : Option String := none
+  deriving Inhabited
 
-def feeOptions : List String := ["Standard", "Fast", "Urgent"]
-
-def update : Msg → Model → Model
-  | .vault s, m => { m with vault := s }
-  | .amount s, m => { m with amount := s }
-  | .backup on, m => { m with autoBackup := on }
-  | .fee idx, m => { m with fee := idx }
-  | .create, m => { m with submitted := true }
-  | .reset, _ => {}
-  | .noop, m => m
-
-def view (m : Model) : Html Msg :=
+/-- What a person would see of the form. -/
+def screen (m : Vault) : Array El :=
   let ready := !m.vault.trimAscii.isEmpty && !m.amount.trimAscii.isEmpty
-  .screen "Test Vault" none
-    [ .list
-      [ .section "Setup" ""
-          [ .input .plain "Vault name" "Primary vault" m.vault Msg.vault none
-          , .field "Budget in sats" m.amount Msg.amount none
-          , .toggle "Auto backup" m.autoBackup Msg.backup
-          , .toggle "Stuck off" false (fun _ => .noop)
-          , .toggle "Stuck on" true (fun _ => .noop)
-          , .picker "Fee" feeOptions m.fee Msg.fee
-          , .button "Create vault" .primary (if ready then some .create else none) ]
-      , .section "Readouts" ""
-          ([ .labeled "Window spend" (if m.submitted then s!"{m.amount} of 250" else "0 of 250")
-           , .labeled "Backup state" (if m.autoBackup then "Enabled" else "Off")
-           , .labeled "Selected fee" (feeOptions[m.fee]?.getD "Standard")
-           , .identified "row-a" (.col [.labeled "Slot" "Alpha"])
-           , .identified "row-b" (.col [.labeled "Slot" "Beta"]) ]
-           ++ (if m.submitted then [.text "Vault ready for co-signing" .body, .button "Reset" .plain (some .reset)] else [])) ] ]
+  #[ { kind := "text", label := "Test Vault" }
+   , { kind := "field", label := "Vault name", value := m.vault }
+   , { kind := "field", label := "Budget in sats", value := m.amount }
+   , { kind := "toggle", label := "Auto backup", value := if m.autoBackup then "1" else "0" }
+   , { kind := "toggle", label := "Stuck off", value := "0" }
+   , { kind := "toggle", label := "Stuck on", value := "1" }
+   , { kind := "picker", label := "Fee", value := feeOptions[m.fee]! } ]
+  ++ (if m.pickerOpen then (feeOptions.map fun o => ({ kind := "option", label := o } : El)).toArray else #[])
+  ++ #[ { kind := "button", label := "Create vault", enabled := ready }
+      , { kind := "labeled", label := "Window spend", value := if m.submitted then s!"{m.amount} of 250" else "0 of 250" }
+      , { kind := "labeled", label := "Backup state", value := if m.autoBackup then "Enabled" else "Off" }
+      , { kind := "labeled", label := "Selected fee", value := feeOptions[m.fee]! }
+      , { kind := "labeled", label := "Slot", value := "Alpha", row := some "row-a" }
+      , { kind := "labeled", label := "Slot", value := "Beta", row := some "row-b" } ]
+  ++ (if m.submitted then #[{ kind := "text", label := "Vault ready for co-signing" },
+                            { kind := "button", label := "Reset" }] else #[])
 
-def testApp : Native.App Model Msg Unit Unit :=
-  { init := {}, update, view, cmds := fun _ _ => [], host := fun _ => .reset, perform := fun _ _ => pure () }
+/-- Whether `el` is what the driver command's `find` names (`Find.toJson`), as `LNDriver.m` finds it. -/
+def matchesFind (el : El) (find : Json) : Bool := Id.run do
+  let str (k : String) := (find.getObjValAs? String k).toOption
+  if let some r := str "in" then
+    if el.row != some r then return false
+  if let some l := str "button" then return (el.kind == "button" || el.kind == "option") && el.label == l
+  if let some l := str "field" then return el.kind == "field" && el.label == l
+  if let some l := str "toggle" then return el.kind == "toggle" && el.label == l
+  if let some l := str "picker" then return el.kind == "picker" && el.label == l
+  if let some l := str "labeled" then return el.kind == "labeled" && el.label == l
+  if let some p := str "text" then
+    return [el.label, el.value].any fun t => !t.isEmpty && (Regex.matches? p t).toOption == some true
+  return false
+
+/-- The form after a tap on `el`. "Stuck off" and "Stuck on" never change. -/
+def tapped (m : Vault) (el : El) : Vault :=
+  match el.kind, el.label with
+  | "button", "Create vault" => { m with submitted := true }
+  | "button", "Reset" => {}
+  | "toggle", "Auto backup" => { m with autoBackup := !m.autoBackup }
+  | "picker", "Fee" => { m with pickerOpen := true }
+  | "option", o => { m with fee := (feeOptions.findIdx? (· == o)).getD m.fee, pickerOpen := false }
+  | _, _ => m
+
+/-- The stand-in's answer to one command, as `LNDriver.m` answers it (`{"ok": true, …}` or a refusal). -/
+def standIn (state : IO.Ref Vault) (cmd : Json) : IO Json := do
+  let op := (cmd.getObjValAs? String "op").toOption.getD ""
+  let find := (cmd.getObjVal? "find").toOption.getD Json.null
+  let m ← state.get
+  let el? := (screen m).find? (matchesFind · find)
+  let ok (more : List (String × Json) := []) : Json := Json.mkObj (("ok", Json.bool true) :: more)
+  let refuse (why : String) : Json := Json.mkObj [("ok", Json.bool false), ("error", Json.str why)]
+  let missing := s!"{find.compress} does not appear within 20 s, nor by scrolling"
+  match op with
+  | "launch" => state.set {}; return ok
+  | "exists" => return ok [("exists", Json.bool el?.isSome)]
+  | "gone" => return ok [("gone", Json.bool el?.isNone)]
+  | "state" => return ok [("exists", Json.bool el?.isSome), ("enabled", Json.bool (el?.any (·.enabled))),
+                          ("hittable", Json.bool el?.isSome)]
+  | "scroll" => return ok [("hittable", Json.bool el?.isSome)]
+  | "text" =>
+    match el? with
+    | some el => return ok [("text", Json.str (if el.value.isEmpty then el.label else el.value))]
+    | none => return refuse missing
+  | "describe" =>
+    match el? with
+    | some el => return ok [("exists", Json.bool true), ("type", Json.str el.kind), ("label", Json.str el.label),
+                            ("value", Json.str el.value)]
+    | none => return refuse missing
+  | "tap" =>
+    match el? with
+    | none => return refuse missing
+    | some el =>
+      if !el.enabled then return refuse s!"{find.compress} stays disabled for 15 s"
+      let times := (cmd.getObjValAs? Nat "times").toOption.getD 1
+      state.set ((List.range times).foldl (fun m _ => tapped m el) m)
+      return ok
+  | "type" =>
+    match el? with
+    | some { kind := "field", label := "Vault name", .. } =>
+      state.set { m with vault := (cmd.getObjValAs? String "text").toOption.getD "" }; return ok
+    | some { kind := "field", label := "Budget in sats", .. } =>
+      state.set { m with amount := (cmd.getObjValAs? String "text").toOption.getD "" }; return ok
+    | _ => return refuse missing
+  | _ => return ok
+
+/-! ## Journeys against the stand-in -/
 
 def happyJourney : Journey :=
   journey "Alice configures a vault with visible labels"
@@ -130,6 +195,12 @@ def mismatchJourney : Journey :=
       launch
       see "Window spend" is "999 of 250" (within := 0.15)
 
+def refusedJourney : Journey :=
+  journey "A refused tap" (slug := "refused") where
+    step "Tapping the disabled Create vault is refused" do
+      launch
+      tap (.button "Create vault")
+
 def stuckToggleOnJourney : Journey :=
   journey "Stuck off toggle fails turnOn" (slug := "stuck-toggle-on") where
     step "Trying to turn on Stuck off fails when state stays off" do
@@ -150,15 +221,23 @@ def hollowCheckpointJourney : Journey :=
     step "Only takes a checkpoint without any UI action" do
       checkpoint "01-hollow" "Window spend reads '0 of 250'"
 
-def pickerScopingJourney : Journey :=
-  journey "Open picker does not leak into Find.inside" (slug := "picker-scoping") where
-    step "Opening Fee picker does not expose Fast inside row-a" do
+def simCovJourney : Journey :=
+  journey "Simulator coverage and spec"
+    "Verifies simulator launch env forwarding and SPEC.md emission."
+    (slug := "sim-cov")
+  where
+    step "Launching forwards host coverage env without altering action name" do
       launch
-      tap (.picker "Fee")
-      expect (!(← exists? (Find.inside "row-a" (.button "Fast")) 0))
-        "open picker option 'Fast' leaked into Find.inside row-a"
-      tap (.button "Fast")
-      see "Selected fee" is "Fast"
+      see "Window spend"
+    step "Explicit launch env overrides LEAN_COV_FILE while keeping LEAN_COV_SITES" do
+      launch [("APP_FLAG", "1"), ("LEAN_COV_FILE", "/override/custom.cov")]
+      checkpoint "01-sim" "Screen shows 'Window spend'"
+
+def simFailJourney : Journey :=
+  journey "Failing simulator journey" (slug := "sim-fail") where
+    step "Fails deliberately" do
+      launch
+      failure "deliberate simulator failure"
 
 /-- `themedCheckpoint` with a stand-in for `xcrun simctl`: each call's arguments go to the file
 `ENGLISH_TEST_SIMCTL_LOG` names, one line each, and the appearance it reports is `ENGLISH_TEST_APPEARANCE`'s
@@ -177,60 +256,7 @@ def themedJourney : Journey :=
       see "Window spend"
       themedCheckpointWith fakeSimctl "01-themed" "Screen shows 'Window spend'" (settle := 0)
 
-/-! ## A capability made to fail headless (`failNext`), against an app that asks the Keychain -/
-
-inductive KeychainMsg where
-  | read (sync : Bool)
-  | got (line : String)
-
-/-- Two buttons that read one Keychain item, locally or synchronizable, and a line with the shell's answer. -/
-def keychainApp : Native.App String KeychainMsg Bool String :=
-  { init := "Nothing read"
-    update := fun msg m => match msg with
-      | .got line => line
-      | .read _ => m
-    view := fun line => .screen "Keychain" none
-      [ .col [ .button "Local get" .plain (some (.read false)), .button "Sync get" .plain (some (.read true))
-             , .text line .body ] ]
-    cmds := fun msg _ => match msg with
-      | .read sync => [sync]
-      | .got _ => []
-    host := KeychainMsg.got
-    perform := fun sync fx => discard <| IO.asTask (prio := .dedicated) do
-      let args := Json.mkObj ([("key", Json.str "probe"), ("service", Json.str "english-test")] ++
-        (if sync then [("synchronizable", Json.bool true)] else []))
-      let answer ← IO.wait (← fx.ask "keychain.get" args)
-      let status := (answer.getObjValAs? Int "status").toOption.getD 0
-      fx.post s!"{if sync then "Sync" else "Local"} get: {status}" }
-
-/-- The next `keychain.get` fails as a locked device's does (-25308), the one after is the shell's own again (no
-such item, -25300); a failure kept for requests with an argument (`when`) waits for one, passed over by the local
-reads before it. -/
-def failNextJourney : Journey :=
-  journey "A Keychain read made to fail" (slug := "fail-next") where
-    step "A failure for the synchronizable read waits for it; the next local read fails once" do
-      launch [("ENGLISH_TEST_APP", "keychain")]
-      failNext "keychain.get" (when := [("synchronizable", "*")])
-      failNext "keychain.get"
-      click "Local get"
-      see "Local get: -25308"
-      click "Local get"
-      see "Local get: -25300"
-      click "Sync get"
-      see "Sync get: -25308"
-
-/-- Steps that cannot be done fail with the driver's reason, and nothing is tapped. -/
-def refusalJourney : Journey :=
-  journey "Refused steps" (slug := "refusals") where
-    step "A missing control and a disabled one are refused" do
-      launch [("LEANNATIVE_WIRE_APPEAR_TIMEOUT", "0.3"), ("LEANNATIVE_WIRE_ENABLED_TIMEOUT", "0.3")]
-      let refused (body : UI Unit) : UI Bool := do
-        try body; return false catch _ => return true
-      expect (← refused (tap (.button "No such control"))) "tapping a missing control succeeded"
-      expect (← refused (tap (.button "Create vault"))) "tapping the disabled Create vault succeeded"
-      see "Window spend" is "0 of 250"
-
-/-! ## Structured Grammar/Render AST & rendered Wire VoiceOver assertions -/
+/-! ## Structured Grammar/Render AST VoiceOver assertions -/
 
 private structure PropAssign where
   receiver : String
@@ -364,321 +390,28 @@ def testVoiceOverAccessibility : IO Unit := do
       (hasAssign a "control" "accessibilityLabel" "label.length ? label : placeholder")
       s!"assigns={repr a}"
 
-  -- 2. Verify real rendered Html → Wire → Wire.scene nodes expose matching accessibility fields & selectors
-  let tree : Html Unit :=
-    .screen "A11y" none
-      [ .list
-        [ .section "Controls" ""
-            [ .input .plain "Vault name" "Primary vault" "Treasury" (fun _ => ()) none
-            , .input .plain "" "Fallback placeholder" "" (fun _ => ()) none
-            , .field "Budget in sats" "200" (fun _ => ()) none
-            , .toggle "Auto backup" true (fun _ => ())
-            , .picker "Fee" ["Standard", "Fast", "Urgent"] 1 (fun _ => ())
-            , .labeled "Window spend" "200 of 250" ] ] ]
-  let sc := Wire.scene tree.toWire
-  let findText (f : Find) : Option String :=
-    match Wire.find sc none f with
-    | .ok (some t) => some t.elem?.text
-    | _ => none
-  let findJson (f : Find) : Option Json :=
-    match Wire.find sc none f with
-    | .ok (some t) => some t.elem?.node.toJson
-    | _ => none
-
-  check "rendered .input resolves by visible label and reads value"
-    (findText (.field "Vault name") == some "Treasury")
-  check "rendered .input with empty label resolves by placeholder fallback"
-    (findText (.field "Fallback placeholder") == some "Fallback placeholder")
-  check "rendered .field resolves by placeholder and reads value"
-    (findText (.field "Budget in sats") == some "200")
-  check "rendered .toggle resolves by visible label and carries on state"
-    (match findJson (.toggle "Auto backup") with
-     | some j => (j.getObjValAs? String "label").toOption == some "Auto backup" &&
-                 (j.getObjValAs? Bool "on").toOption == some true
-     | none => false)
-  check "rendered .picker resolves by visible label and reads selected option"
-    (findText (.picker "Fee") == some "Fast")
-  check "rendered .labeled resolves by visible label and reads value (not label)"
-    (findText (.labeled "Window spend") == some "200 of 250")
-
-def testCollectWireTexts : IO Unit := do
-  -- Collapsed vs expanded disclosure
-  let collapsed : Html Unit :=
-    .screen "Settings" none
-      [ .disclosure "Advanced" false (fun _ => ()) [.text "Hidden disclosure body" .body]
-      , .disclosure "Summary" true (fun _ => ()) [.text "Visible disclosure body" .body] ]
-  let collapsedTexts := collectWireTexts collapsed.toWire.toJson
-  check "collectWireTexts excludes collapsed disclosure children while keeping its title"
-    (collapsedTexts.contains "Advanced" && !collapsedTexts.contains "Hidden disclosure body")
-    s!"got {collapsedTexts}"
-  check "collectWireTexts includes expanded disclosure children"
-    (collapsedTexts.contains "Summary" && collapsedTexts.contains "Visible disclosure body")
-    s!"got {collapsedTexts}"
-
-  -- Tabs: only selected tab's content is visible
-  let tabbed : Html Unit :=
-    .tabs ["Home", "Archive"] ["house", "archivebox"] 0 (fun _ => ())
-      [ .screen "Home" none [.text "Visible home content" .body]
-      , .screen "Archive" none [.text "Off-screen archive content" .body] ]
-  let tabTexts := collectWireTexts tabbed.toWire.toJson
-  check "collectWireTexts excludes unselected tab content"
-    (tabTexts.contains "Home" && tabTexts.contains "Archive" &&
-     tabTexts.contains "Visible home content" && !tabTexts.contains "Off-screen archive content")
-    s!"got {tabTexts}"
-
-  -- Tabs given only the selected tab's content (as `Html.tabs` documents it): that content, whichever tab it is
-  let secondTab : Html Unit :=
-    .tabs ["Home", "Archive"] ["house", "archivebox"] 1 (fun _ => ())
-      [ .screen "Archive" none [.text "Archive content" .body] ]
-  let secondTexts := collectWireTexts secondTab.toWire.toJson
-  check "collectWireTexts shows a later tab's content when only the selected tab's content is given"
-    (secondTexts.contains "Home" && secondTexts.contains "Archive content") s!"got {secondTexts}"
-
-  -- Split: only shown column's content is visible
-  let splitView : Html Unit :=
-    .split 1
-      [ .screen "Sidebar" none [.text "Off-screen sidebar item" .body]
-      , .screen "Detail" none [.text "Shown detail content" .body] ]
-  let splitTexts := collectWireTexts splitView.toWire.toJson
-  check "collectWireTexts excludes unshown split column content"
-    (splitTexts.contains "Detail" && splitTexts.contains "Shown detail content" &&
-     !splitTexts.contains "Sidebar" && !splitTexts.contains "Off-screen sidebar item")
-    s!"got {splitTexts}"
-
-  -- Sheet and alert overlays cover underlying screen (and tab bar)
-  let withSheet : Html Unit :=
-    .tabs ["Main", "Other"] ["star", "circle"] 0 (fun _ => ())
-      [ .screen "Main" none
-          [ .text "Covered behind sheet" .body
-          , .sheet "Edit Sheet" (some ()) [.text "Inside sheet" .body] ]
-      , .screen "Other" none [.text "Other tab" .body] ]
-  let sheetTexts := collectWireTexts withSheet.toWire.toJson
-  check "collectWireTexts excludes screen and tabs covered by a sheet"
-    (sheetTexts.contains "Edit Sheet" && sheetTexts.contains "Inside sheet" &&
-     !sheetTexts.contains "Covered behind sheet" && !sheetTexts.contains "Other")
-    s!"got {sheetTexts}"
-
-  let withAlert : Html Unit :=
-    .screen "Main" none
-      [ .text "Covered behind alert" .body
-      , .sheet "Edit Sheet" (some ())
-          [ .text "Covered behind alert in sheet" .body
-          , .alert "Confirm" "Delete item?" [.button "Delete" .destructive (some ())] ] ]
-  let alertTexts := collectWireTexts withAlert.toWire.toJson
-  check "collectWireTexts excludes sheet and screen covered by an alert"
-    (alertTexts.contains "Confirm" && alertTexts.contains "Delete item?" && alertTexts.contains "Delete" &&
-     !alertTexts.contains "Covered behind alert" && !alertTexts.contains "Covered behind alert in sheet")
-    s!"got {alertTexts}"
-
-  -- Hidden list-row actions (decor.swipe, decor.menu, decor.pointer) vs visible buttons
-  let withListActions : Html Unit :=
-    .screen "Mail" none
-      [ .list
-        [ .section "Inbox" ""
-            [ .col
-              [ .text "Hello world" .body
-              , .button "Reply" .plain (some ())
-              , Html.swipe .trailing (.button "Swipe delete" .destructive (some ()))
-              , Html.swipe .leading (.button "Swipe flag" .plain (some ()))
-              , Html.inMenu (.button "Menu archive" .plain (some ()))
-              , Html.onClickWith "cmd" (.button "Cmd pick" .plain (some ())) ] ] ]
-      , Html.swipe .trailing (.button "Outside list button" .plain (some ())) ]
-  let listTexts := collectWireTexts withListActions.toWire.toJson
-  check "collectWireTexts excludes hidden list-row swipe/menu/pointer buttons while keeping visible buttons"
-    (listTexts.contains "Hello world" && listTexts.contains "Reply" &&
-     listTexts.contains "Outside list button" &&
-     !listTexts.contains "Swipe delete" && !listTexts.contains "Swipe flag" &&
-     !listTexts.contains "Menu archive" && !listTexts.contains "Cmd pick")
-    s!"got {listTexts}"
-
-  -- Secure input hides plaintext value, while still showing label and empty-value placeholder
-  let secureFilled : Html Unit :=
-    .screen "Auth" none
-      [ .input .secure "Passphrase" "Enter secret" "hunter2" (fun _ => ()) none
-      , .input .secure "Backup PIN" "Optional PIN" "" (fun _ => ()) none ]
-  let secTexts := collectWireTexts secureFilled.toWire.toJson
-  check "collectWireTexts excludes masked secure input value while keeping label and empty placeholder"
-    (secTexts.contains "Passphrase" && !secTexts.contains "hunter2" &&
-     secTexts.contains "Backup PIN" && secTexts.contains "Optional PIN")
-    s!"got {secTexts}"
-
-  -- Explicit JSON hidden / visible=false markers
-  let explicitHidden := Json.mkObj [
-    ("t", Json.str "screen"), ("title", Json.str "Root"),
-    ("c", Json.arr #[
-      Json.mkObj [("t", Json.str "text"), ("s", Json.str "Shown")],
-      Json.mkObj [("t", Json.str "text"), ("s", Json.str "Flagged hidden"), ("hidden", Json.bool true)],
-      Json.mkObj [("t", Json.str "text"), ("s", Json.str "Flagged invisible"), ("visible", Json.bool false)]
-    ])
-  ]
-  let expTexts := collectWireTexts explicitHidden
-  check "collectWireTexts skips nodes with hidden=true or visible=false"
-    (expTexts.contains "Shown" && !expTexts.contains "Flagged hidden" && !expTexts.contains "Flagged invisible")
-    s!"got {expTexts}"
-
-def testFindInsidePickerScoping : IO Unit := do
-  let tree : Html Unit :=
-    .screen "Scoping" none
-      [ .picker "Fee" ["Standard", "Fast", "Urgent"] 0 (fun _ => ())
-      , .identified "row-a" (.col [.labeled "Slot" "Alpha"])
-      , .identified "row-b" (.col [.labeled "Slot" "Beta", .button "Fast" .plain (some ())]) ]
-  let sc := Wire.scene tree.toWire
-  let pickerPath? := match Wire.find sc none (.picker "Fee") with
-    | .ok (some t) => some t.elem?.path
-    | _ => none
-  match pickerPath? with
-  | none => check "Fee picker located in scene" false
-  | some pPath =>
-    let topRes := Wire.find sc (some pPath) (.button "Fast")
-    check "top-level Find.button still resolves open picker option"
-      (match topRes with | .ok (some (.pickerOption _ 1)) => true | _ => false)
-    let rowARes := Wire.find sc (some pPath) (.inside "row-a" (.button "Fast"))
-    check "Find.inside row-a does not leak open picker option outside row-a"
-      (match rowARes with | .ok none => true | _ => false)
-    let rowBRes := Wire.find sc (some pPath) (.inside "row-b" (.button "Fast"))
-    check "Find.inside row-b matches row-b's own button rather than external open picker option"
-      (match rowBRes with
-       | .ok (some (.elem e)) => match e.node with | .button "Fast" .. => true | _ => false
-       | _ => false)
-
 def testAllIds : IO Unit := do
-  let tree := view {}
+  let tree : Html Unit :=
+    .screen "Rows" none
+      [ .list [ .section "Readouts" ""
+          [ .labeled "Window spend" "0 of 250"
+          , .identified "row-a" (.col [.labeled "Slot" "Alpha"])
+          , .identified "row-b" (.col [.labeled "Slot" "Beta"]) ] ] ]
   check "Html.allIds collects identified duplicate-row containers"
     (tree.allIds == ["row-a", "row-b"]) s!"got {tree.allIds}"
   check "slugify normalizes punctuation and casing"
     (slugify "Walking skeleton: Alice co-signs #1!" == "walking-skeleton-alice-co-signs-1")
 
-def testWireAndSpec (selfExe : System.FilePath) : IO Unit := do
-  let dir ← IO.FS.createTempDir
-  let specCopy := dir / "exported" / "SPEC.md"
-  let proc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-fixture", "--spec", dir.toString, "--spec-out", specCopy.toString]
-  }
-  check "headless English + legacy journeys exit 0 under --spec" (proc.exitCode == 0) proc.stderr
-  let journeysPath := dir / "journeys.json"
-  check "journeys.json written" (← journeysPath.pathExists)
-  if ← journeysPath.pathExists then
-    let .ok (.arr arr) := Json.parse (← IO.FS.readFile journeysPath)
-      | check "journeys.json is a JSON array" false
-    check "two journeys recorded" (arr.size == 2) s!"size={arr.size}"
-    if h : 0 < arr.size then
-      let j0 := arr[0]
-      check "journey name auto-slugified"
-        ((j0.getObjValAs? String "name").toOption == some "alice-configures-a-vault-with-visible-labels")
-      check "journey title preserved"
-        ((j0.getObjValAs? String "title").toOption == some "Alice configures a vault with visible labels")
-      check "top-level screenshots backward-compatible array of strings"
-        ((j0.getObjValAs? (Array String) "screenshots").toOption == some #["01-vault-ready"])
-      let steps := (j0.getObjValAs? (Array Json) "steps").toOption.getD #[]
-      check "three steps recorded" (steps.size == 3) s!"steps={steps.size}"
-      if h2 : 2 < steps.size then
-        let st2 := steps[2]
-        let acts2 := (st2.getObjValAs? (Array String) "actions").toOption.getD #[]
-        let cps2 := (st2.getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
-        check "checkpoint is not recorded as a step action"
-          (!acts2.any (·.startsWith "checkpoint ") && cps2.size == 1)
-          s!"actions={acts2}, checkpoints={cps2.size}"
-      let cps := (j0.getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
-      check "checkpoint recorded with visibleTexts from wire snapshot"
-        (cps.size == 1 &&
-          (((cps[0]!.getObjValAs? (Array String) "visibleTexts").toOption.getD #[]).contains "200 of 250"))
-  check "SPEC.md written in evidence dir and --spec-out path"
-    ((← (dir / "SPEC.md").pathExists) && (← specCopy.pathExists))
-  if (← (dir / "SPEC.md").pathExists) && (← specCopy.pathExists) then
-    let md1 ← IO.FS.readFile (dir / "SPEC.md")
-    let md2 ← IO.FS.readFile specCopy
-    check "SPEC.md and --spec-out match byte-for-byte" (md1 == md2)
-    check "SPEC.md includes title, story, ✓ step claims, and checkpoint claim"
-      ((md1.find? "# Living Specification").isSome &&
-       (md1.find? "Alice configures a vault with visible labels").isSome &&
-       (md1.find? "- ✓ Submitting updates the labeled summary and records a checkpoint").isSome &&
-       (md1.find? "`01-vault-ready`").isSome)
-
-  -- Verify failure diagnostics produce clear step-prefixed English actual-vs-expected error
-  let failDir := dir / "mismatch"
-  let failProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-mismatch", "--wire", failDir.toString]
-  }
-  check "mismatch journey exits non-zero" (failProc.exitCode != 0)
-  let combined := failProc.stdout ++ "\n" ++ failProc.stderr
-  check "failure message reports step claim and actual vs expected values"
-    ((combined.find? "Deliberately expects wrong window spend").isSome &&
-     (combined.find? "expected \"Window spend\" to show \"999 of 250\", but saw \"0 of 250\"").isSome)
-    combined
-
-  -- Verify stuck toggle fails explicitly instead of returning success after timeout
-  let stuckOnDir := dir / "stuck-on"
-  let stuckOnProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-stuck-on", "--wire", stuckOnDir.toString]
-  }
-  let stuckOnOut := stuckOnProc.stdout ++ "\n" ++ stuckOnProc.stderr
-  check "setToggle turnOn fails when switch never changes from off"
-    (stuckOnProc.exitCode != 0 &&
-     (stuckOnOut.find? "expected \"Stuck off\" to turn on, but it stayed off").isSome)
-    stuckOnOut
-
-  let stuckOffDir := dir / "stuck-off"
-  let stuckOffProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-stuck-off", "--wire", stuckOffDir.toString]
-  }
-  let stuckOffOut := stuckOffProc.stdout ++ "\n" ++ stuckOffProc.stderr
-  check "setToggle turnOff fails when switch never changes from on"
-    (stuckOffProc.exitCode != 0 &&
-     (stuckOffOut.find? "expected \"Stuck on\" to turn off, but it stayed on").isSome)
-    stuckOffOut
-
-  -- Verify checkpoint-only step records zero actions (hollow step) while still recording checkpoint metadata
-  let hollowDir := dir / "hollow-cp"
-  let hollowProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-hollow-cp", "--wire", hollowDir.toString]
-  }
-  check "hollow checkpoint-only journey runs to emit journeys.json" (hollowProc.exitCode == 0) hollowProc.stderr
-  if ← (hollowDir / "journeys.json").pathExists then
-    let .ok (.arr harr) := Json.parse (← IO.FS.readFile (hollowDir / "journeys.json"))
-      | check "hollow journeys.json is JSON array" false
-    if h : 0 < harr.size then
-      let steps := (harr[0].getObjValAs? (Array Json) "steps").toOption.getD #[]
-      if hs : 1 < steps.size then
-        let st := steps[1]
-        let acts := (st.getObjValAs? (Array String) "actions").toOption.getD #[]
-        let cps := (st.getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
-        check "checkpoint-only step records zero DSL actions while keeping checkpoint metadata"
-          (acts.isEmpty && cps.size == 1 && (cps[0]!.getObjValAs? String "name").toOption == some "01-hollow")
-          s!"actions={acts}, checkpoints={cps}"
-
-  -- Verify open picker does not leak into Find.inside in the live wire driver
-  let scopeDir := dir / "picker-scope"
-  let scopeProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-picker-scope", "--wire", scopeDir.toString]
-  }
-  check "live wire driver does not leak open picker option into Find.inside"
-    (scopeProc.exitCode == 0) (scopeProc.stdout ++ "\n" ++ scopeProc.stderr)
-
-  IO.FS.removeDirAll dir
-
-def simCovJourney : Journey :=
-  journey "Simulator coverage and spec"
-    "Verifies simulator launch env forwarding and SPEC.md emission."
-    (slug := "sim-cov")
-  where
-    step "Launching forwards host coverage env without altering action name" do
-      launch
-      see "Window spend"
-    step "Explicit launch env overrides LEAN_COV_FILE while keeping LEAN_COV_SITES" do
-      launch [("APP_FLAG", "1"), ("LEAN_COV_FILE", "/override/custom.cov")]
-      checkpoint "01-sim" "Screen shows 'Window spend'"
-
-def simFailJourney : Journey :=
-  journey "Failing simulator journey" (slug := "sim-fail") where
-    step "Fails deliberately" do
-      launch
-      failure "deliberate simulator failure"
+/-- `renderSpecMarkdown` alone: one journey's heading has no number, a failed step is `✗`, and a journey with no
+story, steps or checkpoints is its heading. -/
+def testRenderSpec : IO Unit := do
+  let failedStep : StepRecord := { title := "It went wrong", startMs := 0, endMs := 1, passed := false }
+  let one := renderSpecMarkdown #[(mismatchJourney, #[failedStep], #[])]
+  check "renderSpecMarkdown: one journey, unnumbered, its failed step marked ✗"
+    (one == "# Living Specification\n\n## Intentional mismatch check\n\n### Steps\n\n- ✗ It went wrong\n") one
+  let two := renderSpecMarkdown #[(legacyJourney, #[], #[]), (legacyJourney, #[], #[])]
+  check "renderSpecMarkdown: several journeys numbered, an empty one its heading alone"
+    (two == "# Living Specification\n\n## 1. legacy-compat\n\n## 2. legacy-compat\n") two
 
 def testEnvForwardingPure : IO Unit := do
   check "forwardedEnvKeys forwards LEAN_COV_FILE and LEAN_COV_SITES only (never LEAN_COV_DEFER_INIT)"
@@ -725,8 +458,10 @@ private partial def mockConnect (port : UInt16) (attempts : Nat) : IO Std.Async.
     IO.sleep 50
     mockConnect port (attempts - 1)
 
+
 private def waitForDriverPort (portFile : System.FilePath) : IO UInt16 := do
-  for _ in [:200] do
+  -- generous: the child is this executable again, started on a Mac that may be busy with simulators
+  for _ in [:2400] do
     if ← portFile.pathExists then
       let raw := (← IO.FS.readFile portFile).trimAscii.toString
       if let some p := raw.toNat? then
@@ -734,63 +469,200 @@ private def waitForDriverPort (portFile : System.FilePath) : IO UInt16 := do
     IO.sleep 25
   throw (IO.userError s!"timed out waiting for {portFile}")
 
-private def runWithMockDriver (selfExe : System.FilePath) (args : Array String) (dir : System.FilePath)
-    (env : Array (String × Option String) := #[]) : IO (UInt32 × Array Json × Array String) := do
+/-- This executable run with `args` as an app's journeys run under `ui-tests`, and the stand-in as its driver: the
+exit code, every command the journeys sent, and what they printed. -/
+private def runWithStandIn (selfExe : System.FilePath) (args : Array String) (dir : System.FilePath)
+    (env : Array (String × Option String) := #[]) : IO (UInt32 × Array Json × String) := do
   let child ← IO.Process.spawn {
     cmd := selfExe.toString
     args := args
     env := env
-    stdout := .null
-    stderr := .null
+    stdout := .piped
+    stderr := .piped
   }
+  let out ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
+  let err ← IO.asTask (prio := .dedicated) child.stderr.readToEnd
+  let state ← IO.mkRef ({} : Vault)
+  let mut commands : Array Json := #[]
   let port ← waitForDriverPort (dir / "driver-port")
   let socket ← mockConnect port 40
   let pending ← IO.mkRef ByteArray.empty
-  let mut launchEnvs : Array Json := #[]
-  let mut shots : Array String := #[]
   repeat
     let some line ← mockReadLine socket pending | break
     let .ok cmd := Json.parse line | break
-    let op := (cmd.getObjValAs? String "op").toOption.getD ""
-    let reply : Json := match op with
-      | "launch" => Json.mkObj [("ok", true)]
-      | "exists" => Json.mkObj [("ok", true), ("exists", true)]
-      | "gone" => Json.mkObj [("ok", true), ("gone", true)]
-      | "text" => Json.mkObj [("ok", true), ("text", Json.str "Ready")]
-      | "state" => Json.mkObj [("ok", true), ("exists", true), ("enabled", true), ("hittable", true)]
-      | _ => Json.mkObj [("ok", true)]
-    if op == "launch" then
-      launchEnvs := launchEnvs.push ((cmd.getObjVal? "env").toOption.getD (Json.mkObj []))
-    if op == "shot" then
-      shots := shots.push ((cmd.getObjValAs? String "name").toOption.getD "")
-    let payload := (reply.compress ++ "\n").toUTF8
-    awaitSocket (socket.native.send #[payload])
-    if op == "end" then break
+    commands := commands.push cmd
+    let reply ← standIn state cmd
+    awaitSocket (socket.native.send #[(reply.compress ++ "\n").toUTF8])
+    if (cmd.getObjValAs? String "op").toOption == some "end" then break
   let rc ← child.wait
-  return (rc, launchEnvs, shots)
+  let printed := (← IO.ofExcept (← IO.wait out)) ++ "\n" ++ (← IO.ofExcept (← IO.wait err))
+  return (rc, commands, printed)
+
+private def opOf (cmd : Json) : String := (cmd.getObjValAs? String "op").toOption.getD ""
+
+private def launchEnvs (commands : Array Json) : Array Json :=
+  (commands.filter (opOf · == "launch")).map fun c => (c.getObjVal? "env").toOption.getD (Json.mkObj [])
+
+private def shotsOf (commands : Array Json) : Array String :=
+  (commands.filter (opOf · == "shot")).map fun c => (c.getObjValAs? String "name").toOption.getD ""
+
+/-- The commands of `op` whose `find` is `find`. -/
+private def sentTo (commands : Array Json) (op : String) (find : Find) : Nat :=
+  (commands.filter fun c => opOf c == op && (c.getObjVal? "find").toOption == some find.toJson).size
+
+private def journeysOf (dir : System.FilePath) : IO (Array Json) := do
+  match Json.parse (← IO.FS.readFile (dir / "journeys.json")) with
+  | .ok (.arr a) => return a
+  | _ => return #[]
+
+def fixtureSpec : String :=
+  "# Living Specification\n\n" ++
+  "## 1. Alice configures a vault with visible labels\n\n" ++
+  "Alice fills out her vault form using only visible English labels, toggles backup idempotently, picks a fee tier, and verifies the live readouts.\n\n" ++
+  "### Steps\n\n" ++
+  "- ✓ At launch Create vault is disabled and window spend is 0 of 250\n" ++
+  "- ✓ Alice enters her vault details, enables backup, and picks Fast fee\n" ++
+  "- ✓ Submitting updates the labeled summary and records a checkpoint\n\n" ++
+  "### Visual Checkpoints\n\n" ++
+  "- `01-vault-ready` — Test Vault screen shows 200 of 250 window spend, Fast fee, and Vault ready banner\n\n" ++
+  "## 2. legacy-compat\n"
+
+def simCovSpec : String :=
+  "# Living Specification\n\n## Simulator coverage and spec\n\n" ++
+  "Verifies simulator launch env forwarding and SPEC.md emission.\n\n### Steps\n\n" ++
+  "- ✓ Launching forwards host coverage env without altering action name\n" ++
+  "- ✓ Explicit launch env overrides LEAN_COV_FILE while keeping LEAN_COV_SITES\n\n" ++
+  "### Visual Checkpoints\n\n- `01-sim` — Screen shows 'Window spend'\n"
+
+def themedSpec : String :=
+  "# Living Specification\n\n## Themed checkpoint\n\n### Steps\n\n" ++
+  "- ✓ Launching shows 'Window spend' in both appearances\n\n" ++
+  "### Visual Checkpoints\n\n- `01-themed` — Screen shows 'Window spend'\n"
+
+/-- The English verbs against the stand-in: what they send, what they record, `SPEC.md`, and their failures. -/
+def testVerbsAndSpec (selfExe : System.FilePath) : IO Unit := do
+  let dir ← IO.FS.createTempDir
+  let specCopy := dir / "exported" / "SPEC.md"
+  let runDir := dir / "fixture"
+  let (rc, commands, printed) ← runWithStandIn selfExe
+    #["--run-fixture", "--spec-out", specCopy.toString, runDir.toString] runDir #[("LEANNATIVE_DRIVER", none)]
+  check "English + legacy journeys pass against the stand-in driver" (rc == 0) printed
+  check "turnOn twice and turnOff once tap the switch twice (each reads it first)"
+    (sentTo commands "tap" (.toggle "Auto backup") == 2 && sentTo commands "describe" (.toggle "Auto backup") ≥ 3)
+    s!"taps={sentTo commands "tap" (.toggle "Auto backup")}"
+  check "enter types into the field by its label"
+    ((commands.filter fun c => opOf c == "type" && (c.getObjVal? "find").toOption == some (Find.field "Vault name").toJson
+        && (c.getObjValAs? String "text").toOption == some "Treasury").size == 1)
+  check "choose taps the picker, then its option"
+    (sentTo commands "tap" (.picker "Fee") == 1 && sentTo commands "tap" (.button "Fast") == 1)
+  check "click taps the button by its label" (sentTo commands "tap" (.button "Create vault") == 1)
+  check "see … is reads a labeled row inside an identified one"
+    (sentTo commands "text" (.inside "row-a" (.labeled "Slot")) ≥ 1)
+  check "checkpoint takes its screenshot" (shotsOf commands == #["01-vault-ready"]) s!"{shotsOf commands}"
+  let arr ← journeysOf runDir
+  check "two journeys recorded" (arr.size == 2) s!"size={arr.size}"
+  if h : 0 < arr.size then
+    let j0 := arr[0]
+    check "journey name auto-slugified"
+      ((j0.getObjValAs? String "name").toOption == some "alice-configures-a-vault-with-visible-labels")
+    check "journey title preserved"
+      ((j0.getObjValAs? String "title").toOption == some "Alice configures a vault with visible labels")
+    check "top-level screenshots backward-compatible array of strings"
+      ((j0.getObjValAs? (Array String) "screenshots").toOption == some #["01-vault-ready"])
+    let steps := (j0.getObjValAs? (Array Json) "steps").toOption.getD #[]
+    check "three steps recorded" (steps.size == 3) s!"steps={steps.size}"
+    if h2 : 2 < steps.size then
+      let acts1 := (steps[1].getObjValAs? (Array String) "actions").toOption.getD #[]
+      check "a step records its verbs as actions"
+        (acts1 == #["enter \"Treasury\" into \"Vault name\"", "enter \"200\" into \"Budget in sats\"",
+                    "turnOn \"Auto backup\"", "turnOn \"Auto backup\"", "see \"Backup state\" is \"Enabled\"",
+                    "choose \"Fast\" from \"Fee\"", "see \"Selected fee\" is \"Fast\"", "isEnabled \"Create vault\""])
+        s!"{acts1}"
+      let acts2 := (steps[2].getObjValAs? (Array String) "actions").toOption.getD #[]
+      let cps2 := (steps[2].getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
+      check "checkpoint is not recorded as a step action"
+        (!acts2.any (·.startsWith "checkpoint ") && cps2.size == 1)
+        s!"actions={acts2}, checkpoints={cps2.size}"
+    let cps := (j0.getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
+    check "checkpoint recorded with its claim and step"
+      (cps.size == 1 &&
+        (cps[0]!.getObjValAs? String "step").toOption == some "Submitting updates the labeled summary and records a checkpoint" &&
+        (cps[0]!.getObjValAs? String "claim").toOption ==
+          some "Test Vault screen shows 200 of 250 window spend, Fast fee, and Vault ready banner")
+  check "SPEC.md written in the evidence directory and at --spec-out"
+    ((← (runDir / "SPEC.md").pathExists) && (← specCopy.pathExists))
+  if (← (runDir / "SPEC.md").pathExists) && (← specCopy.pathExists) then
+    let md1 ← IO.FS.readFile (runDir / "SPEC.md")
+    check "SPEC.md is the journeys' titles, story, ✓ steps and checkpoints, exactly" (md1 == fixtureSpec) md1
+    check "SPEC.md and --spec-out match byte-for-byte" (md1 == (← IO.FS.readFile specCopy))
+
+  -- a failing see: the step's claim, and actual against expected; no SPEC.md from a failed run
+  let failDir := dir / "mismatch"
+  let (failRc, _, failOut) ← runWithStandIn selfExe #["--run-mismatch", failDir.toString] failDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "mismatch journey exits non-zero" (failRc != 0)
+  check "failure message reports step claim and actual vs expected values"
+    ((failOut.find? "Deliberately expects wrong window spend").isSome &&
+     (failOut.find? "expected \"Window spend\" to show \"999 of 250\", but saw \"0 of 250\"").isSome)
+    failOut
+  check "a failed run writes no SPEC.md" (!(← (failDir / "SPEC.md").pathExists))
+
+  -- the driver's refusal is the step's failure, with the driver's reason
+  let refusedDir := dir / "refused"
+  let (refusedRc, refusedCommands, refusedOut) ← runWithStandIn selfExe #["--run-refused", refusedDir.toString]
+    refusedDir #[("LEANNATIVE_DRIVER", none)]
+  check "a refused tap fails its step with the driver's reason"
+    (refusedRc != 0 && (refusedOut.find? "Tapping the disabled Create vault is refused").isSome &&
+     (refusedOut.find? "stays disabled for 15 s").isSome)
+    refusedOut
+  check "a failed journey is reported to the driver, and its app terminated"
+    (refusedCommands.any (opOf · == "fail") && refusedCommands.any (opOf · == "terminate"))
+
+  -- a switch that never changes fails turnOn / turnOff instead of passing at its timeout
+  let stuckOnDir := dir / "stuck-on"
+  let (stuckOnRc, _, stuckOnOut) ← runWithStandIn selfExe #["--run-stuck-on", stuckOnDir.toString] stuckOnDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "setToggle turnOn fails when switch never changes from off"
+    (stuckOnRc != 0 && (stuckOnOut.find? "expected \"Stuck off\" to turn on, but it stayed off").isSome) stuckOnOut
+  let stuckOffDir := dir / "stuck-off"
+  let (stuckOffRc, _, stuckOffOut) ← runWithStandIn selfExe #["--run-stuck-off", stuckOffDir.toString] stuckOffDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "setToggle turnOff fails when switch never changes from on"
+    (stuckOffRc != 0 && (stuckOffOut.find? "expected \"Stuck on\" to turn off, but it stayed on").isSome) stuckOffOut
+
+  -- a checkpoint-only step records zero actions (hollow) and keeps its checkpoint
+  let hollowDir := dir / "hollow-cp"
+  let (hollowRc, _, hollowOut) ← runWithStandIn selfExe #["--run-hollow-cp", hollowDir.toString] hollowDir
+    #[("LEANNATIVE_DRIVER", none)]
+  check "hollow checkpoint-only journey runs to emit journeys.json" (hollowRc == 0) hollowOut
+  let harr ← journeysOf hollowDir
+  if h : 0 < harr.size then
+    let steps := (harr[0].getObjValAs? (Array Json) "steps").toOption.getD #[]
+    if hs : 1 < steps.size then
+      let acts := (steps[1].getObjValAs? (Array String) "actions").toOption.getD #[]
+      let cps := (steps[1].getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
+      check "checkpoint-only step records zero DSL actions while keeping checkpoint metadata"
+        (acts.isEmpty && cps.size == 1 && (cps[0]!.getObjValAs? String "name").toOption == some "01-hollow")
+        s!"actions={acts}, checkpoints={cps}"
+    else check "hollow journey recorded two steps" false
+  else check "hollow journeys.json has the journey" false
+  IO.FS.removeDirAll dir
+
 
 def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
   let dir ← IO.FS.createTempDir
-  -- Reference --wire --spec output for the exact same journey
-  let wireDir := dir / "wire-ref"
-  let wireProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-sim-cov-wire", "--spec", wireDir.toString]
-  }
-  check "wire --spec reference run exits 0" (wireProc.exitCode == 0) wireProc.stderr
-  let wireMd ← IO.FS.readFile (wireDir / "SPEC.md")
-
-  -- 1. Simulator-only (wire := none) run WITHOUT --spec: forwards LEAN_COV_FILE & LEAN_COV_SITES,
-  --    omits LEAN_COV_DEFER_INIT, preserves caller overrides, and emits SPEC.md matching --wire --spec.
+  -- 1. forwards LEAN_COV_FILE & LEAN_COV_SITES, omits LEAN_COV_DEFER_INIT, preserves caller overrides, and writes
+  --    SPEC.md on its own
   let simDir := dir / "sim-auto"
-  let (rc1, envs1, _) ← runWithMockDriver selfExe #["--run-sim-cov", simDir.toString] simDir #[
+  let (rc1, cmds1, out1) ← runWithStandIn selfExe #["--run-sim-cov", simDir.toString] simDir #[
     ("LEAN_COV_FILE", some "/tmp/leannative-sim-cov/sim.cov"),
     ("LEAN_COV_SITES", some "4321"),
     ("LEAN_COV_DEFER_INIT", some "1"),
     ("LEANNATIVE_DRIVER", none)
   ]
-  check "simulator-only journey exits 0" (rc1 == 0) s!"rc={rc1}"
-  check "mock driver received two launch commands" (envs1.size == 2) s!"envs={envs1}"
+  let envs1 := launchEnvs cmds1
+  check "simulator journey exits 0" (rc1 == 0) out1
+  check "the driver received two launch commands" (envs1.size == 2) s!"envs={envs1}"
   if h : 1 < envs1.size then
     let e0 := envs1[0]
     let e1 := envs1[1]
@@ -805,71 +677,68 @@ def testSimulatorEnvAndSpec (selfExe : System.FilePath) : IO Unit := do
        (e1.getObjValAs? String "LEAN_COV_SITES").toOption == some "4321" &&
        (e1.getObjVal? "LEAN_COV_DEFER_INIT").toOption.isNone)
       s!"env1={e1.compress}"
-  if ← (simDir / "journeys.json").pathExists then
-    let .ok (.arr jarr) := Json.parse (← IO.FS.readFile (simDir / "journeys.json"))
-      | check "simulator journeys.json is JSON array" false
-    if hj : 0 < jarr.size then
-      let steps := (jarr[0].getObjValAs? (Array Json) "steps").toOption.getD #[]
-      if hs : 1 < steps.size then
-        let a0 := (steps[0].getObjValAs? (Array String) "actions").toOption.getD #[]
-        let a1 := (steps[1].getObjValAs? (Array String) "actions").toOption.getD #[]
-        check "forwarded coverage env does not alter recorded launch action text"
-          (a0.contains "launch" && a1.contains "launch (2 env)")
-          s!"a0={a0}, a1={a1}"
-  check "passing simulator run writes SPEC.md alongside journeys.json without --spec"
+  let jarr ← journeysOf simDir
+  if hj : 0 < jarr.size then
+    let steps := (jarr[0].getObjValAs? (Array Json) "steps").toOption.getD #[]
+    if hs : 1 < steps.size then
+      let a0 := (steps[0].getObjValAs? (Array String) "actions").toOption.getD #[]
+      let a1 := (steps[1].getObjValAs? (Array String) "actions").toOption.getD #[]
+      check "forwarded coverage env does not alter recorded launch action text"
+        (a0.contains "launch" && a1.contains "launch (2 env)")
+        s!"a0={a0}, a1={a1}"
+  check "passing simulator run writes SPEC.md alongside journeys.json without --spec-out"
     (← (simDir / "SPEC.md").pathExists)
   if ← (simDir / "SPEC.md").pathExists then
     let simMd ← IO.FS.readFile (simDir / "SPEC.md")
-    check "simulator SPEC.md matches --wire --spec byte-for-byte" (simMd == wireMd)
-      s!"sim:\n{simMd}\nwire:\n{wireMd}"
+    check "simulator SPEC.md is the journey's, exactly" (simMd == simCovSpec) simMd
 
   -- 2. Relative LEAN_COV_FILE is resolved against host cwd for the simulator app
   let relDir := dir / "sim-rel"
-  let (rcRel, envsRel, _) ← runWithMockDriver selfExe #["--run-sim-cov", relDir.toString] relDir #[
+  let (rcRel, cmdsRel, _) ← runWithStandIn selfExe #["--run-sim-cov", relDir.toString] relDir #[
     ("LEAN_COV_FILE", some "profiles/sim-rel.cov"),
     ("LEAN_COV_SITES", some "99"),
     ("LEANNATIVE_DRIVER", none)
   ]
   check "simulator run with relative LEAN_COV_FILE exits 0" (rcRel == 0)
+  let envsRel := launchEnvs cmdsRel
   if h : 0 < envsRel.size then
     let p := (envsRel[0].getObjValAs? String "LEAN_COV_FILE").toOption.getD ""
     check "relative LEAN_COV_FILE is absolutized for simulator launchEnvironment"
       (p.startsWith "/" && p.endsWith "/profiles/sim-rel.cov")
       s!"got {p}"
 
-  -- 3. --spec-out in simulator mode (both wire := none and wire := some with LEANNATIVE_DRIVER=xctest)
-  let outDir1 := dir / "sim-spec-out-1"
-  let outCopy1 := dir / "exported" / "SIM_SPEC_1.md"
-  let (rcOut1, _, _) ← runWithMockDriver selfExe
-    #["--run-sim-cov", "--spec-out", outCopy1.toString, outDir1.toString] outDir1
-    #[("LEANNATIVE_DRIVER", none)]
-  check "simulator-only --spec-out writes SPEC.md and target file matching --wire --spec"
-    (rcOut1 == 0 && (← (outDir1 / "SPEC.md").pathExists) && (← outCopy1.pathExists) &&
-     (← IO.FS.readFile outCopy1) == wireMd)
-
-  let outDir2 := dir / "sim-spec-out-2"
-  let outCopy2 := dir / "exported" / "SIM_SPEC_2.md"
-  let (rcOut2, _, _) ← runWithMockDriver selfExe
-    #["--run-sim-cov-wire", "--spec-out", outCopy2.toString, outDir2.toString] outDir2
+  -- 3. --spec-out, with LEANNATIVE_DRIVER=xctest as ui-tests sets it
+  let outDir := dir / "sim-spec-out"
+  let outCopy := dir / "exported" / "SIM_SPEC.md"
+  let (rcOut, _, _) ← runWithStandIn selfExe
+    #["--run-sim-cov", "--spec-out", outCopy.toString, outDir.toString] outDir
     #[("LEANNATIVE_DRIVER", some "xctest")]
-  check "LEANNATIVE_DRIVER=xctest with --spec-out stays in simulator mode even when wire is provided"
-    (rcOut2 == 0 && (← (outDir2 / "SPEC.md").pathExists) && (← outCopy2.pathExists) &&
-     (← IO.FS.readFile outCopy2) == wireMd)
+  check "--spec-out writes SPEC.md and the target file, the same"
+    (rcOut == 0 && (← (outDir / "SPEC.md").pathExists) && (← outCopy.pathExists) &&
+     (← IO.FS.readFile outCopy) == simCovSpec)
 
   -- 4. Failing simulator journey does not emit SPEC.md or overwrite --spec-out
   let failDir := dir / "sim-fail"
   let failCopy := dir / "exported" / "FAIL_SPEC.md"
-  let (rcFail, _, _) ← runWithMockDriver selfExe
+  let (rcFail, _, _) ← runWithStandIn selfExe
     #["--run-sim-fail", "--spec-out", failCopy.toString, failDir.toString] failDir
     #[("LEANNATIVE_DRIVER", none)]
   check "failing simulator journey exits non-zero and writes neither SPEC.md nor --spec-out"
     (rcFail != 0 && !(← (failDir / "SPEC.md").pathExists) && !(← failCopy.pathExists))
 
+  -- 5. What Journey.main no longer takes is refused before it listens: --spec, --wire, another driver
+  for (what, args, env) in [
+      ("--spec", #["--run-sim-cov", "--spec", (dir / "gone-spec").toString], #[("LEANNATIVE_DRIVER", none)]),
+      ("--wire", #["--run-sim-cov", "--wire", (dir / "gone-wire").toString], #[("LEANNATIVE_DRIVER", none)]),
+      ("LEANNATIVE_DRIVER=wire", #["--run-sim-cov", (dir / "gone-driver").toString], #[("LEANNATIVE_DRIVER", some "wire")])] do
+    let p ← IO.Process.output { cmd := selfExe.toString, args, env }
+    check s!"{what} is refused (exit 2), with the reason" (p.exitCode == 2 && !p.stderr.trimAscii.isEmpty)
+      s!"exit {p.exitCode}: {p.stderr}"
   IO.FS.removeDirAll dir
 
-/-- `themedCheckpoint`: headless it is `checkpoint` alone; in a simulator it records the same one checkpoint and
-`SPEC.md`, takes the other appearance's screenshot on the simulator `LEANNATIVE_SIMULATOR_UDID` names, and puts the
-appearance back; without that variable it fails before asking simctl anything. -/
+/-- `themedCheckpoint` in a simulator: it records the one checkpoint and `SPEC.md` a `checkpoint` would, takes the
+other appearance's screenshot on the simulator `LEANNATIVE_SIMULATOR_UDID` names, and puts the appearance back;
+without that variable it fails before asking simctl anything. -/
 def testThemedCheckpoint (selfExe : System.FilePath) : IO Unit := do
   check "otherAppearance light is dark" ((otherAppearance "light").toOption == some "dark")
   check "otherAppearance dark is light" ((otherAppearance "dark").toOption == some "light")
@@ -879,73 +748,44 @@ def testThemedCheckpoint (selfExe : System.FilePath) : IO Unit := do
     if ← p.pathExists then
       return (← IO.FS.readFile p).splitOn "\n" |>.filter (!·.isEmpty)
     else return []
-  -- headless: one checkpoint, one snapshot, no simctl
-  let wireDir := dir / "wire"
-  let wireLog := dir / "wire-simctl.log"
-  let wireProc ← IO.Process.output {
-    cmd := selfExe.toString
-    args := #["--run-themed-wire", "--spec", wireDir.toString]
-    env := #[("ENGLISH_TEST_SIMCTL_LOG", some wireLog.toString), ("LEANNATIVE_SIMULATOR_UDID", some "SIM-WIRE")]
-  }
-  check "headless themedCheckpoint journey exits 0" (wireProc.exitCode == 0) wireProc.stderr
-  check "headless themedCheckpoint asks simctl nothing" ((← readLog wireLog).isEmpty)
-  let wireMd ← IO.FS.readFile (wireDir / "SPEC.md")
-  if let .ok (.arr arr) := Json.parse (← IO.FS.readFile (wireDir / "journeys.json")) then
-    if h : 0 < arr.size then
-      check "headless themedCheckpoint takes one snapshot"
-        ((arr[0].getObjValAs? (Array String) "screenshots").toOption == some #["01-themed"])
-        (arr[0].compress)
-  -- simulator, light: a dark shot after the checkpoint's, on the named simulator, then light again
+  -- light: a dark shot after the checkpoint's, on the named simulator, then light again
   let simDir := dir / "sim"
   let simLog := dir / "sim-simctl.log"
-  let (rc, _, shots) ← runWithMockDriver selfExe #["--run-themed", simDir.toString] simDir #[
+  let (rc, cmds, out) ← runWithStandIn selfExe #["--run-themed", simDir.toString] simDir #[
     ("LEANNATIVE_DRIVER", none), ("LEANNATIVE_SIMULATOR_UDID", some "SIM-1234"),
     ("ENGLISH_TEST_SIMCTL_LOG", some simLog.toString), ("ENGLISH_TEST_APPEARANCE", some "light")]
-  check "simulator themedCheckpoint journey exits 0" (rc == 0) s!"rc={rc}"
+  check "simulator themedCheckpoint journey exits 0" (rc == 0) out
   check "simulator themedCheckpoint shoots the checkpoint, then its dark variant"
-    (shots == #["01-themed", "01-themed-dark"]) s!"shots={shots}"
+    (shotsOf cmds == #["01-themed", "01-themed-dark"]) s!"shots={shotsOf cmds}"
   let calls ← readLog simLog
   check "simulator themedCheckpoint asks, sets dark and puts light back, on LEANNATIVE_SIMULATOR_UDID only"
     (calls == ["ui SIM-1234 appearance", "ui SIM-1234 appearance dark", "ui SIM-1234 appearance light"])
     s!"calls={calls}"
-  if let .ok (.arr arr) := Json.parse (← IO.FS.readFile (simDir / "journeys.json")) then
-    if h : 0 < arr.size then
-      let cps := (arr[0].getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
-      check "the variant is a screenshot, not a second checkpoint" (cps.size == 1) s!"checkpoints={cps.size}"
+  let arr ← journeysOf simDir
+  if h : 0 < arr.size then
+    let cps := (arr[0].getObjValAs? (Array Json) "checkpoints").toOption.getD #[]
+    check "the variant is a screenshot, not a second checkpoint" (cps.size == 1) s!"checkpoints={cps.size}"
   if ← (simDir / "SPEC.md").pathExists then
-    check "simulator SPEC.md with themedCheckpoint matches the headless one"
-      ((← IO.FS.readFile (simDir / "SPEC.md")) == wireMd)
+    let md ← IO.FS.readFile (simDir / "SPEC.md")
+    check "SPEC.md with themedCheckpoint is a plain checkpoint's" (md == themedSpec) md
   else check "simulator themedCheckpoint run writes SPEC.md" false
-  -- simulator, dark: the variant is light, and dark is put back
+  -- dark: the variant is light, and dark is put back
   let darkDir := dir / "sim-dark"
   let darkLog := dir / "sim-dark-simctl.log"
-  let (rcDark, _, darkShots) ← runWithMockDriver selfExe #["--run-themed", darkDir.toString] darkDir #[
+  let (rcDark, darkCmds, _) ← runWithStandIn selfExe #["--run-themed", darkDir.toString] darkDir #[
     ("LEANNATIVE_DRIVER", none), ("LEANNATIVE_SIMULATOR_UDID", some "SIM-DARK"),
     ("ENGLISH_TEST_SIMCTL_LOG", some darkLog.toString), ("ENGLISH_TEST_APPEARANCE", some "dark")]
   check "a dark simulator's variant is light, and dark is put back"
-    (rcDark == 0 && darkShots == #["01-themed", "01-themed-light"] &&
+    (rcDark == 0 && shotsOf darkCmds == #["01-themed", "01-themed-light"] &&
      (← readLog darkLog) == ["ui SIM-DARK appearance", "ui SIM-DARK appearance light", "ui SIM-DARK appearance dark"])
-    s!"rc={rcDark} shots={darkShots}"
+    s!"rc={rcDark} shots={shotsOf darkCmds}"
   -- no simulator named: the journey fails, and no simulator's appearance is asked or changed
   let noDir := dir / "sim-none"
   let noLog := dir / "sim-none-simctl.log"
-  let (rcNone, _, _) ← runWithMockDriver selfExe #["--run-themed", noDir.toString] noDir #[
+  let (rcNone, _, _) ← runWithStandIn selfExe #["--run-themed", noDir.toString] noDir #[
     ("LEANNATIVE_DRIVER", none), ("LEANNATIVE_SIMULATOR_UDID", none), ("ENGLISH_TEST_SIMCTL_LOG", some noLog.toString)]
   check "without LEANNATIVE_SIMULATOR_UDID themedCheckpoint fails and asks simctl nothing"
     (rcNone != 0 && (← readLog noLog).isEmpty) s!"rc={rcNone}"
-  IO.FS.removeDirAll dir
-
-/-- `failNext` and refused steps, headless: the coverage native-demo's journeys had of them, as a test. -/
-def testFailNextAndRefusals (selfExe : System.FilePath) : IO Unit := do
-  let dir ← IO.FS.createTempDir
-  let failProc ← IO.Process.output {
-    cmd := selfExe.toString, args := #["--run-fail-next", "--wire", (dir / "fail-next").toString] }
-  check "failNext: the locked device's -25308 once, the shell's -25300 after, the kept one for the sync read"
-    (failProc.exitCode == 0) (failProc.stdout ++ "\n" ++ failProc.stderr)
-  let refusalProc ← IO.Process.output {
-    cmd := selfExe.toString, args := #["--run-refusals", "--wire", (dir / "refusals").toString] }
-  check "a missing control and a disabled one are refused, and nothing is tapped"
-    (refusalProc.exitCode == 0) (refusalProc.stdout ++ "\n" ++ refusalProc.stderr)
   IO.FS.removeDirAll dir
 
 end LeanNativeTest.English
@@ -953,63 +793,23 @@ end LeanNativeTest.English
 open LeanNativeTest.English in
 def main (args : List String) : IO UInt32 := do
   match args with
-  | "--run-fixture" :: rest =>
-    LeanNative.Journey.main [happyJourney, legacyJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-mismatch" :: rest =>
-    LeanNative.Journey.main [mismatchJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-stuck-on" :: rest =>
-    LeanNative.Journey.main [stuckToggleOnJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-stuck-off" :: rest =>
-    LeanNative.Journey.main [stuckToggleOffJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-hollow-cp" :: rest =>
-    LeanNative.Journey.main [hollowCheckpointJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-picker-scope" :: rest =>
-    LeanNative.Journey.main [pickerScopingJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-sim-cov" :: rest =>
-    LeanNative.Journey.main [simCovJourney] rest
-  | "--run-sim-cov-wire" :: rest =>
-    LeanNative.Journey.main [simCovJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-sim-fail" :: rest =>
-    LeanNative.Journey.main [simFailJourney] rest
-  | "--run-themed" :: rest =>
-    LeanNative.Journey.main [themedJourney] rest
-  | "--run-themed-wire" :: rest =>
-    LeanNative.Journey.main [themedJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-refusals" :: rest =>
-    LeanNative.Journey.main [refusalJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app testApp))
-  | "--run-fail-next" :: rest =>
-    LeanNative.Journey.main [failNextJourney] rest
-      (wire := some (LeanNative.Journey.Wire.app keychainApp))
-  | ["--wire-app", port] =>
-    -- the headless app is this executable again; a journey's launch environment says which app it serves
-    if (← IO.getEnv "ENGLISH_TEST_APP") == some "keychain" then
-      LeanNative.Journey.main [failNextJourney] ["--wire-app", port]
-        (wire := some (LeanNative.Journey.Wire.app keychainApp))
-    else
-      LeanNative.Journey.main
-        [simCovJourney, happyJourney, legacyJourney, mismatchJourney, stuckToggleOnJourney, stuckToggleOffJourney,
-         hollowCheckpointJourney, pickerScopingJourney, themedJourney, refusalJourney]
-        ["--wire-app", port]
-        (wire := some (LeanNative.Journey.Wire.app testApp))
+  | "--run-fixture" :: rest => LeanNative.Journey.main [happyJourney, legacyJourney] rest
+  | "--run-mismatch" :: rest => LeanNative.Journey.main [mismatchJourney] rest
+  | "--run-refused" :: rest => LeanNative.Journey.main [refusedJourney] rest
+  | "--run-stuck-on" :: rest => LeanNative.Journey.main [stuckToggleOnJourney] rest
+  | "--run-stuck-off" :: rest => LeanNative.Journey.main [stuckToggleOffJourney] rest
+  | "--run-hollow-cp" :: rest => LeanNative.Journey.main [hollowCheckpointJourney] rest
+  | "--run-sim-cov" :: rest => LeanNative.Journey.main [simCovJourney] rest
+  | "--run-sim-fail" :: rest => LeanNative.Journey.main [simFailJourney] rest
+  | "--run-themed" :: rest => LeanNative.Journey.main [themedJourney] rest
   | _ =>
     testVoiceOverAccessibility
-    testCollectWireTexts
-    testFindInsidePickerScoping
     testAllIds
+    testRenderSpec
     testEnvForwardingPure
-    testWireAndSpec (← IO.appPath)
+    testVerbsAndSpec (← IO.appPath)
     testSimulatorEnvAndSpec (← IO.appPath)
     testThemedCheckpoint (← IO.appPath)
-    testFailNextAndRefusals (← IO.appPath)
     let n ← failures.get
     IO.println (if n == 0 then "english-journey: all passed" else s!"english-journey: {n} FAILED")
     return if n == 0 then 0 else 1

@@ -1,24 +1,17 @@
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
 import NativeDemo.App
 
 /-! # native-demo's journeys: the test kit's driver from Lean on the host
 
 The same app as ios/UITests/NativeDemoUITests.m (the kit's own tests, in Objective-C), driven instead by
-`LeanNative.Journey.English` in the words on screen: two long journeys, one per kind of screen, that run the same
-headless and on a simulator, each check against the app's own `update`.
+`LeanNative.Journey.English` in the words on screen: two long journeys, one per kind of screen, on a simulator,
+each check against the app's own `update`.
 
     APP_DIR=examples/native-demo APP_ROOT=NativeDemo SCHEME=NativeDemo \
       UI_JOURNEY="$PWD/examples/native-demo/.lake/build/bin/journeys" framework/native/ci/ui-tests
 
-or, with no simulator, against the app itself (LeanNative.Journey.Wire):
-
-    APP_DIR=examples/native-demo framework/native/ci/wire-journeys journeys
-
-What only the headless shell can do (a capability made to fail, `failNext`) is in the framework's own tests
-(`LeanNativeTest/English.lean`), not here. `JOURNEYS_SPEC.md` beside the package is the journeys' `--spec`; CI
-checks it is current. -/
+`JOURNEYS_SPEC.md` beside the package is the `SPEC.md` a passing run writes; CI checks it is current. -/
 
 namespace NativeDemo.Journeys
 open LeanNative LeanNative.Journey LeanNative.Journey.English
@@ -59,10 +52,9 @@ def demo : Journey :=
       expect (!(← exists? (.text "compiled to C\\."))) "an escaped full stop matched the comma after C"
       see "inside the iOS app."
 
-    -- headless, where nothing is slow, each refusal is waited out for half a second (in a simulator, the kit's
-    -- 20 s and 15 s)
+    -- each refusal is waited out for the kit's time (20 s for a control to appear, 15 s for one to be enabled)
     step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do
-      launch [("LEANNATIVE_WIRE_APPEAR_TIMEOUT", "0.5"), ("LEANNATIVE_WIRE_ENABLED_TIMEOUT", "0.5")]
+      launch
       let refused (body : UI Unit) : UI (Option String) := do
         try body; return none catch e => return some (toString e)
       let some why ← refused (tap (Find.id "noSuchControl")) | failure "tapping a missing control succeeded"
@@ -127,4 +119,4 @@ end NativeDemo.Journeys
 
 open NativeDemo.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [demo, widgets] args (wire := some (LeanNative.Journey.Wire.app NativeDemo.app))
+  LeanNative.Journey.main [demo, widgets] args

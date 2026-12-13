@@ -1,23 +1,18 @@
 import LeanNative.Journey
-import LeanNative.Journey.Wire
 import LeanNative.Journey.English
 import BluetoothAuth.App
 
 /-! # The Bluetooth and authentication example's journey, from Lean on the host
 
-One journey, written in the words on screen (`LeanNative.Journey.English`), that runs the same headless and on a
-simulator. In test mode (`BTAUTH_E2E=1`) the scripted sensor of `BluetoothAuth.Fake` answers `auth` and `ble.*`
-(`BTAUTH_E2E_SENSOR` makes it one that fails), and the keychain is the simulator's (or, headless, the driver's).
+One journey, written in the words on screen (`LeanNative.Journey.English`), on a simulator. In test mode
+(`BTAUTH_E2E=1`) the scripted sensor of `BluetoothAuth.Fake` answers `auth` and `ble.*` (`BTAUTH_E2E_SENSOR` makes
+it one that fails), and the keychain is the simulator's.
 
     APP_DIR=examples/bluetooth-auth APP_ROOT=BluetoothAuth SCHEME=BluetoothAuth \
       UI_JOURNEY="$PWD/examples/bluetooth-auth/.lake/build/bin/journeys" framework/native/ci/ui-tests
 
-or, with no simulator, against the app itself (LeanNative.Journey.Wire):
-
-    APP_DIR=examples/bluetooth-auth framework/native/ci/wire-journeys journeys
-
-`JOURNEYS_SPEC.md` beside the package is its `--spec`; CI checks it is current. The screenshots are the
-website's (CI publishes them). -/
+`JOURNEYS_SPEC.md` beside the package is the `SPEC.md` a passing run writes; CI checks it is current. The
+screenshots are the website's (CI publishes them). -/
 
 namespace BluetoothAuth.Journeys
 open LeanNative LeanNative.Journey LeanNative.Journey.English
@@ -116,4 +111,4 @@ end BluetoothAuth.Journeys
 
 open BluetoothAuth.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [monitor] args (wire := some (LeanNative.Journey.Wire.app BluetoothAuth.app))
+  LeanNative.Journey.main [monitor] args

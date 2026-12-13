@@ -1,4 +1,4 @@
-/-! # Lake `testDriver` for `framework/lean`: builds and runs every headless Lean test suite. -/
+/-! # Lake `testDriver` for `framework/lean`: builds and runs every Lean test suite (none needs a simulator). -/
 
 def suites : List String :=
   [ "background-run-test"
@@ -8,7 +8,6 @@ def suites : List String :=
   , "regex-test"
   , "html-test"
   , "native-runtime-test"
-  , "record-test"
   , "english-journey-test" ]
 
 def main : IO UInt32 := do

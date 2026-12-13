@@ -794,7 +794,7 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit :=
       printed "scene: background, the session's scope ends"
       discard <| IO.asTask (prio := .dedicated) session.invalidate
   | .selftest => do
-      -- a headless check for runs nobody clicks through (`NATIVEDEMO_SELFTEST=1` in the launch
+      -- a check for runs nobody clicks through (`NATIVEDEMO_SELFTEST=1` in the launch
       -- environment): the TCP echo and every probe in order, each answer printed to stdout and logged
       let some _ ← IO.getEnv "NATIVEDEMO_SELFTEST" | pure ()
       discard <| IO.asTask do
