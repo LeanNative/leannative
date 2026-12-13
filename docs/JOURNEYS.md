@@ -77,6 +77,21 @@ claims with executable UI steps. Existing `⟨"name", do ...⟩` journeys remain
 Standard `LeanNative.Journey` primitives (`launch`, `activate`, `home`, `scrollTo`, `log`, `expect`, `expectEq`)
 compose freely inside `step` blocks, as do pure Lean expressions over the app's own `update`.
 
+Two primitives do what a finger and a keyboard do beyond a tap, and record themselves as their step's actions, so
+`journey-qa` judges a claim against them:
+
+| Primitive | Behavior |
+|---|---|
+| `drag find dx dy` | The same checks as a tap (appeared, in view, enabled, uncovered, still), then a press at the middle of the element's visible part dragged by `dx`, `dy` points (down and right positive), slowly, held a moment before lifting: a list scrolls by about that distance instead of being flung, and a sheet pulled down past half its height closes. Recorded as `drag <element> by (dx, dy)` |
+| `pressKey "cmd+k"` | A key of the hardware keyboard with its modifiers, written as `Html.key` writes it: `cmd`, `shift`, `alt`, `ctrl` joined with `+`, then one character or `return`, `escape`, `tab`, `space`, `delete`, `up`, `down`, `left`, `right` (`parseKey`). It goes to whatever has the keyboard: a field being typed in takes a key with neither `cmd` nor `ctrl` as text. A key that is not one fails the step before anything is pressed. Recorded as `pressKey "cmd+k"` |
+
+`press find seconds (offset := some (x, y))` holds the element at that point from its top left corner rather than
+its middle: a word of a long text, held to select it.
+
+`frame find` reads where an element is (`Rect`, from `describe`; none when it is not there), which says how far a
+list is scrolled even with the element off the screen, and `focused find` whether it has the keyboard. Each is one
+look, with no wait: measure before and after a step, and give the app its moment first.
+
 ### Example: `examples/simple/Simple/Journeys.lean`
 
 ```lean

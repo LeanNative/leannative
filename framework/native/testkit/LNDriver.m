@@ -24,14 +24,21 @@
 //   tap {find, times?}     the checks first (appears, scrolled into view, enabled, nothing over it, still), then a
 //                          tap (a click on the Mac); `times` more than 1: then that many taps in all, without
 //                          checking again
-//   press {find, seconds}  the same checks, then the element held down for `seconds` (a stepper's autorepeat)
+//   press {find, seconds, at?}  the same checks, then the element held down for `seconds` (a stepper's autorepeat);
+//                          `at` {x, y}: at that point from the element's top left corner, not its middle (a word of a
+//                          text, held to select it), refused if it is not on the screen
+//   drag {find, dx, dy}    the same checks, then a press at its middle dragged by (dx, dy) points, slowly, and held a
+//                          moment at the end before it lifts: a list scrolled by a set distance, a sheet pulled down
+//   key {key, modifiers}   a key pressed on the hardware keyboard with its modifiers (any of "cmd", "shift", "alt",
+//                          "ctrl"): one character, or return, escape, tab, space, delete, up, down, left, right
 //   type {find, text}      the same checks, then a tap, until the field has the keyboard's focus (tapped again
 //                          every few seconds; refused after LNFocusTimeout), then its text replaced and the
 //                          keyboard closed
 //   text {find, timeout}   {"text": …}: its label or value, without zero-width spaces; an error if it never appears
 //   state {find}           {"exists", "enabled", "hittable"}, now
 //   scroll {find}          {"hittable": bool}: scrolled until it can be tapped
-//   describe {find}        {"exists", "type", "label", "value", "frame", "children": […]} for working out a step
+//   describe {find}        {"exists", "type", "label", "value", "frame", "enabled", "focused", "children": […]}: for
+//                          working out a step, and for where an element is (`frame`) and whether it has the keyboard
 //   shot {name, directory?} a screenshot attached to the test as `name`, and written to <directory>/<name>.png
 //   home, activate         (iOS) the Home button; the app brought back
 //   log {message}          into the test's log
@@ -570,6 +577,32 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
     return [[node valueForKey:@"hasKeyboardFocus"] boolValue];
 }
 
+/// The key `name` with `modifiers`, as XCTest presses it: one character, or a key's name as `decor.key` writes it
+/// (return, escape, tab, space, delete, up, down, left, right); the modifiers "cmd", "shift", "alt" and "ctrl". NO,
+/// with `*why`, for anything else.
+static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags *flags, NSString **why) {
+    if (![name isKindOfClass:NSString.class] || ![name length]) { *why = @"key: no key"; return NO; }
+    if (modifiers && ![modifiers isKindOfClass:NSArray.class]) { *why = @"key: modifiers are a list"; return NO; }
+    NSDictionary<NSString *, NSString *> *named = @{@"return": XCUIKeyboardKeyReturn, @"escape": XCUIKeyboardKeyEscape,
+        @"tab": XCUIKeyboardKeyTab, @"space": XCUIKeyboardKeySpace, @"delete": XCUIKeyboardKeyDelete,
+        @"up": XCUIKeyboardKeyUpArrow, @"down": XCUIKeyboardKeyDownArrow, @"left": XCUIKeyboardKeyLeftArrow,
+        @"right": XCUIKeyboardKeyRightArrow};
+    NSString *k = named[name];
+    if (!k && [name rangeOfComposedCharacterSequenceAtIndex:0].length == [name length]) k = name;
+    if (!k) { *why = [NSString stringWithFormat:@"key: %@ is not a key (one character, or return, escape, tab, space, delete, up, down, left, right)", name]; return NO; }
+    XCUIKeyModifierFlags f = XCUIKeyModifierNone;
+    for (id m in (NSArray *)modifiers ?: @[]) {
+        if ([m isEqual:@"cmd"]) f |= XCUIKeyModifierCommand;
+        else if ([m isEqual:@"shift"]) f |= XCUIKeyModifierShift;
+        else if ([m isEqual:@"alt"]) f |= XCUIKeyModifierOption;
+        else if ([m isEqual:@"ctrl"]) f |= XCUIKeyModifierControl;
+        else { *why = [NSString stringWithFormat:@"key: %@ is not a modifier (cmd, shift, alt, ctrl)", m]; return NO; }
+    }
+    *key = k;
+    *flags = f;
+    return YES;
+}
+
 /// The field `find` names after a tap at `point`, once it has the keyboard's focus; nil, with `*why`, when it has
 /// not within LNFocusTimeout. A tap can be lost: on a hosted runner, one on a field just as the keyboard closed
 /// from the field before left the second without focus, and XCTest's typing then waited 100 s and failed.
@@ -652,7 +685,7 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
     }
     return @{@"ok": @YES, @"exists": @YES, @"type": @(h.node.elementType), @"id": h.node.identifier ?: @"", @"label": LNLabelOf(h.node),
              @"value": [h.node.value isKindOfClass:NSString.class] ? h.node.value : @"", @"frame": NSStringFromCGRect(h.node.frame),
-             @"enabled": LNBool(h.node.isEnabled), @"children": children};
+             @"enabled": LNBool(h.node.isEnabled), @"focused": LNBool(LNHasKeyboardFocus(h.node)), @"children": children};
 }
 
 /// The answer to one command.
@@ -702,6 +735,14 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
         });
         return written ? @{@"ok": @YES} : @{@"ok": @NO, @"error": [NSString stringWithFormat:@"screenshot %@ not written to %@", command[@"name"], dir]};
     }
+    if ([op isEqualToString:@"key"]) {
+        NSString *key = nil, *why = nil;
+        XCUIKeyModifierFlags flags = 0;
+        if (!LNKeyOf(command[@"key"], command[@"modifiers"], &key, &flags, &why)) return @{@"ok": @NO, @"error": why};
+        NSLog(@"journey key: %@ %@", command[@"modifiers"] ?: @[], command[@"key"]);
+        [self event:^{ [self.app typeKey:key modifierFlags:flags]; }];
+        return @{@"ok": @YES};
+    }
     NSDictionary *find = [command[@"find"] isKindOfClass:NSDictionary.class] ? command[@"find"] : nil;
     if (!find) return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"%@: no find", op]};
     NSString *name = nil;
@@ -750,7 +791,7 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
         CGPoint p;
         return @{@"ok": @YES, @"hittable": LNBool(h && [self hitPointOf:h point:&p] && ![self coverOf:h at:p])};
     }
-    if ([op isEqualToString:@"tap"] || [op isEqualToString:@"press"] || [op isEqualToString:@"type"]) {
+    if ([op isEqualToString:@"tap"] || [op isEqualToString:@"press"] || [op isEqualToString:@"type"] || [op isEqualToString:@"drag"]) {
         NSString *why = nil;
         CGPoint p;
         LNHit *h = [self ready:find name:&name point:&p why:&why];
@@ -764,12 +805,35 @@ static BOOL LNHasKeyboardFocus(LNNode n) {
             // held down for `seconds` (a stepper's autorepeat, which speeds up as the hold goes on: one hold, not
             // several short ones, which would each start at the slow rate)
             NSTimeInterval seconds = [command[@"seconds"] respondsToSelector:@selector(doubleValue)] ? [command[@"seconds"] doubleValue] : 1;
+            NSDictionary *at = [command[@"at"] isKindOfClass:NSDictionary.class] ? command[@"at"] : nil;
+            if (at) {
+                CGPoint q = CGPointMake(CGRectGetMinX(h.node.frame) + [at[@"x"] doubleValue], CGRectGetMinY(h.node.frame) + [at[@"y"] doubleValue]);
+                if (!CGRectContainsPoint([self visibleRectOf:h], q))
+                    return [self refuse:[NSString stringWithFormat:@"%@: (%@, %@) from its corner is not on the screen", name, at[@"x"], at[@"y"]]];
+                p = q;
+            }
             NSLog(@"journey press: %@ at (%.0f, %.0f) for %.1f s, frame %@", name, p.x, p.y, seconds, NSStringFromCGRect(h.node.frame));
             XCUICoordinate *c = [self coordinateAt:p];
 #if TARGET_OS_MACCATALYST
             [self event:^{ [c clickForDuration:seconds thenDragToCoordinate:c]; }];
 #else
             [self event:^{ [c pressForDuration:seconds]; }];
+#endif
+            return @{@"ok": @YES};
+        }
+        if ([op isEqualToString:@"drag"]) {
+            // by a set distance from where the finger lands, not to another element: a list scrolls by that much.
+            // Slowly, and held at the end, so the content follows the finger and is not flung on
+            if (![command[@"dx"] respondsToSelector:@selector(doubleValue)] || ![command[@"dy"] respondsToSelector:@selector(doubleValue)])
+                return @{@"ok": @NO, @"error": @"drag: dx and dy are numbers of points"};
+            CGVector by = CGVectorMake([command[@"dx"] doubleValue], [command[@"dy"] doubleValue]);
+            NSLog(@"journey drag: %@ at (%.0f, %.0f) by (%.0f, %.0f), frame %@", name, p.x, p.y, by.dx, by.dy, NSStringFromCGRect(h.node.frame));
+            XCUICoordinate *from = [self coordinateAt:p];
+            XCUICoordinate *to = [from coordinateWithOffset:by];
+#if TARGET_OS_MACCATALYST
+            [self event:^{ [from clickForDuration:0.05 thenDragToCoordinate:to withVelocity:XCUIGestureVelocitySlow thenHoldForDuration:0.2]; }];
+#else
+            [self event:^{ [from pressForDuration:0.05 thenDragToCoordinate:to withVelocity:XCUIGestureVelocitySlow thenHoldForDuration:0.2]; }];
 #endif
             return @{@"ok": @YES};
         }

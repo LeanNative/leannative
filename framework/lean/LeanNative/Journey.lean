@@ -343,9 +343,52 @@ def tap (f : Find) (times : Nat := 1) : UI Unit :=
   discard <| request "tap" ([("find", f.toJson)] ++ if times > 1 then [("times", toJson times)] else [])
 
 /-- Holds the element down for `seconds` (the same checks as `tap`): a stepper's button repeats while held, which
-reaches a far value in seconds rather than one tap per step. -/
-def press (f : Find) (seconds : Float) : UI Unit :=
-  discard <| request "press" [("find", f.toJson), ("seconds", toJson seconds)]
+reaches a far value in seconds rather than one tap per step. At its middle, or (x, y) points from its top left
+corner, `offset` (a word of a long text, held to select it); the journey fails if that point is not on the screen. -/
+def press (f : Find) (seconds : Float) (offset : Option (Float × Float) := none) : UI Unit :=
+  discard <| request "press" ([("find", f.toJson), ("seconds", toJson seconds)] ++
+    offset.toList.map fun (x, y) => ("at", Json.mkObj [("x", toJson x), ("y", toJson y)]))
+
+/-- Presses the element (the same checks as `tap`) at the middle of its visible part and drags by `dx`, `dy` points
+(down and right positive), slowly, holding a moment at the end before lifting: the content follows the finger and is
+not flung on, so a list scrolls by about that distance, and a sheet pulled down by more than half its height closes.
+Recorded as a step's action (`drag <element> by (dx, dy)`). -/
+def drag (f : Find) (dx dy : Int) : UI Unit := do
+  recordAction s!"drag {f.describe} by ({dx}, {dy})"
+  discard <| request "drag" [("find", f.toJson), ("dx", toJson dx), ("dy", toJson dy)]
+
+/-- The keys `pressKey` takes by name; any other key is one character. -/
+def keyNames : List String := ["return", "escape", "tab", "space", "delete", "up", "down", "left", "right"]
+
+/-- The modifiers `pressKey` takes. -/
+def keyModifiers : List String := ["cmd", "shift", "alt", "ctrl"]
+
+/-- A key as `Html.key` writes one (`"down"`, `"cmd+k"`, `"cmd+shift+n"`, `"cmd++"`), case aside: the key (one
+character, or a name of `keyNames`) and its modifiers (of `keyModifiers`), in the order written. -/
+def parseKey (spec : String) : Except String (String × List String) := do
+  let s := spec.toLower
+  let (mods, name) :=
+    if s == "+" then ([], "+")
+    else if s.endsWith "++" then (((s.dropEnd 2).toString.splitOn "+"), "+")
+    else match (s.splitOn "+").reverse with
+      | name :: mods => (mods.reverse, name)
+      | [] => ([], "")
+  if let some m := mods.find? (!keyModifiers.contains ·) then
+    throw s!"{(Json.str spec).compress}: {(Json.str m).compress} is not a modifier ({", ".intercalate keyModifiers})"
+  unless keyNames.contains name || name.length == 1 do
+    throw s!"{(Json.str spec).compress} is not a key: one character, or {", ".intercalate keyNames}, after any modifiers joined with +"
+  return (name, mods)
+
+/-- Presses a key of the hardware keyboard, with its modifiers, as `Html.key` writes it: `pressKey "down"`,
+`pressKey "cmd+k"`. It goes to whatever has the keyboard: a field being typed in takes a key with neither `cmd` nor
+`ctrl` as text. A key that is not one fails the journey before anything is pressed. Recorded as a step's action
+(`pressKey "cmd+k"`). -/
+def pressKey (spec : String) : UI Unit := do
+  let (name, mods) ← match parseKey spec with
+    | .ok k => pure k
+    | .error e => failure s!"pressKey {e}"
+  recordAction s!"pressKey {(Json.str spec).compress}"
+  discard <| request "key" [("key", Json.str name), ("modifiers", toJson mods)]
 
 /-- Replaces the text of this field (the same checks as `tap`), then closes the keyboard. -/
 def type (f : Find) (text : String) : UI Unit := discard <| request "type" [("find", f.toJson), ("text", Json.str text)]
@@ -370,6 +413,40 @@ def state (f : Find) : UI State := do
 /-- The driver's description of `f`: its type, label, value, frame and children (`LNDriver.m`'s `describe`). -/
 def describe (f : Find) : UI Json :=
   request "describe" [("find", f.toJson)]
+
+/-- An element's frame on screen, in points from the screen's top left corner. -/
+structure Rect where
+  x : Float
+  y : Float
+  width : Float
+  height : Float
+  deriving Repr, BEq, Inhabited
+
+instance : ToString Rect := ⟨fun r => s!"\{\{{r.x}, {r.y}}, \{{r.width}, {r.height}}}"⟩
+
+/-- `NSStringFromCGRect`'s text, `{{x, y}, {w, h}}`, as a `Rect`. -/
+def Rect.parse (s : String) : Option Rect := do
+  let nums := (s.split (fun c => c == '{' || c == '}' || c == ',')).toList.map (·.toString.trimAscii.toString)
+    |>.filter (!·.isEmpty)
+  let [x, y, w, h] ← nums.mapM parseFloat | none
+  return { x, y, width := w, height := h }
+where
+  /-- A decimal number as XCTest writes one (`-12.5`, `300`, `1e-05`): none for anything else. -/
+  parseFloat (t : String) : Option Float :=
+    match (Json.parse t).toOption with
+    | some (.num n) => some n.toFloat
+    | _ => none
+
+/-- Where the element is now (`describe`'s frame), with no wait; none when it is not there. Its place in a list
+says how far the list is scrolled, even when it is scrolled off the screen. -/
+def frame (f : Find) : UI (Option Rect) := do
+  let j ← describe f
+  if !((j.getObjValAs? Bool "exists").toOption.getD false) then return none
+  return (j.getObjValAs? String "frame").toOption.bind Rect.parse
+
+/-- Whether the element has the keyboard's focus now (`describe`'s `focused`): false when it is not there. -/
+def focused (f : Find) : UI Bool := do
+  return ((← describe f).getObjValAs? Bool "focused").toOption.getD false
 
 /-- Scrolls until the element can be tapped; whether it can. When it cannot, the log says why if the
 driver does. -/

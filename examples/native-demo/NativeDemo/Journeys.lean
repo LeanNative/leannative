@@ -16,10 +16,10 @@ each check against the app's own `update`.
 namespace NativeDemo.Journeys
 open LeanNative LeanNative.Journey LeanNative.Journey.English
 
-/-- The Demo tab: counting against the model, typing, text patterns, refused steps, and the Home button. -/
+/-- The Demo tab: counting against the model, typing, text patterns, keys, refused steps, and the Home button. -/
 def demo : Journey :=
-  journey "Counting, typing, text patterns, refused steps and the Home button on the Demo tab"
-    "A person counts with '+1' as the Lean model does, types names into the greeting, finds the count and the caption by pattern, is refused a missing control and a disabled one, and sends the app to the background and back."
+  journey "Counting, typing, text patterns, keys, refused steps and the Home button on the Demo tab"
+    "A person counts with '+1' as the Lean model does, types names into the greeting, finds the count and the caption by pattern, counts with the keyboard's keys, is refused a missing control and a disabled one, and sends the app to the background and back."
     (slug := "demo")
   where
     step "Launching shows 'Count: 0' and 'Nobody yet'" do
@@ -52,6 +52,13 @@ def demo : Journey :=
       expect (!(← exists? (.text "compiled to C\\."))) "an escaped full stop matched the comma after C"
       see "inside the iOS app."
 
+    -- keys (`Html.key`): cmd-K and ↓ are '+1's, pressed on the hardware keyboard
+    step "The keys 'cmd+k' and 'down' each count one: 'Count: 13', then 'Count: 14'" do
+      pressKey "cmd+k"
+      see "Count: 13"
+      pressKey "down"
+      see "Count: 14"
+
     -- each refusal is waited out for the kit's time (20 s for a control to appear, 15 s for one to be enabled)
     step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do
       launch
@@ -73,12 +80,12 @@ def demo : Journey :=
       see "went to the background"
       see "back in the foreground"
 
-/-- The Widgets tab by its buttons' labels: the sheet opened and closed, the alert shown and answered, and the
+/-- The Widgets tab by its buttons' labels: the sheet opened and closed, by its button and by a drag, the alert shown and answered, and the
 Copies stepper held down (held, a half repeats to the stepper's end, so one press takes Copies from 1 to 5 and one
 from 5 back to 1; a tap would take one step). Then the Probes tab: a probe below the fold, tapped and answered. -/
 def widgets : Journey :=
   journey "The sheet, the alert, the Copies stepper, and a probe below the fold"
-    "A person opens and closes the sheet, answers the alert, holds the Copies stepper up to 5 and back to 1, then scrolls the Probes tab to its last probe and asks it."
+    "A person opens and closes the sheet, pulls it down to close it, answers the alert, holds the Copies stepper up to 5 and back to 1, then scrolls the Probes tab to its last probe and asks it."
     (slug := "widgets")
   where
     step "The Widgets tab shows 'Fee priority' and 'Copies'" do
@@ -93,6 +100,13 @@ def widgets : Journey :=
       see "Swipe down or tap Close."
       click (Find.button "Close")
       seeNo "Swipe down or tap Close."
+
+    step "'Open sheet' again, and a drag of 'Swipe down or tap Close.' downwards closes the sheet" do
+      click (Find.button "Open sheet")
+      see "Swipe down or tap Close."
+      drag (.text (escapeRegex "Swipe down or tap Close.")) 0 600
+      seeNo "Swipe down or tap Close."
+      see (Find.labeled "Copies") is s!"{app.init.copies}"
 
     step "'Alert' shows 'An alert' until its 'OK'" do
       click (Find.button "Alert")
