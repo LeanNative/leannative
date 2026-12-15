@@ -125,15 +125,37 @@ def siloPhoneTour : LeanNative.Journey :=
         tap (Target.button "4")
         tap (Target.button "CALL")
         expect (Target.text "Dialing [EL2 Secure]")
+        tap (Target.button "Connect / +1s")
+        expect (Target.text "IN CALL 00:01")
+        expectValue (Target.labeled "RTP / Codec") "50 pkts · PCMU 8K"
         tap (Target.button "Mute")
         expect (Target.button "Muted")
         tap (Target.button "Speaker")
         expect (Target.button "Speaker: CS35L41")
+        tap (Target.button "DTMF 5")
+        expectValue (Target.labeled "DTMF") "5 (770+1336 Hz)"
         auditVisual strictRules
         discard <| capture "06-silo-incall"
 
         tap (Target.button "End Call")
         expect (Target.labeled "Length")
+
+      phase "incoming-call-flow" do
+        tap (Target.button "Incoming Demo")
+        expect (Target.text "INCOMING CALL")
+        expect (Target.text "5558675309")
+        auditVisual strictRules
+        discard <| capture "08-silo-incoming"
+
+        tap (Target.button "Answer")
+        expect (Target.text "IN CALL 00:01")
+        expect (Target.text "5558675309")
+        tap (Target.button "End Call")
+        expect (Target.labeled "Length")
+
+        tap (Target.button "Incoming Demo")
+        tap (Target.button "Decline")
+        expectValue (Target.labeled "Last Event") "603 Decline"
 
       phase "beeper-thread-reply" do
         tap (Target.tab "Beeper")
@@ -154,6 +176,8 @@ def siloPhoneTour : LeanNative.Journey :=
         tap (Target.tab "Vault")
         expectValue (Target.labeled "EL1 Blocks") "24..47 (48 MiB)"
         expectValue (Target.labeled "Shared Ring") "Block 16 (RW/NX)"
+        tap (Target.button "Test Fault Trap")
+        expectValue (Target.labeled "Fault Traps") "1 · EL1 fault trapped (Stage-2 / guard)"
         auditVisual strictRules
         tap (Target.button "Lock Device")
         expect (Target.text "Enter Vault PIN") }

@@ -37,6 +37,28 @@ def initialThreads : List Thread :=
       unread := 0
       messages := [{ sender := "SiloDev", body := "Build green", outgoing := false }] } ]
 
+/-- Call state machine matching `SiloCallUi.lean`. -/
+inductive CallState where
+  | idle
+  | dialing
+  | ringing
+  | inCall
+  | incoming
+  | ended
+  deriving Repr, BEq, Inhabited
+
+/-- Voice route matching `SiloCallUi.lean` (`WI-FI 7 SIP/RTP` vs `5G MODEM SIT`). -/
+inductive CallRoute where
+  | wifiSip
+  | modemSit
+  deriving Repr, BEq, Inhabited
+
+def wifiProfiles : List String :=
+  ["Silo-WiFi7-6GHz", "Studio-5G", "Offline-AP"]
+
+def callRoutes : List String :=
+  ["WI-FI 7 SIP/RTP", "5G MODEM SIT"]
+
 /-- Full portable application state. -/
 structure Model where
   locked : Bool := true
@@ -46,14 +68,24 @@ structure Model where
   selectedTab : Nat := 3
   airplane : Bool := false
   wifi : Bool := true
+  wifiProfileIdx : Nat := 0
   cellular : Bool := true
   lockdown : Bool := false
   modemBooted : Bool := false
+  sipHost : String := "atlanta.voip.ms:5060"
   networkStatus : String := "Idle"
   dialed : String := ""
-  inCall : Bool := false
+  callState : CallState := .idle
+  callRoute : CallRoute := .wifiSip
+  incomingCaller : String := ""
+  callElapsedSec : Nat := 0
+  rtpPkts : Nat := 0
+  audioVu : Nat := 0
+  dtmfLog : String := "None"
   muted : Bool := false
   speaker : Bool := false
+  debugTrapCount : Nat := 0
+  lastTrap : String := "None"
   threads : List Thread := initialThreads
   activeThread? : Option String := none
   replyDraft : String := ""
@@ -72,17 +104,26 @@ inductive Msg where
   | selectTab (idx : Nat)
   | setAirplane (on : Bool)
   | setWifi (on : Bool)
+  | selectWifi (idx : Nat)
   | setCellular (on : Bool)
   | setLockdown (on : Bool)
   | bootModem
   | lockModem
   | fetchWeb
+  | setCallRoute (idx : Nat)
   | dialDigit (d : String)
   | dialDelete
   | startCall
+  | tickCall
+  | simulateIncoming (caller : String)
+  | answerCall
+  | declineCall
+  | sendDtmf (digit : String)
   | toggleMute
   | toggleSpeaker
   | endCall
+  | simulateFault
+  | clearFault
   | openThread (id : String)
   | closeThread
   | replyDraft (s : String)
@@ -103,6 +144,23 @@ def simulatedHttpReply : String := "HTTP 200 · 93.184.216.34"
 
 def formatLength (n : Nat) : String :=
   s!"{if n < 10 then "0" else ""}{n}/{maxDialLength}"
+
+def formatMmSs (sec : Nat) : String :=
+  let m := sec / 60
+  let s := sec % 60
+  s!"{if m < 10 then "0" else ""}{m}:{if s < 10 then "0" else ""}{s}"
+
+def routeHeadline : CallRoute → String
+  | .wifiSip => "WI-FI 7 SIP/RTP · BCM4390"
+  | .modemSit => "5G MODEM SIT · S2MPU"
+
+def audioLine (m : Model) : String :=
+  (if m.muted then "[MIC MUTED]" else "MIC: LIVE") ++ " · " ++
+  (if m.speaker then "SPK: CS35L41" else "EAR: CS40L26")
+
+def dtmfLabel : String → String
+  | "5" => "5 (770+1336 Hz)"
+  | d => d
 
 def maskedPin (pin : String) : String :=
   let slots := (List.range 4).map fun i => if i < pin.length then "•" else "_"
@@ -148,6 +206,8 @@ def update : Msg → Model → Model
     { m with airplane := on, modemBooted := if on then false else m.modemBooted }
   | .setWifi on, m =>
     if m.airplane then m else { m with wifi := on }
+  | .selectWifi idx, m =>
+    { m with wifiProfileIdx := idx % wifiProfiles.length }
   | .setCellular on, m =>
     if m.airplane then m else { m with cellular := on }
   | .setLockdown on, m =>
@@ -158,6 +218,8 @@ def update : Msg → Model → Model
     { m with modemBooted := false }
   | .fetchWeb, m =>
     { m with networkStatus := "Fetching…" }
+  | .setCallRoute idx, m =>
+    { m with callRoute := if idx == 0 then .wifiSip else .modemSit }
   | .dialDigit d, m =>
     if m.dialed.length >= maxDialLength then m
     else { m with dialed := m.dialed ++ d }
@@ -166,13 +228,79 @@ def update : Msg → Model → Model
     else { m with dialed := (m.dialed.dropEnd 1).toString }
   | .startCall, m =>
     if m.dialed.isEmpty then m
-    else { m with inCall := true, muted := false, speaker := false }
+    else
+      { m with
+        callState := .dialing
+        incomingCaller := ""
+        callElapsedSec := 0
+        rtpPkts := 0
+        audioVu := 0
+        dtmfLog := "None"
+        muted := false
+        speaker := false }
+  | .tickCall, m =>
+    if m.callState == .dialing || m.callState == .ringing then
+      { m with
+        callState := .inCall
+        callElapsedSec := 1
+        rtpPkts := 50
+        audioVu := if m.muted then 0 else 11 }
+    else if m.callState == .inCall then
+      { m with
+        callElapsedSec := m.callElapsedSec + 1
+        rtpPkts := m.rtpPkts + 50
+        audioVu := if m.muted then 0 else (if m.callElapsedSec % 2 == 0 then 9 else 12) }
+    else m
+  | .simulateIncoming caller, m =>
+    { m with
+      callState := .incoming
+      incomingCaller := caller
+      callElapsedSec := 0
+      rtpPkts := 0
+      audioVu := 9
+      muted := false
+      speaker := false
+      dtmfLog := "None" }
+  | .answerCall, m =>
+    if m.callState == .incoming then
+      { m with
+        callState := .inCall
+        callElapsedSec := 1
+        rtpPkts := 50
+        audioVu := 11 }
+    else m
+  | .declineCall, m =>
+    { m with
+      callState := .idle
+      incomingCaller := ""
+      callElapsedSec := 0
+      rtpPkts := 0
+      audioVu := 0
+      dtmfLog := "603 Decline" }
+  | .sendDtmf digit, m =>
+    { m with dtmfLog := dtmfLabel digit }
   | .toggleMute, m =>
-    { m with muted := !m.muted }
+    let nextMuted := !m.muted
+    { m with
+      muted := nextMuted
+      audioVu := if nextMuted then 0 else (if m.callState == .inCall then 11 else m.audioVu) }
   | .toggleSpeaker, m =>
     { m with speaker := !m.speaker }
   | .endCall, m =>
-    { m with inCall := false, muted := false, speaker := false }
+    { m with
+      callState := .idle
+      incomingCaller := ""
+      callElapsedSec := 0
+      rtpPkts := 0
+      audioVu := 0
+      muted := false
+      speaker := false }
+  | .simulateFault, m =>
+    { m with
+      debugTrapCount := m.debugTrapCount + 1
+      lastTrap := "EL1 fault trapped (Stage-2 / guard)" }
+  | .clearFault, m =>
+    { m with lastTrap := "None" }
   | .openThread id, m =>
     { m with activeThread? := some id, replyDraft := "" }
   | .closeThread, m =>
@@ -187,7 +315,18 @@ def update : Msg → Model → Model
       if trimmed.isEmpty then m
       else { m with threads := appendReply m.threads tid trimmed, replyDraft := "" }
   | .lockDevice, m =>
-    { m with locked := true, pin := "", pinError := "", activeThread? := none, inCall := false, muted := false, speaker := false }
+    { m with
+      locked := true
+      pin := ""
+      pinError := ""
+      activeThread? := none
+      callState := .idle
+      incomingCaller := ""
+      callElapsedSec := 0
+      rtpPkts := 0
+      audioVu := 0
+      muted := false
+      speaker := false }
   | .host (.webFetched status), m =>
     { m with networkStatus := status }
 
@@ -230,6 +369,7 @@ private def settingsView (m : Model) : Html Msg :=
     else
       [ .toggle "Airplane Mode" m.airplane Msg.setAirplane
       , .toggle "Wi-Fi" m.wifi Msg.setWifi
+      , .picker "Wi-Fi Profile" wifiProfiles m.wifiProfileIdx Msg.selectWifi
       , .toggle "Cellular" m.cellular Msg.setCellular ]
   .screen "Settings" none
     [ .list
@@ -244,6 +384,7 @@ private def settingsView (m : Model) : Html Msg :=
           , .labeled "CAM" "DENY"
           , .labeled "USB" (usbStatus m)
           , .labeled "DISP" "OPEN"
+          , .labeled "SIP Trunk" m.sipHost
           , .divider
           , .row
               [ .button "Boot 5G Modem" .primary (if m.airplane then none else some .bootModem)
@@ -258,8 +399,10 @@ private def dialerView (m : Model) : Html Msg :=
   .screen "Phone" none
     [ .list
       [ .section "Dialer" "Hardware-isolated voice channel"
-          [ .labeled "Dialed" (if m.dialed.isEmpty then "—" else m.dialed)
-          , .labeled "Length" (formatLength m.dialed.length) ]
+          [ .picker "Call Route" callRoutes (if m.callRoute == .wifiSip then 0 else 1) Msg.setCallRoute
+          , .labeled "Dialed" (if m.dialed.isEmpty then "—" else m.dialed)
+          , .labeled "Length" (formatLength m.dialed.length)
+          , .labeled "Last Event" m.dtmfLog ]
       , .section "Keypad" ""
           [ .row [ digitBtn "1", digitBtn "2", digitBtn "3" ]
           , .row [ digitBtn "4", digitBtn "5", digitBtn "6" ]
@@ -267,27 +410,56 @@ private def dialerView (m : Model) : Html Msg :=
           , .row
               [ .button "DEL" .plain (if m.dialed.isEmpty then none else some .dialDelete)
               , digitBtn "0"
-              , .button "CALL" .primary (if m.dialed.isEmpty then none else some .startCall) ] ] ] ]
+              , .button "CALL" .primary (if m.dialed.isEmpty then none else some .startCall) ] ]
+      , .section "Incoming" "Simulate inbound SIP INVITE for verification"
+          [ .button "Incoming Demo" .secondary (some (.simulateIncoming "5558675309")) ] ] ]
+
+private def incomingCallView (m : Model) : Html Msg :=
+  .screen "Incoming Call" none
+    [ .list
+      [ .section "Incoming" "RFC 3261 SIP INVITE over isolated voice path"
+          [ Html.centered (Html.tone .positive (.text "INCOMING CALL" .title))
+          , Html.centered (.text (routeHeadline m.callRoute) .caption)
+          , Html.centered (Html.mono (.text m.incomingCaller .largeTitle))
+          , .labeled "Codec" "PCMU 8K · AoC 160-sample" ]
+      , .section "Respond" ""
+          [ .row
+              [ .button "Decline" .destructive (some .declineCall)
+              , .spacer
+              , .button "Answer" .primary (some .answerCall) ] ] ] ]
 
 private def inCallView (m : Model) : Html Msg :=
+  let headline :=
+    if m.callState == .inCall then s!"IN CALL {formatMmSs m.callElapsedSec}"
+    else "Dialing [EL2 Secure]"
+  let peer := if m.incomingCaller.isEmpty then m.dialed else m.incomingCaller
   .screen "Active Call" none
     [ .list
-      [ .section "Active Call" "Voice DMA caged inside EL2 audio domain"
-          [ Html.centered (.text "Dialing [EL2 Secure]" .title)
-          , Html.centered (Html.mono (.text m.dialed .largeTitle))
-          , Html.centered (Html.tone .positive (.text "End-to-end hardware encrypted" .caption)) ]
-      , .section "Audio" ""
+      [ .section "Call Status" "Voice DMA caged inside EL2 audio domain"
+          [ Html.centered (.text headline .title)
+          , Html.centered (Html.mono (.text peer .largeTitle))
+          , Html.centered (Html.tone .positive (.text (routeHeadline m.callRoute) .caption))
+          , .labeled "Audio" (audioLine m)
+          , .labeled "RTP / Codec" s!"{m.rtpPkts} pkts · PCMU 8K"
+          , .labeled "Audio VU" s!"{m.audioVu}/15"
+          , .labeled "DTMF" m.dtmfLog ]
+      , .section "Controls" ""
           [ .row
               [ .button (if m.muted then "Muted" else "Mute")
                   (if m.muted then .primary else .secondary) (some .toggleMute)
-              , .spacer
               , .button (if m.speaker then "Speaker: CS35L41" else "Speaker")
                   (if m.speaker then .primary else .secondary) (some .toggleSpeaker) ]
+          , .row
+              [ .button "DTMF 5" .secondary (some (.sendDtmf "5"))
+              , .button "Connect / +1s" .secondary (some .tickCall) ]
           , .divider
           , .button "End Call" .destructive (some .endCall) ] ] ]
 
 private def phoneView (m : Model) : Html Msg :=
-  if m.inCall then inCallView m else dialerView m
+  match m.callState with
+  | .incoming => incomingCallView m
+  | .dialing | .ringing | .inCall => inCallView m
+  | _ => dialerView m
 
 private def beeperInboxView (m : Model) : Html Msg :=
   let rows := m.threads.map fun t =>
@@ -330,7 +502,7 @@ private def beeperView (m : Model) : Html Msg :=
     | some t => beeperThreadView m t
     | none => beeperInboxView m
 
-private def vaultView (_m : Model) : Html Msg :=
+private def vaultView (m : Model) : Html Msg :=
   .screen "Vault" none
     [ .list
       [ .section "Hardware Vault" "Compiled from SiloPhone.Manifest"
@@ -338,6 +510,12 @@ private def vaultView (_m : Model) : Html Msg :=
           , .labeled "EL1 Blocks" s!"{siloPhoneUnikernel.el1ArenaOffsetBlocks}..{siloPhoneUnikernel.el1ArenaOffsetBlocks + siloPhoneUnikernel.el1BlockCount - 1} ({siloPhoneUnikernel.el1BlockCount * 2} MiB)"
           , .labeled "Shared Ring" s!"Block {siloPhoneUnikernel.sharedBlock} (RW/NX)"
           , .labeled "S2MPU Policy" (", ".intercalate siloPhoneSpec.uses) ]
+      , .section "Debug Crash Guard" "Non-fatal EL1 exception telemetry"
+          [ .labeled "Fault Traps" s!"{m.debugTrapCount} · {m.lastTrap}"
+          , .row
+              [ .button "Test Fault Trap" .secondary (some .simulateFault)
+              , .spacer
+              , .button "Clear Trap" .plain (some .clearFault) ] ]
       , .section "Session" "Immediately zero vault session state and return to BFU Lock"
           [ .button "Lock Device" .destructive (some .lockDevice) ] ] ]
 
