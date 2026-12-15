@@ -1,0 +1,17 @@
+# Silo OS phone showcase app: 100% portable Html Msg + CmdApp + Native.App
+# running on the freestanding FramebufferShell (1344x2992@3) with least-privilege
+# HvcTable capability policy compilation.
+name = "silo-phone"
+defaultTargets = ["SiloPhone"]
+
+[[require]]
+name = "leannative"
+path = "../../framework/lean"
+
+[[lean_lib]]
+name = "SiloPhone"
+
+# The UI journey (SiloPhone/Journeys.lean), run on the host framebuffer by framework/native/ci/fb-journeys
+[[lean_exe]]
+name = "journeys"
+root = "SiloPhone.Journeys"
