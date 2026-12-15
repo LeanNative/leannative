@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Std.Data.HashSet
+import LeanNative.AppSpec
 import LeanNativeShell.Capabilities
 
 /-! # LeanNativeShell.Manifest: an app's Xcode project, from Lean
@@ -32,6 +33,14 @@ inductive Version where
   /-- `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` build settings, which Info.plist reads: a release
   sets them from its tag with xcodebuild arguments. -/
   | settings (marketing current : String)
+
+def Version.toAppVersion : Version → LeanNative.AppVersion
+  | .fixed short build => .fixed short build
+  | .settings marketing current => .settings marketing current
+
+def Version.ofAppVersion : LeanNative.AppVersion → Version
+  | .fixed short build => .fixed short build
+  | .settings marketing current => .settings marketing current
 
 /-- Where the iPad app runs on a Mac. -/
 inductive Mac where
@@ -155,6 +164,18 @@ def yes (b : Bool) : Json := if b then "YES" else "NO"
 
 /-- The Info.plist key `swiftSources` are written under. -/
 def swiftSourcesKey : String := "LNSwiftSources"
+
+/-- Project the target-independent `AppSpec` from an Apple `Manifest`. -/
+def Manifest.toAppSpec (m : Manifest) : LeanNative.AppSpec :=
+  { name := m.name
+    displayName := m.displayName
+    bundleId := m.bundleId
+    version := m.version.toAppVersion
+    uses := m.uses
+    unlisted := m.unlisted }
+
+/-- Alias emphasizing that `Manifest` is the Apple/Xcode target projection. -/
+abbrev AppleManifest := Manifest
 
 def Manifest.testBundleId (m : Manifest) (t : UITests) : String := t.bundleId.getD (m.bundleId ++ ".uitests")
 

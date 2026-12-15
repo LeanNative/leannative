@@ -199,8 +199,8 @@ simulator build each run once without cross-job contention:
 | Phase | Runs |
 |---|---|
 | Lean & tests | elan and the toolchain, `lake build` of the app's packages and test executables (main saves the cache; a pull request's run restores main's build and adds no entry), `prepare`, then every line of `tests` at once (`framework/native/ci/run-tests`: the longest one sets the time); with `leancov`, the app's packages staged instrumented and its LeanCov suites run |
-| Simulator & UI | Debug build for the simulator (from the instrumented copy, with `leancov`), checked for Swift (`check-no-swift`); UI tests/journeys on a throwaway simulator with a screen recording and `run.json` (`ui-tests`, reusing the Debug build), then each of `ui-runs`; each run's journeys audited (`journey-qa`) and its spec compared (`journeys-spec`); `journey-media` and `after-ui`; the coverage report |
-| Release | (unless `release-builds: false`) Release for the simulator and for devices (unsigned), from the uninstrumented tree, each checked for Swift (and, with `leancov`, for LeanCov); with `release-check` or `test-mode-env`, checks run against the Release build and the Debug simulator build already made above |
+| Simulator & UI | Debug build for the simulator (from the instrumented copy, with `leancov`), checked for Swift (`check-no-swift`); UI tests/journeys on a throwaway simulator with a screen recording and `run.json` (`ui-tests`, reusing the Debug build), then each of `ui-runs`; each Journey v2 run's `trace.json` and `trace.md` checked; `journey-media` and `after-ui`; the coverage report |
+| Release | (unless `release-builds: false`) Release for the simulator and for devices (unsigned), from the uninstrumented tree, each checked for Swift (`check-no-swift`), for absence of the `#if DEBUG` view inspector (`check-debug-clean`), and (with `leancov`) for LeanCov; with `release-check` or `test-mode-env`, checks run against the Release build and the Debug simulator build already made above |
 
 A simulator is created only after the iOS build it tests finishes (`ui-tests`, `test-mode-check`): on a
 hosted runner (three cores) a cold boot and the first launch after it are minutes of CPU, so booting one under
@@ -245,28 +245,17 @@ disagree), never as `passed`; `--require-passed` makes such a run exit 3 once th
 Publishing the output is the app's: an `after-ui` hook can call the exporter and the workflow's
 `publish-path` upload it.
 
-**Journeys, living specs, and QA.** Journeys (`LeanNative.Journey`, `LeanNative.Journey.English`) address controls
-by their visible VoiceOver English labels (`enter "Ada" into "Name"`, `click "+1"`, `see "Greeting" is "Hello, Ada"`,
-`checkpoint …`) with no `Ids.lean` catalog or `waitUntil` loops, and check outcomes directly against the app's own
-`update` (see `examples/simple/Simple/Journeys.lean` and [docs/JOURNEYS.md](docs/JOURNEYS.md)). Journeys run on the
-iOS Simulator, and a run produces its evidence and media (`ui-tests` + `journey-media`), deterministic living
-Markdown (`SPEC.md`, written when every journey passes, for the app to commit and diff), and the input to evidence
-audits (`framework/native/ci/journey-qa`; its default backend matches the quoted strings, numbers and approval/refusal
-words of each English claim against that claim's own snapshot text or step trace, does not judge screenshot or
-video images, and fails a run with a claim it cannot judge unless `--allow-unjudged` is given). These workflow inputs cover what an
-app with journeys, a test mode and coverage otherwise writes for itself; the app keeps only its fixture, the
-`ui-before` / `ui-after` hooks, and its `leancov.toml`:
+**Journeys v2 and the 3-layer App Abstraction.** Journeys (`LeanNative.Journey`, [docs/JOURNEYS.md](docs/JOURNEYS.md)) drive the real app over a 10-op JSON-lines protocol (`launch`, `snapshot`, `act`, `waitIdle`, `pixels`, `auditVisual`, `configure`, `lifecycle`, `log`, `fail`, plus `end`) addressing controls strictly by `(role, label, scope)` with exact multiplicity (`count == 1`), no general `.id` constructor, and no OCR or untrusted prose claims. Dynamic collections with colliding visible text may use an audited `Scope.rowKey domain key` (refused on static controls and printed in `trace.md`). Passing, validated runs emit `journeys.json`, `trace.json`, and `trace.md` only after `RunTrace.validate` passes per-phase non-vacuity checks. On UIKit, the strictly read-only `#if DEBUG` `LNDebugInspector` backs `auditVisual` (default `minContrastX10 := 25`, strict `{ minContrastX10 := 45 }`); `framework/native/ci/check-debug-clean` verifies Release builds contain zero bytes of it. The 3-layer seam (`LeanNative.AppSpec`, `LeanNative.HostRuntime` single-threaded `CooperativeRuntime`, and `LeanNativeShell.HvcTable`) keeps app specs and runtime logic portable between Apple UIKit and bare-metal EL1/EL2 Unikernel hosts. See `examples/simple/Simple/Journeys.lean`. These workflow inputs cover what an app with journeys, a test mode and coverage otherwise writes for itself; the app keeps only its fixture, the `ui-before` / `ui-after` hooks, and its `leancov.toml`:
 
 | Input | Runs |
 |---|---|
-| `ui-journey: journeys`, `journeys-spec: LeanApp/JOURNEYS_SPEC.md`, `journey-qa: true` | the journeys on the simulator (`ui-tests` with `UI_JOURNEY`); the `SPEC.md` the passing run writes must equal the committed spec, and `framework/native/ci/journey-qa --backend heuristic --require-png` (and `--require-video` with `journey-media`) must pass, negative control included |
-| `ui-runs` | more simulator runs on the same Debug build, one per line, `<name> \| <device type> \| <journeys and names> \| <spec>` (an iPad's journeys, say): each with the hooks, its own evidence directory, `journey-qa` and spec |
+| `ui-journey: journeys` | the Journey v2 executable on the simulator (`ui-tests` with `UI_JOURNEY`); forwards `LEAN_COV_FILE` (absolute path) / `LEAN_COV_SITES` directly to the test runner (never `LEAN_COV_DEFER_INIT`) and requires non-empty `trace.json` and `trace.md` |
+| `ui-runs` | more simulator runs on the same Debug build, one per line, `<name> \| <device type> \| <journeys and names>` (an iPad's journeys, say): each with the hooks, its own evidence directory, and `trace.json`/`trace.md` checks |
 | `leancov: v0.6.0`, `leancov-config` | [LeanCov](https://github.com/LeanNative/leancov) (`framework/native/ci/install-leancov` checks the release's checksum; `framework/native/ci/leancov` does the rest): the packages of the app's `leancov.toml` staged instrumented and its `[[suite]]`s run, the Debug simulator app built from the instrumented copy, every simulator run's coverage recorded, one merged report (Markdown in the job summary; JSON, LCOV, HTML in the evidence; `--git-diff` against a pull request's base), and the Release builds checked to carry none of it |
 | `test-mode-env`, `test-mode-marker`, `release-marker` | `framework/native/ci/test-mode-check` on the simulator builds: launched fresh on a throwaway simulator with `test-mode-env`, the Debug build must write `test-mode-marker` in its data container and the Release build must not (and must write `release-marker`, its ordinary storage) |
 | `journey-media: build/media`, `journey-media-args` | once the UI tests pass, `framework/native/ci/journey-media`: the screenshots, a browser copy of the recording (ffmpeg, at most 25 MiB) and `journey-provenance.json` (version 2: the run, source, device, each journey's result and seconds, each file's SHA-256), from `export-evidence`; only a run whose every test passed is published. `--video`, `--journeys`, `--test-prefix` and `--field KEY=VALUE` shape it for its reader |
 
-Locally, the same scripts run with the app's variables: `ui-tests` with `UI_JOURNEY` for the simulator, then
-`journey-qa`, and `framework/native/ci/leancov stage|sim-env|report` with `LEANCOV_ROOT` set for coverage.
+Locally, the same scripts run with the app's variables: `ui-tests` with `UI_JOURNEY` for the simulator, `framework/native/ci/check-debug-clean` on Release builds, and `framework/native/ci/leancov stage|sim-env|report` with `LEANCOV_ROOT` set for coverage.
 
 ## Releasing an app
 
@@ -369,9 +358,9 @@ paragraph after it.
 
 ```
 README.md, PROTOCOL.md      this file; the wire protocol (nodes, events, seq, errors)
-ROADMAP.md                  near-term and 2027 milestones (planned: pixel QA, post-link binary measurement, Mac Catalyst workbench)
+ROADMAP.md                  near-term and 2027 milestones (Unikernel framebuffer runner, post-link binary measurement, Mac Catalyst workbench)
 Makefile                    check: the framework's checks
-docs/JOURNEYS.md            visible-English VoiceOver selectors, hybrid English DSL, SPEC.md, and journey-qa
+docs/JOURNEYS.md            Journey v2 (10-op protocol, trace.json/trace.md, LNDebugInspector, check-debug-clean) and AppSpec/HostRuntime/HvcTable
 docs/ISSUES.md              issues moved from posix4e/elmlean
 docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-only frameworks, ML), and their tests
 .github/workflows/
@@ -382,13 +371,14 @@ docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-on
                             UI tests under Mac Catalyst)
 framework/
   lean/                     Lake package `leannative`
-    LeanNative/                Html, Wire, Erase, Program, Spec, Cmd (proven core); Json, Cli, CmdCli, Selftest,
-                            Native (trusted shell); Gate; Proofs/ and Proofs.lean (the framework's gate);
+    LeanNative/             Html, Wire, Erase, Program, Spec, Cmd (proven core); AppSpec, HostRuntime (portable
+                            App layer & CooperativeRuntime); Journey and Journey/{Protocol,Slot,Trace} (Journey v2);
+                            Json, Cli, CmdCli, Selftest, Native (trusted shell); Gate; Proofs/ and Proofs.lean;
                             Native/ (optional native support: BackgroundRun, the typed capability clients, EffectScope)
-    LeanNativeTest/            the native support modules' tests and fixtures, the journey DSL and its text patterns,
-                            Html's decorations, and a small app on each CLI shell (`make check`)
-    LeanNativeRelease/         the release tool, `leannative-release` (ios-release.yml's steps)
-    LeanNativeShell/               the native shell as Lean data; `lake exe leannative-shell <dir>` prints its Objective-C
+    LeanNativeTest/         the native support modules' tests and fixtures, Journey v2 (incl. planted-defect negative
+                            tests), AppAbstraction (AppSpec/CooperativeRuntime/HvcTable), Html's decorations, and CLI shells
+    LeanNativeRelease/      the release tool, `leannative-release` (ios-release.yml's steps)
+    LeanNativeShell/        the native shell as Lean data + HvcTable (Unikernel HVC policy & header emitter)
   native/                   README (the shell, capabilities, Mac Catalyst, UI tests), c/ (the C shim), scripts/
                             (ios_lean_sources.sh, retarget_ar.py, …), ci/ (the workflow's scripts),
                             testkit/ (Objective-C XCTest helpers for an app's UI-test target only)

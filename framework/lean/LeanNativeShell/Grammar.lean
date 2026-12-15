@@ -338,6 +338,7 @@ def nodes : List NodeKind :=
           .l "hc.title = m[@\"title\"];",
           .l "hc.image = [UIImage systemImageNamed:[m[@\"expanded\"] boolValue] ? @\"chevron.down\" : @\"chevron.forward\"];",
           .l "header.configuration = hc;",
+          .l "header.accessibilityValue = [m[@\"expanded\"] boolValue] ? @\"expanded\" : @\"collapsed\";",
           .l "kids.hidden = ![m[@\"expanded\"] boolValue];",
           .l "LNReconcile(kids, m[@\"c\"], LNChildPaths(b.path, [m[@\"c\"] count]), LNInner(b));",
           .l "return YES;"] "};"] },
@@ -370,6 +371,7 @@ def nodes : List NodeKind :=
               .l "stepper.minimumValue = lo;",
               .l "stepper.maximumValue = hi;"],
           .l "stepper.value = value;",
+          .l "stepper.accessibilityLabel = m[@\"label\"];",
           .l "return YES;"] "};"] } ]
 
 /-- The arm for a tag the shell does not know (`LNDecode` turns it into `{"t":"unknown","name":t}`). -/

@@ -1,61 +1,79 @@
 import LeanNative.Journey
-import LeanNative.Journey.English
 import Simple.App
 
-/-! # Simple's journey: an inline English story driven by visible UI labels
+/-! # Simple's Journey v2 tour
+
+Drives `Simple` strictly by visible labels and roles over the 10-op Journey v2 protocol
+(zero `Ids.lean`, zero OCR, zero untrusted prose claims). Checks outcomes against
+`Simple.update`, runs `auditVisual` against the `#if DEBUG` view inspector, captures
+screenshots (including a dark-appearance variant of the counter/greeting state), and
+emits deterministic `journeys.json`, `trace.json`, and `trace.md`:
 
     APP_DIR=examples/simple APP_ROOT=Simple SCHEME=Simple \
       UI_JOURNEY="$PWD/examples/simple/.lake/build/bin/journeys" framework/native/ci/ui-tests
-
-on a simulator; a passing run writes `SPEC.md`, which must be `JOURNEYS_SPEC.md` beside the package (CI diffs them).
-
-Every step addresses only the visible English words on screen — no parallel `Ids.lean` catalog and no raw
-`waitUntil` polling closures — while still checking outcomes against `Simple.update`. -/
+-/
 
 namespace Simple.Journeys
-open LeanNative LeanNative.Journey LeanNative.Journey.English
+open LeanNative LeanNative.Journey
 
-/-- Count, greet, jot down two notes and clear them, then exercise the app's one shell capability (`open`). -/
-def tour : Journey :=
-  journey "Counting, greeting, notes, and opening the site"
-    "A person launches Simple, counts up and down against the Lean model, types their name, jots down two notes and clears them, and asks the shell to open leannative.com."
-    (slug := "tour")
-  where
-    step "Launching starts at Count: 0 with nobody greeted and note actions disabled" do
-      launch
-      see "Count: 0"
-      see "Greeting" is "Nobody yet"
-      isDisabled "Add"
-      isDisabled "Clear"
-      checkpoint "simple-launch" "The counter reads 'Count: 0' and the greeting reads 'Nobody yet'"
+/-- Count, greet, toggle dark/light appearance, add and clear notes, and exercise `open`. -/
+def tour : LeanNative.Journey :=
+  { slug := "tour"
+    run := do
+      phase "launch" do
+        launch
+        expect (Target.text s!"Count: {app.init.count}")
+        expectValue (Target.labeled "Greeting") (greeting app.init)
+        expectEnabled (Target.button "Add") false
+        expectEnabled (Target.button "Clear") false
+        auditVisual
+        discard <| capture "simple-launch"
 
-    step "Tapping '+1' three times and '−1' once matches the pure model update, and typing 'Ada' greets her" do
-      click "+1" (times := 3)
-      click "−1"
-      let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
-      see s!"Count: {counted.count}"
-      enter "Ada" into "Name"
-      see "Greeting" is "Hello, Ada"
-      checkpoint "simple-counter" "The counter reads 'Count: 2' and the greeting reads 'Hello, Ada'"
+      phase "counter-and-greeting" do
+        tap (Target.button "+1") (times := 3)
+        tap (Target.button "−1")
+        let counted := [Msg.inc, .inc, .inc, .dec].foldl (fun m msg => update msg m) app.init
+        oracleCheck "counted-model" counted.count 2
+        expect (Target.text s!"Count: {counted.count}")
+        enter (Target.field "Name") "Ada"
+        let greeted := update (.name "Ada") counted
+        expectValue (Target.labeled "Greeting") (greeting greeted)
+        auditVisual
+        discard <| capture "simple-counter"
 
-    step "Adding 'Buy milk' and 'Prove it in Lean' lists them in order, and 'Clear' removes them" do
-      for item in ["Buy milk", "Prove it in Lean"] do
-        enter item into "Note"
-        click "Add"
-      see "Buy milk"
-      see "Prove it in Lean"
-      see "2 notes"
-      checkpoint "simple-notes" "The notes read '2 notes', 'Buy milk' and 'Prove it in Lean'"
-      click "Clear"
-      seeNo "Buy milk"
-      seeNo "Prove it in Lean"
-      isDisabled "Clear"
+      phase "dark-appearance" do
+        configure { appearance := some "dark" }
+        try
+          let _ ← waitIdle
+          auditVisual
+          discard <| capture "simple-counter-dark"
+        finally
+          configure { appearance := some "light" }
+          let _ ← waitIdle
 
-    step "Opening 'leannative.com' asks the shell capability and reports its answer" do
-      click "leannative.com"
-      activate
-      let opened := update (.host (.opened true)) (update .openSite app.init)
-      see "Status" is opened.status
+      phase "notes-and-clear" do
+        let items := ["Buy milk", "Prove it in Lean"]
+        for item in items do
+          enter (Target.field "Note") item
+          tap (Target.button "Add")
+        let noted := items.foldl (fun m item => update .addNote (update (.draft item) m)) app.init
+        oracleCheck "notes-length" noted.notes.length 2
+        for item in items do
+          expect (Target.text item)
+        expect (Target.text s!"{noted.notes.length} notes")
+        auditVisual
+        discard <| capture "simple-notes"
+        tap (Target.button "Clear")
+        for item in items do
+          expectAbsent (Target.text item)
+        expectEnabled (Target.button "Clear") false
+
+      phase "open-site" do
+        tap (Target.button "leannative.com")
+        lifecycle .foreground
+        let opened := update (.host (.opened true)) (update .openSite app.init)
+        oracleCheck "opened-status-model" opened.status s!"opened {site}"
+        expectValue (Target.labeled "Status") opened.status }
 
 end Simple.Journeys
 

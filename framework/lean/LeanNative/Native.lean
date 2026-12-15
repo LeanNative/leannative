@@ -2,6 +2,7 @@ import Lean.Data.Json
 import Std.Sync.Mutex
 import Std.Data.HashMap
 import LeanNative.CmdCli
+import LeanNative.HostRuntime
 
 /-! # TRUSTED SHELL: native mode (the app compiled to C, inside the iOS app)
 
@@ -38,6 +39,11 @@ structure Effects (Host : Type) where
   itself, e.g. a path before opening a file). Do not wait on it from the shell's main thread. -/
   ask : (name : String) → (args : Json) → IO (Task Json)
 
+/-- Project a threaded `Effects` handle to the runtime-agnostic `HostEffects` interface. -/
+def Effects.toHostEffects (e : Effects Host) : HostEffects Host :=
+  { post := e.post
+    cap := e.cap }
+
 /-- An app in native mode: a `CmdApp` plus the Lean code that runs its commands. -/
 structure App (Model Msg Cmd Host : Type) extends CmdApp Model Msg Cmd Host where
   /-- Run one command. Called on the shell's main thread: start a task for anything slow. A task that runs
@@ -58,10 +64,22 @@ structure App (Model Msg Cmd Host : Type) extends CmdApp Model Msg Cmd Host wher
   or nothing. -/
   system : Json → Option Host := fun _ => none
 
-structure CapRequest where
-  id : Nat
-  name : String
-  args : Json
+/-- Bridge a `Native.App` to the portable `HostApp` interface.
+`Effects.ask` requires a threaded promise runtime; under a cooperative host it resolves immediately
+to `askUnsupported name` instead of spawning threads or blocking. -/
+def App.toHostApp (app : App Model Msg Cmd Host)
+    (askUnsupported : String → Json := fun _ => Json.mkObj [("error", Json.str "unsupported-cooperative")]) :
+    HostApp Model Msg Cmd Host :=
+  { toCmdApp := app.toCmdApp
+    perform := fun c e =>
+      app.perform c
+        { post := e.post
+          cap := e.cap
+          ask := fun name _ => pure (Task.pure (askUnsupported name)) }
+    boot := app.boot
+    system := app.system }
+
+abbrev CapRequest := LeanNative.CapRequest
 
 structure Shared (Host : Type) where
   inbox : Array Host := #[]
@@ -88,7 +106,7 @@ initialize registry : IO.Ref (Option Runtime) ← IO.mkRef none
 variable {Model Msg Cmd Host : Type}
 
 def capJson (c : CapRequest) : Json :=
-  Json.mkObj [("id", toJson c.id), ("name", Json.str c.name), ("args", c.args)]
+  LeanNative.capJson c
 
 /-- Build the running app. `session` is serialized on the shell's main thread; `shared` by everyone. -/
 def runtime [ToJson Cmd] (app : App Model Msg Cmd Host) : IO Runtime := do

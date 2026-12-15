@@ -47,12 +47,6 @@ root = "LeanNativeTest.NativeRuntime"
 name = "manifest-test"
 root = "LeanNativeTest.Manifest"
 
-# The text patterns journeys find by (Journey.Regex, a model of the NSRegularExpression syntax they use) and
-# Journey.escapeRegex (`make check`; not a default target).
-[[lean_exe]]
-name = "regex-test"
-root = "LeanNativeTest.Regex"
-
 # Chained decorations (Html.decor, Decor.merge) on Html.toWire's JSON (`make check`; not a default target).
 [[lean_exe]]
 name = "html-test"
@@ -87,10 +81,15 @@ root = "LeanNativeRelease.Main"
 name = "release-test"
 root = "LeanNativeTest.Release"
 
-# The English Journey DSL against a stand-in driver, VoiceOver ObjC labels, and SPEC.md (`lake test` & `make check`).
+# Journey v2 (Hybrid H: 10-op protocol, ValueSlot/StringKey, RunTrace.validate, planted-defect negative tests) (`lake test` & `make check`).
 [[lean_exe]]
-name = "english-journey-test"
-root = "LeanNativeTest.English"
+name = "journey-v2-test"
+root = "LeanNativeTest.Journey"
+
+# The 3-layer App / Renderer / Host (Unikernel) abstraction (AppSpec, CooperativeRuntime, HvcTable) (`lake test` & `make check`).
+[[lean_exe]]
+name = "app-abstraction-test"
+root = "LeanNativeTest.AppAbstraction"
 
 # Unified Lake test runner (`lake test`).
 [[lean_exe]]

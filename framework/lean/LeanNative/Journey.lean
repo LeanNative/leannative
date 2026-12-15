@@ -1,191 +1,38 @@
 import Lean.Data.Json
 import Std.Async
+import LeanNative.Journey.Protocol
+import LeanNative.Journey.Slot
+import LeanNative.Journey.Trace
 
-/-! # Journeys: an app's UI tests as Lean programs on the host
+/-! # Journeys v2: Structural, Visible-Label UI Tests over the 10-op Driver Protocol
 
-A journey is a Lean program that runs on the Mac, beside the simulator. It drives the app through the test
-kit's driver (framework/native/testkit/LNDriver.m, one XCUITest that is the same for every app), and checks
-what it sees against anything on the host: the app's own Lean code, a node, a file. Each UI step is one
-command to the driver and one answer, so a step that cannot be done (an element that never appears, a
-control that stays disabled) fails the journey with the driver's reason. A journey is written in the words on
-screen, with `LeanNative.Journey.English`:
+A journey is a Lean program that drives an app through a `DriverBackend` — either
+`tcpBackend` talking JSON-lines to `framework/native/testkit/LNDriver.m` (iOS Simulator)
+or an injectable backend (host framebuffer or unit tests).
 
-    open LeanNative LeanNative.Journey LeanNative.Journey.English
+Every element is addressed by visible `(role, label, scope)` (`Target`) — there is no
+general accessibility-ID selector, no `English.lean` prose DSL, no `Regex.lean`, and no
+Vision OCR policing. Dynamic list rows with colliding text may opt into an explicitly
+audited `Scope.rowKey domain key`, which is refused on static controls and printed in
+`trace.md`.
 
-    def counting : Journey :=
-      journey "Counting to two" "A person taps '+1' twice, and the count is the one the model gives."
-        (slug := "counting")
-      where
-        step "Tapping '+1' twice shows 'Count: 2'" do
-          launch
-          click "+1" (times := 2)
-          see s!"Count: {([Msg.inc, .inc].foldl (fun m msg => update msg m) app.init).count}"
-          checkpoint "counted" "The counter reads 'Count: 2'"
-
-    def main (args : List String) : IO UInt32 := Journey.main [counting] args
-
-framework/native/ci/ui-tests runs an app's journeys when it is given `UI_JOURNEY`, the executable: it starts it
-with the evidence directory, the executable listens on 127.0.0.1 and writes its port to `<dir>/driver-port`,
-and `xcodebuild test` runs the driver alone, which connects to it. Each journey's result goes to
-`<dir>/journeys.json` and the log; a failed journey is also an XCTest failure in the result bundle, with the
-journey's message. Screenshots go to `<dir>/screenshots/<name>.png` and into the result bundle. A run whose
-journeys all pass writes their living specification, `<dir>/SPEC.md` (`renderSpecMarkdown`).
-
-Journeys run on the iOS Simulator only. What a person cannot do through the screen (make a capability fail, send
-a malformed answer) is a unit test's, against the code that handles it. Not under Mac Catalyst: its test runner
-is sandboxed, and whether it may connect to the host is untested. -/
+Every passing journey is validated by `RunTrace.validate` (per-phase non-vacuity);
+`journeys.json`, `trace.json`, and `trace.md` are written only when all journeys pass
+and validate cleanly. -/
 
 namespace LeanNative.Journey
 open Lean Std.Async
 
-/-- An element on screen, as the driver finds it. A string is an accessibility identifier (`Html.identified`). -/
-inductive Find where
-  /-- the element with this identifier, of any type -/
-  | id (identifier : String)
-  /-- a tab bar button with this title (the sidebar's item under Mac Catalyst) -/
-  | tab (title : String)
-  /-- the shown alert's button with this label -/
-  | alert (button : String)
-  /-- a button with this label -/
-  | button (label : String)
-  /-- a text input with this visible label (falling back to placeholder or identifier) -/
-  | field (label : String)
-  /-- a toggle switch with this visible label (falling back to identifier) -/
-  | toggle (label : String)
-  /-- a picker with this visible label (falling back to identifier) -/
-  | picker (label : String)
-  /-- a `.labeled label value` row, reading its `value` (falling back to identifier) -/
-  | labeled (label : String)
-  /-- a navigation bar with this title -/
-  | nav (title : String)
-  /-- the navigation bar's first button: back -/
-  | back
-  /-- an element whose label (zero-width spaces removed) matches this regular expression (NSRegularExpression) -/
-  | text (pattern : String)
-  /-- `child` inside the element with this identifier: a stepper's `.button "Decrement"` or a duplicate row's control -/
-  | inside (parent : String) (child : Find)
-  deriving Repr, BEq, Inhabited
+/-- Timing aggregate for one wire op: `(op, count, totalMs, longestMs, snapshots)`. -/
+abbrev TimingEntry := String × Nat × Nat × Nat × Nat
 
-instance : Coe String Find := ⟨.id⟩
-
-def Find.toJson : Find → Json
-  | .id i => Json.mkObj [("id", Json.str i)]
-  | .tab t => Json.mkObj [("tab", Json.str t)]
-  | .alert b => Json.mkObj [("alert", Json.str b)]
-  | .button l => Json.mkObj [("button", Json.str l)]
-  | .field l => Json.mkObj [("field", Json.str l)]
-  | .toggle l => Json.mkObj [("toggle", Json.str l)]
-  | .picker l => Json.mkObj [("picker", Json.str l)]
-  | .labeled l => Json.mkObj [("labeled", Json.str l)]
-  | .nav t => Json.mkObj [("nav", Json.str t)]
-  | .back => Json.mkObj [("back", Json.bool true)]
-  | .text p => Json.mkObj [("text", Json.str p)]
-  | .inside parent child => (child.toJson.setObjVal! "in" (Json.str parent))
-
-/-- How a failure names the element. -/
-def Find.describe : Find → String
-  | .id i => i
-  | .tab t => s!"the {t} tab"
-  | .alert b => s!"the alert's {b}"
-  | .button l => s!"the button {l}"
-  | .field l => s!"the {l} field"
-  | .toggle l => s!"the {l} toggle"
-  | .picker l => s!"the {l} picker"
-  | .labeled l => l
-  | .nav t => s!"the {t} navigation bar"
-  | .back => "the back button"
-  | .text p => s!"a text matching {p}"
-  | .inside parent child => s!"{child.describe} in {parent}"
-
-/-- A connection to a driver. -/
-structure Link where
-  socket : TCP.Socket.Client
-  /-- bytes received past the last answer read -/
-  pending : IO.Ref ByteArray
-
-/-- A visual QA checkpoint captured during a journey (`checkpoint name claim`). -/
-structure CheckpointRecord where
-  name : String
-  claim : String
-  atMs : Nat
-  step : String := ""
-  deriving Repr, BEq, Inhabited
-
-def CheckpointRecord.toJson (c : CheckpointRecord) : Json :=
-  Json.mkObj ([
-    ("name", Json.str c.name),
-    ("claim", Json.str c.claim),
-    ("atMs", Lean.toJson c.atMs)
-  ] ++ (if c.step.isEmpty then [] else [("step", Json.str c.step)]))
-
-/-- One structured English step inside a journey (`step "claim" do ...`). -/
-structure StepRecord where
-  title : String
-  startMs : Nat
-  endMs : Nat
-  passed : Bool
-  actions : Array String := #[]
-  checkpoints : Array CheckpointRecord := #[]
-  failure : Option String := none
-  deriving Repr, BEq, Inhabited
-
-def StepRecord.toJson (s : StepRecord) : Json :=
-  Json.mkObj ([
-    ("title", Json.str s.title),
-    ("startMs", Lean.toJson s.startMs),
-    ("endMs", Lean.toJson s.endMs),
-    ("passed", Json.bool s.passed),
-    ("actions", Lean.toJson s.actions),
-    ("checkpoints", Json.arr (s.checkpoints.map CheckpointRecord.toJson))
-  ] ++ (match s.failure with | some err => [("failure", Json.str err)] | none => []))
-
-/-- An in-flight English `step` while its body runs. -/
-structure ActiveStep where
-  title : String
-  startMs : Nat
-  actions : Array String := #[]
-  checkpoints : Array CheckpointRecord := #[]
-  deriving Inhabited
-
-/-- The connection to the driver. -/
-structure Driver where
-  /-- XCTest's driver, connected once -/
-  link : Link
-  /-- where `shot` writes its PNGs (the driver also attaches them to the test) -/
-  screenshots : Option String
-  /-- the screenshots the running journey has taken, for journeys.json -/
-  taken : IO.Ref (Array String)
-  /-- each command's count, total and longest time (ms) and the driver's looks (snapshots) for it in the running
-  journey: where a journey's time goes -/
-  timing : IO.Ref (Array (String × Nat × Nat × Nat × Nat))
-  /-- monotonic timestamp (`IO.monoMsNow`) when the current journey began -/
-  journeyStartMs : IO.Ref Nat
-  /-- structured English steps completed (or failed) in the current journey -/
-  steps : IO.Ref (Array StepRecord)
-  /-- visual QA checkpoints recorded in the current journey -/
-  checkpoints : IO.Ref (Array CheckpointRecord)
-  /-- the currently executing `step`, if any -/
-  activeStep : IO.Ref (Option ActiveStep)
-  /-- DSL actions executed outside any `step` -/
-  topActions : IO.Ref (Array String)
-
-/-- What a journey runs in: IO, with the driver. -/
-abbrev UI := ReaderT Driver IO
-
-/-- A line of the journey's output, flushed: ui-tests shows it in the CI log as it happens. -/
+/-- A line of the journey's output, flushed so CI logs stream live. -/
 def say (line : String) : IO Unit := do
   let out ← IO.getStdout
   out.putStrLn line
   out.flush
 
-/-- Records one executed DSL action in the current `step` (or at top level when outside a `step`). -/
-def recordAction (action : String) : UI Unit := do
-  let d ← read
-  match ← d.activeStep.get with
-  | some st => d.activeStep.set (some { st with actions := st.actions.push action })
-  | none => d.topActions.modify (·.push action)
-
-/-- Fails the journey with this message. -/
+/-- Fail the running journey with `message`. -/
 def failure (message : String) : IO α := throw (IO.userError message)
 
 /-- A socket operation of Std's TCP (its `native` call), waited for on this thread; past `deadline`
@@ -205,30 +52,32 @@ def awaitSocket (op : IO (IO.Promise (Except IO.Error α))) (deadline : Option N
   | some r => IO.ofExcept r
   | none => failure "a socket operation was dropped"
 
+/-- TCP connection to the driver. -/
+structure Link where
+  socket : TCP.Socket.Client
+  pending : IO.Ref ByteArray
+
 private def newline? (b : ByteArray) : Option Nat := Id.run do
   for i in [0:b.size] do
     if b.get! i == 10 then return some i
   return none
 
-/-- How long the host waits for an answer beyond the command's own timeout: a driver or app that stops answering
-fails the journey in minutes, not at the CI job's limit. A cold launch on a busy simulator is the slowest answer
-that is not a stall. -/
+/-- Extra wait beyond a command's own timeout before treating the driver as stalled. -/
 def answerMarginSecs : Nat := 300
 
-/-- The driver's next line, by `deadline` (`IO.monoMsNow`). -/
-private partial def readLine (d : Link) (deadline : Nat) : IO String := do
-  let buf ← d.pending.get
+private partial def readLine (l : Link) (deadline : Nat) : IO String := do
+  let buf ← l.pending.get
   match newline? buf with
   | some i =>
-    d.pending.set (buf.extract (i + 1) buf.size)
+    l.pending.set (buf.extract (i + 1) buf.size)
     match String.fromUTF8? (buf.extract 0 i) with
     | some s => return s
     | none => failure "the driver answered with bytes that are not UTF-8"
   | none =>
-    let more ← awaitSocket (d.socket.native.recv? 65536) deadline
+    let more ← awaitSocket (l.socket.native.recv? 65536) deadline
       "the driver stopped answering (the app or the UI test is stuck: see journey.log, xcodebuild.log)"
     match more with
-    | some more => d.pending.set (buf ++ more); readLine d deadline
+    | some more => l.pending.set (buf ++ more); readLine l deadline
     | none => failure "the driver closed the connection (the UI test ended, or the app: see xcodebuild.log, journey.log)"
 
 private def accept (server : TCP.Socket.Server) (waitMs : Nat) (who : String) : IO TCP.Socket.Client := do
@@ -239,250 +88,296 @@ private def accept (server : TCP.Socket.Server) (waitMs : Nat) (who : String) : 
     IO.sleep 50
   failure "unreachable"
 
-/-- `ms` more spent on `op`, and `looks` more snapshots, in the running journey's timing. -/
-private def timed (d : Driver) (op : String) (ms looks : Nat) : IO Unit :=
-  d.timing.modify fun rows =>
+private def recordTiming (timing : IO.Ref (Array TimingEntry)) (op : String) (ms looks : Nat) : IO Unit :=
+  timing.modify fun rows =>
     match rows.findIdx? (·.1 == op) with
-    | some i => let (o, n, total, longest, l) := rows[i]!; rows.set! i (o, n + 1, total + ms, max longest ms, l + looks)
+    | some i =>
+      let (o, n, total, longest, l) := rows[i]!
+      rows.set! i (o, n + 1, total + ms, max longest ms, l + looks)
     | none => rows.push (op, 1, ms, ms, looks)
 
-/-- The journey's timing, longest total first: `tap 12× 34.1 s (longest 6.2, 31 looks)`. -/
-def timingSummary (rows : Array (String × Nat × Nat × Nat × Nat)) : String :=
+/-- Human-readable timing summary, longest total first. -/
+def timingSummary (rows : Array TimingEntry) : String :=
   let sorted := rows.qsort fun a b => a.2.2.1 > b.2.2.1
   let secs (ms : Nat) : String := s!"{ms / 1000}.{(ms % 1000) / 100}"
   ", ".intercalate (sorted.toList.map fun (op, n, total, longest, looks) =>
     s!"{op} {n}× {secs total} s (longest {secs longest}{if looks > 0 then s!", {looks} looks" else ""})")
 
-/-- One command to the driver and its answer; a refusal (`ok: false`) fails the journey with the driver's reason. -/
-def request (op : String) (fields : List (String × Json) := []) : UI Json := do
-  let d ← read
+/-- Injectable driver interface implementing the 10-op Journey v2 protocol (plus `end`). -/
+structure DriverBackend where
+  launch      : List (String × String) → IO Unit
+  snapshot    : Bool → IO Snapshot
+  act         : Option Nat → Option Target → ActKind → Nat → IO ActResult
+  waitIdle    : Nat → IO (Nat × String)
+  pixels      : Option Rect → Option String → Option String → IO PixelStats
+  auditVisual : AuditRules → IO (Nat × List VisualIssue)
+  configure   : ConfigureOpts → IO (Option String)
+  lifecycle   : LifecycleAction → IO Unit
+  log         : String → IO Unit
+  fail        : String → IO Unit
+  endSession  : IO Unit
+
+private def sendWire (link : Link) (timing : IO.Ref (Array TimingEntry))
+    (req : WireRequest) (timeoutMs : Nat := 0) : IO Json := do
+  let op := req.opName
   let start ← IO.monoMsNow
-  let answer ← go d
-  timed d op ((← IO.monoMsNow) - start) ((answer.getObjValAs? Nat "snapshots").toOption.getD 0)
-  return answer
-where
-  go (d : Driver) : IO Json := do
-    let l := d.link
-    let line := (Json.mkObj (("op", Json.str op) :: fields)).compress ++ "\n"
-    awaitSocket (l.socket.native.send #[line.toUTF8])
-    let within := match fields.lookup "timeout" with
-      | some j => ((fromJson? j : Except String Float).toOption.getD 0).ceil.toUInt64.toNat
-      | none => 0
-    let answer ← readLine l ((← IO.monoMsNow) + (within + answerMarginSecs) * 1000)
-    let .ok j := Json.parse answer | failure s!"the driver's answer is not JSON: {answer}"
-    if j.getObjValAs? Bool "ok" matches .ok true then return j
-    failure ((j.getObjValAs? String "error").toOption.getD s!"{op} refused: {answer}")
+  let line := (toJson req).compress ++ "\n"
+  awaitSocket (link.socket.native.send #[line.toUTF8])
+  let waitSecs := (timeoutMs + 999) / 1000 + answerMarginSecs
+  let answer ← readLine link ((← IO.monoMsNow) + waitSecs * 1000)
+  let .ok j := Json.parse answer | failure s!"the driver's answer is not JSON: {answer}"
+  let elapsed := (← IO.monoMsNow) - start
+  let looks := (j.getObjValAs? Nat "snapshots").toOption.getD 0
+  recordTiming timing op elapsed looks
+  if j.getObjValAs? Bool "ok" matches .ok true then
+    return j
+  failure ((j.getObjValAs? String "error").toOption.getD s!"{op} refused: {answer}")
 
-private def seconds (s : Float) : Json := toJson s
+private def decodeReply [FromJson α] (op : String) (j : Json) : IO α :=
+  match fromJson? j with
+  | .ok v => pure v
+  | .error e => failure s!"invalid {op} response JSON: {e} ({j.compress})"
 
-/-- A boolean of the driver's answer; any other value fails the journey (never read as false). -/
-private def bool (j : Json) (key : String) : IO Bool :=
-  match j.getObjValAs? Bool key with
-  | .ok b => pure b
-  | .error _ => failure s!"the driver's answer has no boolean {key}: {j.compress}"
+/-- TCP JSON-lines `DriverBackend` speaking the 10-op Journey v2 protocol using `awaitSocket`. -/
+def tcpBackend (link : Link) (timing : IO.Ref (Array TimingEntry)) : DriverBackend where
+  launch env := discard <| sendWire link timing (.launch env)
+  snapshot includeHidden := do
+    let j ← sendWire link timing (.snapshot includeHidden)
+    decodeReply "snapshot" j
+  act frameId target action timeoutMs := do
+    let j ← sendWire link timing (.act frameId target action timeoutMs) timeoutMs
+    decodeReply "act" j
+  waitIdle timeoutMs := do
+    let j ← sendWire link timing (.waitIdle timeoutMs) timeoutMs
+    let fid ← IO.ofExcept (j.getObjValAs? Nat "frameId")
+    let hash := (j.getObjValAs? String "frameHash").toOption.getD ""
+    return (fid, hash)
+  pixels region saveTo prevHash := do
+    let j ← sendWire link timing (.pixels region saveTo prevHash)
+    decodeReply "pixels" j
+  auditVisual rules := do
+    let j ← sendWire link timing (.auditVisual rules)
+    let fid ← IO.ofExcept (j.getObjValAs? Nat "frameId")
+    let issues ← match j.getObjVal? "issues" with
+      | .ok v => IO.ofExcept (fromJson? (α := List VisualIssue) v)
+      | .error _ => pure []
+    return (fid, issues)
+  configure opts := do
+    let j ← sendWire link timing (.configure opts)
+    IO.ofExcept (getOptField? (α := String) j "note")
+  lifecycle action := discard <| sendWire link timing (.lifecycle action)
+  log message := discard <| sendWire link timing (.log message)
+  fail message := discard <| sendWire link timing (.fail message)
+  endSession := discard <| sendWire link timing .endSession
 
-/-- Host environment variables automatically forwarded to the launched app when present and not
-overridden by the caller's `env`. `LEAN_COV_DEFER_INIT` is intentionally excluded because iOS apps
-have no Lean `main` calling `leancov_arm()`. -/
-def forwardedEnvKeys : List String := ["LEAN_COV_FILE", "LEAN_COV_SITES"]
+/-- Mutable state for an in-flight `phase` block. -/
+structure ActivePhase where
+  tag : String
+  allowEmpty : Bool
+  startMs : Nat
+  events : Array TraceEvent := #[]
+  deriving Inhabited
 
-/-- Merges `forwarded` host environment entries into `callerEnv` without overriding keys the caller
-already supplied or inserting empty values. -/
-def mergeForwardedEnv (callerEnv : List (String × String)) (forwarded : List (String × String)) :
-    List (String × String) :=
-  let extras := forwarded.filter fun (k, v) =>
-    !v.isEmpty && !callerEnv.any (·.1 == k)
-  callerEnv ++ extras
+/-- Runtime session passed implicitly through `Flow`. -/
+structure Session where
+  backend      : DriverBackend
+  screenshots  : Option String := none
+  locale       : IO.Ref String
+  lastFrameId  : IO.Ref (Option Nat)
+  lastHash     : IO.Ref (Option String)
+  taken        : IO.Ref (Array String)
+  timing       : IO.Ref (Array TimingEntry)
+  journeyStart : IO.Ref Nat
+  phases       : IO.Ref (Array PhaseRecord)
+  events       : IO.Ref (Array TraceEvent)
+  rowKeysUsed  : IO.Ref (Array RowKeyAudit)
+  activePhase  : IO.Ref (Option ActivePhase)
+  currentSlug  : IO.Ref String
 
-/-- Effective launch environment: the caller's `env` plus any non-empty `forwardedEnvKeys` from the
-host process environment not already present in `env`. Relative `LEAN_COV_FILE` paths are resolved
-against the host working directory so an iOS Simulator app writes to the expected host path. -/
-def effectiveLaunchEnv (callerEnv : List (String × String)) : IO (List (String × String)) := do
-  let mut forwarded : List (String × String) := []
-  for k in forwardedEnvKeys do
-    if let some v ← IO.getEnv k then
-      if !v.isEmpty then
-        let v ←
-          if k == "LEAN_COV_FILE" then
-            let p : System.FilePath := v
-            if p.isAbsolute then pure v
-            else pure ((← IO.currentDir) / p).toString
-          else
-            pure v
-        forwarded := forwarded ++ [(k, v)]
-  return mergeForwardedEnv callerEnv forwarded
+/-- Construct a fresh `Session` over any `DriverBackend`. -/
+def Session.mkForBackend (backend : DriverBackend) (screenshots : Option String := none)
+    (locale : String := "en") (timing : Option (IO.Ref (Array TimingEntry)) := none) : IO Session := do
+  let timingRef ← match timing with
+    | some r => pure r
+    | none => IO.mkRef #[]
+  return {
+    backend
+    screenshots
+    locale := ← IO.mkRef locale
+    lastFrameId := ← IO.mkRef none
+    lastHash := ← IO.mkRef none
+    taken := ← IO.mkRef #[]
+    timing := timingRef
+    journeyStart := ← IO.mkRef 0
+    phases := ← IO.mkRef #[]
+    events := ← IO.mkRef #[]
+    rowKeysUsed := ← IO.mkRef #[]
+    activePhase := ← IO.mkRef none
+    currentSlug := ← IO.mkRef ""
+  }
 
-/-- The app, launched again (any running instance terminated first) with this environment. Non-empty
-`LEAN_COV_FILE` and `LEAN_COV_SITES` from the host environment are forwarded automatically unless
-already present in `env`. -/
-def launch (env : List (String × String) := []) : UI Unit := do
-  recordAction (if env.isEmpty then "launch" else s!"launch ({env.length} env)")
-  let fullEnv ← effectiveLaunchEnv env
-  discard <| request "launch" [("env", Json.mkObj (fullEnv.map fun (k, v) => (k, Json.str v)))]
+/-- Reset per-journey state on `s` before executing the next journey. -/
+def Session.reset (s : Session) (slug : String) : IO Unit := do
+  s.currentSlug.set slug
+  s.lastFrameId.set none
+  s.lastHash.set none
+  s.taken.set #[]
+  s.timing.set #[]
+  s.phases.set #[]
+  s.events.set #[]
+  s.rowKeysUsed.set #[]
+  s.activePhase.set none
+  s.journeyStart.set (← IO.monoMsNow)
 
-/-- Whether the element appears within `within` seconds (0: whether it is there now). -/
-def exists? (f : Find) (within : Float := 0) : UI Bool := do
-  bool (← request "exists" [("find", f.toJson), ("timeout", seconds within)]) "exists"
+/-- What a journey runs in: `IO` with the active `Session`. -/
+abbrev Flow := ReaderT Session IO
 
-/-- Waits for the element; the journey fails if it does not appear within `within` seconds. -/
-def waitFor (f : Find) (within : Float := 20) : UI Unit := do
-  unless ← exists? f within do failure s!"{f.describe} does not appear within {within} s"
+private def currentPhaseTag : Flow String := do
+  match ← (← read).activePhase.get with
+  | some p => return p.tag
+  | none => return ""
 
-/-- Whether the element is absent, or disappears within `within` seconds. -/
-def gone? (f : Find) (within : Float := 0) : UI Bool := do
-  bool (← request "gone" [("find", f.toJson), ("timeout", seconds within)]) "gone"
+private def emitEvent (ev : TraceEvent) : Flow Unit := do
+  let s ← read
+  s.events.modify (·.push ev)
+  if let some p ← s.activePhase.get then
+    s.activePhase.set (some { p with events := p.events.push ev })
 
-/-- The journey fails if the element is there after `within` seconds. -/
-def expectGone (f : Find) (within : Float := 1) : UI Unit := do
-  unless ← gone? f within do failure s!"{f.describe} is still there after {within} s"
+private def recordRowKeys (t : Target) : Flow Unit := do
+  let rks := t.scope.rowKeys
+  if rks.isEmpty then return
+  let s ← read
+  let tag ← currentPhaseTag
+  s.rowKeysUsed.modify fun arr =>
+    rks.foldl (fun acc (d, k) =>
+      let entry : RowKeyAudit := { phase := tag, domain := d, key := k }
+      if acc.contains entry then acc else acc.push entry) arr
 
-/-- Taps (clicks, on the Mac) the element once it appears, is scrolled into view and is enabled; the journey fails
-if it never is (the test kit's checks: LNTest.h). `times`: that many taps, the checks made before the first (a
-stepper's steps). -/
-def tap (f : Find) (times : Nat := 1) : UI Unit :=
-  discard <| request "tap" ([("find", f.toJson)] ++ if times > 1 then [("times", toJson times)] else [])
+private def nowOffsetMs : Flow Nat := do
+  let start ← (← read).journeyStart.get
+  return (← IO.monoMsNow) - start
 
-/-- Holds the element down for `seconds` (the same checks as `tap`): a stepper's button repeats while held, which
-reaches a far value in seconds rather than one tap per step. At its middle, or (x, y) points from its top left
-corner, `offset` (a word of a long text, held to select it); the journey fails if that point is not on the screen. -/
-def press (f : Find) (seconds : Float) (offset : Option (Float × Float) := none) : UI Unit :=
-  discard <| request "press" ([("find", f.toJson), ("seconds", toJson seconds)] ++
-    offset.toList.map fun (x, y) => ("at", Json.mkObj [("x", toJson x), ("y", toJson y)]))
+/-- Execute a named phase. Unless `allowEmpty := true`, `RunTrace.validate` requires at least
+one verification/audit/oracle check or mutating action (`afterHash != beforeHash`) inside it. -/
+def phase (tag : String) (body : Flow α) (allowEmpty : Bool := false) : Flow α := do
+  let s ← read
+  let prev ← s.activePhase.get
+  let startMs ← nowOffsetMs
+  s.activePhase.set (some { tag, allowEmpty, startMs })
+  s.events.modify (·.push (.phaseStart tag allowEmpty startMs))
+  let res ← (body.run s).toBaseIO
+  let finishedPhase ← s.activePhase.get
+  let endMs ← nowOffsetMs
+  let phaseEvents := match finishedPhase with
+    | some p => p.events
+    | none => #[]
+  s.activePhase.set prev
+  match res with
+  | .ok v =>
+    s.events.modify (·.push (.phaseEnd tag allowEmpty endMs true none))
+    s.phases.modify (·.push {
+      tag, allowEmpty, startMs, endMs, passed := true, events := phaseEvents
+    })
+    return v
+  | .error e =>
+    let msg := toString e
+    s.events.modify (·.push (.phaseEnd tag allowEmpty endMs false (some msg)))
+    s.phases.modify (·.push {
+      tag, allowEmpty, startMs, endMs, passed := false, failure := some msg, events := phaseEvents
+    })
+    throw e
 
-/-- Presses the element (the same checks as `tap`) at the middle of its visible part and drags by `dx`, `dy` points
-(down and right positive), slowly, holding a moment at the end before lifting: the content follows the finger and is
-not flung on, so a list scrolls by about that distance, and a sheet pulled down by more than half its height closes.
-Recorded as a step's action (`drag <element> by (dx, dy)`). -/
-def drag (f : Find) (dx dy : Int) : UI Unit := do
-  recordAction s!"drag {f.describe} by ({dx}, {dy})"
-  discard <| request "drag" [("find", f.toJson), ("dx", toJson dx), ("dy", toJson dy)]
+/-- Launch the app with `env` passed verbatim (no implicit `LEAN_COV_*` forwarding). -/
+def launch (env : List (String × String) := []) : Flow Unit := do
+  let s ← read
+  s.backend.launch env
+  s.lastFrameId.set none
+  s.lastHash.set none
 
-/-- The keys `pressKey` takes by name; any other key is one character. -/
-def keyNames : List String := ["return", "escape", "tab", "space", "delete", "up", "down", "left", "right"]
+/-- Capture an atomic accessibility/layout snapshot from the driver. -/
+def snapshot (includeHidden : Bool := false) : Flow Snapshot := do
+  let s ← read
+  let snap ← s.backend.snapshot includeHidden
+  s.lastFrameId.set (some snap.frameId)
+  s.lastHash.set (some snap.frameHash)
+  return snap
 
-/-- The modifiers `pressKey` takes. -/
-def keyModifiers : List String := ["cmd", "shift", "alt", "ctrl"]
+/-- Wait for the driver/app to settle into an idle frame. -/
+def waitIdle (timeoutMs : Nat := 10000) : Flow (Nat × String) := do
+  let s ← read
+  let (fid, hash) ← s.backend.waitIdle timeoutMs
+  s.lastFrameId.set (some fid)
+  s.lastHash.set (some hash)
+  return (fid, hash)
 
-/-- A key as `Html.key` writes one (`"down"`, `"cmd+k"`, `"cmd+shift+n"`, `"cmd++"`), case aside: the key (one
-character, or a name of `keyNames`) and its modifiers (of `keyModifiers`), in the order written. -/
-def parseKey (spec : String) : Except String (String × List String) := do
-  let s := spec.toLower
-  let (mods, name) :=
-    if s == "+" then ([], "+")
-    else if s.endsWith "++" then (((s.dropEnd 2).toString.splitOn "+"), "+")
-    else match (s.splitOn "+").reverse with
-      | name :: mods => (mods.reverse, name)
-      | [] => ([], "")
-  if let some m := mods.find? (!keyModifiers.contains ·) then
-    throw s!"{(Json.str spec).compress}: {(Json.str m).compress} is not a modifier ({", ".intercalate keyModifiers})"
-  unless keyNames.contains name || name.length == 1 do
-    throw s!"{(Json.str spec).compress} is not a key: one character, or {", ".intercalate keyNames}, after any modifiers joined with +"
-  return (name, mods)
+/-- Execute a low-level `ActKind` over the driver protocol and emit a `TraceEvent.acted`. -/
+def act (target : Option Target) (kind : ActKind) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow ActResult := do
+  let s ← read
+  if let some t := target then
+    recordRowKeys t
+  let fid ← match frameId? with
+    | some f => pure (some f)
+    | none => s.lastFrameId.get
+  let res ← s.backend.act fid target kind timeoutMs
+  s.lastFrameId.set (some res.frameId)
+  s.lastHash.set (some res.afterHash)
+  let tag ← currentPhaseTag
+  let atMs ← nowOffsetMs
+  emitEvent (.acted tag kind.name target res.hitPoint res.beforeHash res.afterHash atMs)
+  return res
 
-/-- Presses a key of the hardware keyboard, with its modifiers, as `Html.key` writes it: `pressKey "down"`,
-`pressKey "cmd+k"`. It goes to whatever has the keyboard: a field being typed in takes a key with neither `cmd` nor
-`ctrl` as text. A key that is not one fails the journey before anything is pressed. Recorded as a step's action
-(`pressKey "cmd+k"`). -/
-def pressKey (spec : String) : UI Unit := do
+def tap (target : Target) (times : Nat := 1) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.tap times) timeoutMs frameId?
+
+def press (target : Target) (seconds : Float) (offset : Option Point := none)
+    (timeoutMs : Nat := 20000) (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.press seconds offset) timeoutMs frameId?
+
+def drag (target : Target) (dx dy : Int) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.drag dx dy) timeoutMs frameId?
+
+def enter (target : Target) (text : String) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.type text) timeoutMs frameId?
+
+def setToggle (target : Target) (on : Bool) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.toggle on) timeoutMs frameId?
+
+def choose (target : Target) (option : String) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.choose option) timeoutMs frameId?
+
+def scrollTo (target : Target) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) .scroll timeoutMs frameId?
+
+def swipeLeading (target : Target) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) .swipeLeading timeoutMs frameId?
+
+def swipeTrailing (target : Target) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) .swipeTrailing timeoutMs frameId?
+
+def contextMenu (target : Target) (item : String) (timeoutMs : Nat := 20000)
+    (frameId? : Option Nat := none) : Flow Unit :=
+  discard <| act (some target) (.contextMenu item) timeoutMs frameId?
+
+/-- Press a hardware keyboard key validated by `parseKey`. -/
+def pressKey (spec : String) (timeoutMs : Nat := 10000) : Flow Unit := do
   let (name, mods) ← match parseKey spec with
     | .ok k => pure k
     | .error e => failure s!"pressKey {e}"
-  recordAction s!"pressKey {(Json.str spec).compress}"
-  discard <| request "key" [("key", Json.str name), ("modifiers", toJson mods)]
+  discard <| act none (.key name mods) timeoutMs none
 
-/-- Replaces the text of this field (the same checks as `tap`), then closes the keyboard. -/
-def type (f : Find) (text : String) : UI Unit := discard <| request "type" [("find", f.toJson), ("text", Json.str text)]
+def pause (secs : Float) : Flow Unit := IO.sleep (secs * 1000).toUInt32
 
-/-- The element's label (or value), without the zero-width spaces the shell puts into long words; waits up to
-`within` seconds for it to appear. -/
-def text (f : Find) (within : Float := 20) : UI String := do
-  let j ← request "text" [("find", f.toJson), ("timeout", seconds within)]
-  return (j.getObjValAs? String "text").toOption.getD ""
-
-/-- The element now: whether it exists, is enabled and can be tapped. -/
-structure State where
-  present : Bool
-  enabled : Bool
-  hittable : Bool
-  deriving Repr
-
-def state (f : Find) : UI State := do
-  let j ← request "state" [("find", f.toJson)]
-  return { present := ← bool j "exists", enabled := ← bool j "enabled", hittable := ← bool j "hittable" }
-
-/-- The driver's description of `f`: its type, label, value, frame and children (`LNDriver.m`'s `describe`). -/
-def describe (f : Find) : UI Json :=
-  request "describe" [("find", f.toJson)]
-
-/-- An element's frame on screen, in points from the screen's top left corner. -/
-structure Rect where
-  x : Float
-  y : Float
-  width : Float
-  height : Float
-  deriving Repr, BEq, Inhabited
-
-instance : ToString Rect := ⟨fun r => s!"\{\{{r.x}, {r.y}}, \{{r.width}, {r.height}}}"⟩
-
-/-- `NSStringFromCGRect`'s text, `{{x, y}, {w, h}}`, as a `Rect`. -/
-def Rect.parse (s : String) : Option Rect := do
-  let nums := (s.split (fun c => c == '{' || c == '}' || c == ',')).toList.map (·.toString.trimAscii.toString)
-    |>.filter (!·.isEmpty)
-  let [x, y, w, h] ← nums.mapM parseFloat | none
-  return { x, y, width := w, height := h }
-where
-  /-- A decimal number as XCTest writes one (`-12.5`, `300`, `1e-05`): none for anything else. -/
-  parseFloat (t : String) : Option Float :=
-    match (Json.parse t).toOption with
-    | some (.num n) => some n.toFloat
-    | _ => none
-
-/-- Where the element is now (`describe`'s frame), with no wait; none when it is not there. Its place in a list
-says how far the list is scrolled, even when it is scrolled off the screen. -/
-def frame (f : Find) : UI (Option Rect) := do
-  let j ← describe f
-  if !((j.getObjValAs? Bool "exists").toOption.getD false) then return none
-  return (j.getObjValAs? String "frame").toOption.bind Rect.parse
-
-/-- Whether the element has the keyboard's focus now (`describe`'s `focused`): false when it is not there. -/
-def focused (f : Find) : UI Bool := do
-  return ((← describe f).getObjValAs? Bool "focused").toOption.getD false
-
-/-- Scrolls until the element can be tapped; whether it can. When it cannot, the log says why if the
-driver does. -/
-def scrollTo (f : Find) : UI Bool := do
-  let j ← request "scroll" [("find", f.toJson)]
-  let hittable ← bool j "hittable"
-  if !hittable then
-    if let .ok why := j.getObjValAs? String "why" then say s!"  {f.describe} cannot be tapped: {why}"
-  return hittable
-
-/-- A screenshot, attached to the test as `name` and written to the screenshots directory as `<name>.png`. -/
-def shot (name : String) : UI Unit := do
-  let dir := (← read).screenshots
-  discard <| request "shot" ([("name", Json.str name)] ++ dir.toList.map fun d => ("directory", Json.str d))
-  (← read).taken.modify (·.push name)
-
-/-- (iOS) The Home button: the app goes to the background. -/
-def home : UI Unit := do
-  recordAction "home"
-  discard <| request "home"
-
-/-- The app brought back to the foreground. -/
-def activate : UI Unit := do
-  recordAction "activate"
-  discard <| request "activate"
-
-/-- A line in the journey's log and the test's. -/
-def log (message : String) : UI Unit := do
-  say s!"  {message}"
-  discard <| request "log" [("message", Json.str message)]
-
-def pause (secs : Float) : UI Unit := IO.sleep (secs * 1000).toUInt32
-
-/-- Checks `check` every `every` seconds until it holds; the journey fails, saying `what`, if it does not within
-`within` seconds. -/
-def waitUntil (within : Float) (what : String) (check : UI Bool) (every : Float := 0.5) : UI Unit := do
+/-- Poll `check` until it returns `true` or `within` seconds elapse. -/
+def waitUntil (within : Float) (what : String) (check : Flow Bool) (every : Float := 0.25) : Flow Unit := do
   let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
   repeat
     if ← check then return
@@ -491,119 +386,332 @@ def waitUntil (within : Float) (what : String) (check : UI Bool) (every : Float 
       failure s!"{what}: not within {within} s"
     pause every
 
-def expect (ok : Bool) (message : String) : UI Unit := unless ok do failure message
+private def isRowKeyPolicyError (err : String) : Bool :=
+  (err.splitOn "Scope.rowKey").length > 1
 
-def expectEq [BEq α] [ToString α] (what : String) (actual expected : α) : UI Unit :=
+/-- Wait until `target` resolves strictly (`count == 1`), failing immediately on `Scope.rowKey` misuse. -/
+private def resolveWithin (target : Target) (within : Float) : Flow NodeView := do
+  recordRowKeys target
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  repeat
+    let snap ← snapshot
+    match snap.resolve target with
+    | .ok node => return node
+    | .error err =>
+      if isRowKeyPolicyError err then failure err
+      if (← IO.monoMsNow) ≥ deadline then failure err
+      pause 0.25
+  failure "unreachable"
+
+/-- Read the display value of `target` (strict `count == 1`). -/
+def readValue (target : Target) (within : Float := 20) : Flow String := do
+  let node ← resolveWithin target within
+  return stripZeroWidth node.displayValue
+
+/-- Verify that `target` is visibly present and unique (`count == 1`). -/
+def expect (target : Target) (within : Float := 20) : Flow Unit := do
+  let node ← resolveWithin target within
+  let tag ← currentPhaseTag
+  let atMs ← nowOffsetMs
+  emitEvent (.verified tag target (stripZeroWidth node.displayValue) "" atMs)
+
+/-- Verify that `target`'s display value equals `expected`. -/
+def expectValue (target : Target) (expected : String) (within : Float := 20) : Flow Unit := do
+  recordRowKeys target
+  let want := stripZeroWidth expected
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  let mut lastErr := s!"target not found: {target.describe}"
+  repeat
+    let snap ← snapshot
+    match snap.resolve target with
+    | .ok node =>
+      let got := stripZeroWidth node.displayValue
+      if got == want then
+        let tag ← currentPhaseTag
+        let atMs ← nowOffsetMs
+        emitEvent (.verified tag target got want atMs)
+        return
+      lastErr := s!"{target.describe}: got \"{got}\", expected \"{want}\""
+    | .error err =>
+      if isRowKeyPolicyError err then failure err
+      lastErr := err
+    if (← IO.monoMsNow) ≥ deadline then failure lastErr
+    pause 0.25
+
+/-- Verify that `target`'s display value contains `substr`. -/
+def expectValueContains (target : Target) (substr : String) (within : Float := 20) : Flow Unit := do
+  recordRowKeys target
+  let want := stripZeroWidth substr
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  let mut lastErr := s!"target not found: {target.describe}"
+  repeat
+    let snap ← snapshot
+    match snap.resolve target with
+    | .ok node =>
+      let got := stripZeroWidth node.displayValue
+      if got.contains want then
+        let tag ← currentPhaseTag
+        let atMs ← nowOffsetMs
+        emitEvent (.verified tag target got s!"contains:{want}" atMs)
+        return
+      lastErr := s!"{target.describe}: \"{got}\" does not contain \"{want}\""
+    | .error err =>
+      if isRowKeyPolicyError err then failure err
+      lastErr := err
+    if (← IO.monoMsNow) ≥ deadline then failure lastErr
+    pause 0.25
+
+/-- Verify that `target`'s display value starts with `pfx`. -/
+def expectValuePrefix (target : Target) (pfx : String) (within : Float := 20) : Flow Unit := do
+  recordRowKeys target
+  let want := stripZeroWidth pfx
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  let mut lastErr := s!"target not found: {target.describe}"
+  repeat
+    let snap ← snapshot
+    match snap.resolve target with
+    | .ok node =>
+      let got := stripZeroWidth node.displayValue
+      if got.startsWith want then
+        let tag ← currentPhaseTag
+        let atMs ← nowOffsetMs
+        emitEvent (.verified tag target got s!"prefix:{want}" atMs)
+        return
+      lastErr := s!"{target.describe}: \"{got}\" does not start with \"{want}\""
+    | .error err =>
+      if isRowKeyPolicyError err then failure err
+      lastErr := err
+    if (← IO.monoMsNow) ≥ deadline then failure lastErr
+    pause 0.25
+
+/-- Verify an opt-in typed `ValueSlot` matches its formatted `expected` value. -/
+def expectSlot {α : Type} (slot : ValueSlot α) (expected : α) (within : Float := 20) : Flow Unit :=
+  expectValue slot.target (slot.format expected) within
+
+/-- Verify an opt-in localized `StringKey` is visible under the active (or specified) locale. -/
+def expectKey (key : StringKey) (role : Role := .text) (scope : Scope := .any)
+    (locale? : Option String := none) (within : Float := 20) : Flow Unit := do
+  let loc ← match locale? with
+    | some l => pure l
+    | none => (← read).locale.get
+  expect (key.target role scope loc) within
+
+/-- Verify that `target` is absent from the visible tree. -/
+def expectAbsent (target : Target) (within : Float := 1) : Flow Unit := do
+  recordRowKeys target
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  repeat
+    let snap ← snapshot
+    match snap.findAll target with
+    | .ok [] =>
+      let tag ← currentPhaseTag
+      let atMs ← nowOffsetMs
+      emitEvent (.verifiedAbsent tag target atMs)
+      return
+    | .ok found =>
+      if (← IO.monoMsNow) ≥ deadline then
+        failure s!"expected absent, still found {found.length} match(es): {target.describe}"
+      pause 0.25
+    | .error err =>
+      if isRowKeyPolicyError err then failure err
+      if (← IO.monoMsNow) ≥ deadline then failure err
+      pause 0.25
+
+/-- Verify that `target`'s `enabled` state equals `expected`. -/
+def expectEnabled (target : Target) (expected : Bool := true) (within : Float := 20) : Flow Unit := do
+  recordRowKeys target
+  let deadline := (← IO.monoMsNow) + (within * 1000).toUInt64.toNat
+  let mut lastErr := s!"target not found: {target.describe}"
+  repeat
+    let snap ← snapshot
+    match snap.resolve target with
+    | .ok node =>
+      if node.state.enabled == expected then
+        let tag ← currentPhaseTag
+        let atMs ← nowOffsetMs
+        emitEvent (.verifiedEnabled tag target expected node.state.enabled atMs)
+        return
+      lastErr := s!"{target.describe}: enabled={node.state.enabled}, expected {expected}"
+    | .error err =>
+      if isRowKeyPolicyError err then failure err
+      lastErr := err
+    if (← IO.monoMsNow) ≥ deadline then failure lastErr
+    pause 0.25
+
+/-- Return `target`'s current frame without waiting (`none` if absent). -/
+def frame (target : Target) : Flow (Option Rect) := do
+  let snap ← snapshot
+  match snap.findAll target with
+  | .ok [node] => return some node.frame
+  | .ok [] => return none
+  | .ok many => failure s!"ambiguous target ({many.length} matches): {target.describe}"
+  | .error err => failure err
+
+/-- Return whether `target` currently has focus without waiting (`false` if absent). -/
+def focused (target : Target) : Flow Bool := do
+  let snap ← snapshot
+  match snap.findAll target with
+  | .ok [node] => return node.state.focused
+  | .ok [] => return false
+  | .ok many => failure s!"ambiguous target ({many.length} matches): {target.describe}"
+  | .error err => failure err
+
+/-- Run the driver's structural visual audit (`LNDebugInspector` on UIKit, `ownerId`/glyph-ring on Unikernel).
+Records `TraceEvent.audited` and fails if any `VisualIssue` is reported. -/
+def auditVisual (rules : AuditRules := {}) : Flow Unit := do
+  let s ← read
+  let (fid, issues) ← s.backend.auditVisual rules
+  s.lastFrameId.set (some fid)
+  let tag ← currentPhaseTag
+  let atMs ← nowOffsetMs
+  emitEvent (.audited tag rules issues.length issues atMs)
+  unless issues.isEmpty do
+    let details := "; ".intercalate (issues.map ToString.toString)
+    failure s!"auditVisual failed ({issues.length} issue(s)): {details}"
+
+/-- Testable helper for `configure`: when `udid?` is non-empty and `opts.appearance` is set,
+runs `/usr/bin/xcrun simctl ui <udid> appearance <mode>` on the host; otherwise sends `configure`
+over the wire backend. -/
+def configureWith (opts : ConfigureOpts) (udid? : Option String)
+    (runCmd : String → Array String → IO IO.Process.Output := fun cmd args =>
+      IO.Process.output { cmd, args }) : Flow Unit := do
+  let s ← read
+  if let some loc := opts.locale then
+    s.locale.set loc
+  match opts.appearance, udid? with
+  | some mode, some udid =>
+    if !udid.isEmpty then
+      unless mode == "light" || mode == "dark" do
+        failure s!"configure appearance must be \"light\" or \"dark\", got \"{mode}\""
+      let out ← runCmd "/usr/bin/xcrun" #["simctl", "ui", udid, "appearance", mode]
+      unless out.exitCode == 0 do
+        failure s!"xcrun simctl ui {udid} appearance {mode} failed (exit {out.exitCode}): {out.stderr}{out.stdout}"
+      if opts.textScale.isSome || opts.locale.isSome then
+        discard <| s.backend.configure { opts with appearance := none }
+      return
+    discard <| s.backend.configure opts
+  | _, _ =>
+    discard <| s.backend.configure opts
+
+/-- Configure appearance, text scale, or locale. For Simulator appearance, runs
+`/usr/bin/xcrun simctl ui <udid> appearance <mode>` when `LEANNATIVE_SIMULATOR_UDID` is set;
+otherwise forwards the `configure` wire op to the backend. -/
+def configure (opts : ConfigureOpts) : Flow Unit := do
+  let udid? ← IO.getEnv "LEANNATIVE_SIMULATOR_UDID"
+  configureWith opts udid?
+
+/-- Trigger an app/device lifecycle transition (`background`, `foreground`, `lock`, `powerBtn`, `terminate`). -/
+def lifecycle (action : LifecycleAction) : Flow Unit := do
+  let s ← read
+  s.backend.lifecycle action
+
+/-- Capture a screenshot via `pixels` (saving `<screenshots>/<name>.png` when configured)
+and record its hash, dimensions, and blank status. -/
+def capture (name : String) (region : Option Rect := none) (failOnBlank : Bool := true) : Flow PixelStats := do
+  let s ← read
+  let saveTo := s.screenshots.map fun dir => s!"{dir}/{name}.png"
+  let prevHash ← s.lastHash.get
+  let stats ← s.backend.pixels region saveTo prevHash
+  s.lastFrameId.set (some stats.frameId)
+  s.lastHash.set (some stats.sha256)
+  s.taken.modify (·.push name)
+  let tag ← currentPhaseTag
+  let atMs ← nowOffsetMs
+  emitEvent (.captured tag name stats atMs)
+  if failOnBlank && stats.blank then
+    failure s!"captured blank frame: {name}"
+  return stats
+
+/-- Run a host-side oracle computation (e.g. querying `bitcoind` or evaluating a Lean model). -/
+def oracle (action : IO α) : Flow α := liftM action
+
+/-- Record and assert an oracle comparison (`actual == expected`). -/
+def oracleCheck [BEq α] [ToString α] (tag : String) (actual expected : α) : Flow Unit := do
+  let ok := actual == expected
+  let phaseTag ← currentPhaseTag
+  let atMs ← nowOffsetMs
+  emitEvent (.oracleChecked phaseTag tag (toString expected) (toString actual) ok atMs)
+  unless ok do
+    failure s!"oracleCheck {tag}: got {actual}, expected {expected}"
+
+/-- Log a diagnostic message to stdout and the driver. -/
+def log (message : String) : Flow Unit := do
+  say s!"  {message}"
+  (← read).backend.log message
+
+/-- Assert a boolean condition inside a `Flow`. -/
+def expectBool (ok : Bool) (message : String) : Flow Unit :=
+  unless ok do failure message
+
+/-- Assert equality inside a `Flow`. -/
+def expectEq [BEq α] [ToString α] (what : String) (actual expected : α) : Flow Unit :=
   unless actual == expected do failure s!"{what}: {actual}, expected {expected}"
 
-/-- `s` as a regular expression matching itself (NSRegularExpression's metacharacters escaped). -/
-def escapeRegex (s : String) : String :=
-  s.foldl (fun acc c => if "\\^$.|?*+()[]{}".contains c then acc.push '\\' |>.push c else acc.push c) ""
-
-/-- A text that begins with `prefix`. -/
-def Find.beginning (pfx : String) : Find := .text ("^" ++ escapeRegex pfx)
-
-/-- The digits of a text as a number ("1,000,000 sats" is 1000000); none when there are none. -/
+/-- Extract all decimal digits of `s` as a `Nat` (`"1,000,000 sats"` → `some 1000000`). -/
 def digits (s : String) : Option Nat :=
   let ds := s.toList.filter Char.isDigit
   if ds.isEmpty then none else some (ds.foldl (fun n c => n * 10 + (c.toNat - '0'.toNat)) 0)
 
 end LeanNative.Journey
 
-/-- Optional English title and story attached to a `Journey` while preserving the 2-argument `⟨name, run⟩`
-constructor. -/
-class LeanNative.Journey.JourneyInfo where
-  title? : Option String := none
-  story : String := ""
-
-instance : LeanNative.Journey.JourneyInfo := {}
-
-/-- A named UI journey. -/
+/-- A Journey v2 program identified by `slug`. -/
 structure LeanNative.Journey where
-  name : String
-  run : LeanNative.Journey.UI Unit
-  [info : LeanNative.Journey.JourneyInfo]
+  slug : String
+  run : LeanNative.Journey.Flow Unit
 
-instance : Inhabited LeanNative.Journey := ⟨⟨"", pure ()⟩⟩
-
-def LeanNative.Journey.title (j : LeanNative.Journey) : String :=
-  j.info.title?.getD j.name
-
-def LeanNative.Journey.story (j : LeanNative.Journey) : String :=
-  j.info.story
+instance : Inhabited LeanNative.Journey := ⟨{ slug := "", run := pure () }⟩
 
 namespace LeanNative.Journey
 open Lean Std.Async
 
-/-- The living specification: deterministic Markdown of the journeys a passing run executed (`<dir>/SPEC.md`, and
-`--spec-out`'s path). -/
-def renderSpecMarkdown (entries : Array (Journey × Array StepRecord × Array CheckpointRecord)) : String := Id.run do
-  let mut lines : Array String := #["# Living Specification", ""]
-  let mut idx := 0
-  for (j, steps, cps) in entries do
-    idx := idx + 1
-    let heading := if entries.size > 1 then s!"## {idx}. {j.title}" else s!"## {j.title}"
-    lines := lines.push heading
-    lines := lines.push ""
-    let story := j.story.trimAscii.toString
-    if !story.isEmpty then
-      lines := lines.push story
-      lines := lines.push ""
-    if !steps.isEmpty then
-      lines := lines.push "### Steps"
-      lines := lines.push ""
-      for s in steps do
-        let mark := if s.passed then "✓" else "✗"
-        lines := lines.push s!"- {mark} {s.title}"
-      lines := lines.push ""
-    if !cps.isEmpty then
-      lines := lines.push "### Visual Checkpoints"
-      lines := lines.push ""
-      for cp in cps do
-        lines := lines.push s!"- `{cp.name}` — {cp.claim}"
-      lines := lines.push ""
-  while lines.back? == some "" do
-    lines := lines.pop
-  return "\n".intercalate lines.toList ++ "\n"
+/-- Execute a single journey against `backend` and validate its `RunTrace` for per-phase non-vacuity.
+Turns hollow phases (unless `allowEmpty := true`) into journey failures. -/
+def runJourney (j : LeanNative.Journey) (backend : DriverBackend)
+    (screenshots : Option String := none) (locale : String := "en")
+    (timing : Option (IO.Ref (Array TimingEntry)) := none) : IO (RunTrace × Array String × Array TimingEntry) := do
+  let s ← Session.mkForBackend backend screenshots locale timing
+  s.reset j.slug
+  let startMs ← s.journeyStart.get
+  let outcome ← (j.run.run s).toBaseIO
+  let endMs := (← IO.monoMsNow) - startMs
+  let phases ← s.phases.get
+  let events ← s.events.get
+  let rks ← s.rowKeysUsed.get
+  let taken ← s.taken.get
+  let timingRows ← s.timing.get
+  let baseTrace : RunTrace := {
+    slug := j.slug
+    passed := outcome.isOk
+    startMs := 0
+    endMs
+    failure := match outcome with | .ok () => none | .error e => some (toString e)
+    phases
+    events
+    rowKeysUsed := rks
+  }
+  let finalTrace := match outcome with
+    | .error _ => baseTrace
+    | .ok () =>
+      match baseTrace.validate with
+      | .ok () => baseTrace
+      | .error verr => { baseTrace with passed := false, failure := some verr }
+  return (finalTrace, taken, timingRows)
 
-private structure CliOpts where
-  specOut : Option System.FilePath := none
-  positional : List String := []
-
-private def parseCliOpts : List String → Except String CliOpts
-  | [] => .ok {}
-  | "--spec-out" :: out :: rest => do
-    let o ← parseCliOpts rest
-    return { o with specOut := some (System.FilePath.mk out) }
-  | ["--spec-out"] => .error "--spec-out requires an output file path"
-  | arg :: rest => do
-    if arg.startsWith "--" then
-      throw s!"{arg}: not an option (journeys run on the simulator, through framework/native/ci/ui-tests; a passing run writes SPEC.md, and --spec-out <path> a copy)"
-    let o ← parseCliOpts rest
-    return { o with positional := arg :: o.positional }
-
-/-- An app's journey executable: `main := Journey.main [j₁, j₂, …] args`, run by framework/native/ci/ui-tests as
-`<exe> [--spec-out <path>] [journey names…] <evidence dir>` (all of them when no name is given; UI_JOURNEY="<exe>
-<name>" runs one). It listens on 127.0.0.1, writes the port to `<dir>/driver-port`, waits for the driver
-(LEANNATIVE_DRIVER_WAIT seconds, default 3600: xcodebuild builds the tests first), runs the journeys in order (one
-that fails is reported to the driver as a test failure, and the next still runs), and writes `<dir>/journeys.json`
-(each journey's result, time and screenshots). 1 if any failed. A run whose journeys all passed also writes their
-living specification (`renderSpecMarkdown`) to `<dir>/SPEC.md`, and to `<path>` when `--spec-out <path>` is given;
-a failed run writes neither. -/
-def main (journeys : List Journey) (args : List String) : IO UInt32 := do
-  let opts ← match parseCliOpts args with
-    | .ok o => pure o
-    | .error err => IO.eprintln err; return 2
-  let some dirStr := opts.positional.getLast?
-    | IO.eprintln "usage: <journeys> [--spec-out <file>] [journey names…] <evidence directory>"; return 2
-  let names := opts.positional.dropLast
-  let matchesName (j : Journey) (n : String) : Bool := j.name == n || j.title == n
-  let chosen := if names.isEmpty then journeys else journeys.filter fun j => names.any (matchesName j)
-  if let some unknown := names.find? (fun n => !journeys.any (matchesName · n)) then
-    IO.eprintln s!"no journey named {unknown}: {journeys.map (·.name)}"; return 2
-  if let some driver ← IO.getEnv "LEANNATIVE_DRIVER" then
-    unless driver.isEmpty || driver == "xctest" do
-      IO.eprintln s!"LEANNATIVE_DRIVER: journeys run on the simulator's driver, xctest, not {driver}"; return 2
+/-- CLI entry point for a Journey v2 executable:
+`<exe> [journey slugs...] <evidence dir>`
+Listens on `127.0.0.1:0`, writes `<dir>/driver-port`, waits for the driver, runs the
+selected journeys, validates every passing journey with `RunTrace.validate`, and writes
+`journeys.json`, `trace.json`, and `trace.md` ONLY when all journeys pass and validate cleanly. -/
+def main (journeys : List LeanNative.Journey) (args : List String) : IO UInt32 := do
+  if let some bad := args.find? (·.startsWith "--") then
+    IO.eprintln s!"unknown option {bad} (usage: <journeys> [journey names...] <evidence directory>)"
+    return 2
+  let some dirStr := args.getLast?
+    | IO.eprintln "usage: <journeys> [journey names...] <evidence directory>"; return 2
+  let names := args.dropLast
+  let chosen := if names.isEmpty then journeys else journeys.filter fun j => names.contains j.slug
+  if let some unknown := names.find? (fun n => !journeys.any (·.slug == n)) then
+    IO.eprintln s!"no journey named {unknown}: {journeys.map (·.slug)}"; return 2
   let dir : System.FilePath := dirStr
   IO.FS.createDirAll dir
   let shots := dir / "screenshots"
@@ -612,80 +720,65 @@ def main (journeys : List Journey) (args : List String) : IO UInt32 := do
   server.bind (.v4 { addr := Std.Net.IPv4Addr.ofParts 127 0 0 1, port := 0 })
   server.listen 1
   let port := (← server.getSockName).port
-  -- written whole, then renamed: ui-tests reads it as soon as it exists
   IO.FS.writeFile (dir / "driver-port.tmp") s!"{port}\n"
   IO.FS.rename (dir / "driver-port.tmp") (dir / "driver-port")
   say s!"journeys: listening on 127.0.0.1:{port}"
   let waitSecs := ((← IO.getEnv "LEANNATIVE_DRIVER_WAIT").bind String.toNat?).getD 3600
   let .ok socket ← (accept server (waitSecs * 1000) "the driver (did xcodebuild run LNDriver/testDrive?)").toBaseIO
-    | say s!"journeys: the driver did not connect within {waitSecs} s (did xcodebuild run LNDriver/testDrive? xcodebuild.log)"; return 1
-  let d : Driver := { link := { socket, pending := ← IO.mkRef .empty }, screenshots := some shots.toString,
-                      taken := ← IO.mkRef #[], timing := ← IO.mkRef #[], journeyStartMs := ← IO.mkRef 0,
-                      steps := ← IO.mkRef #[], checkpoints := ← IO.mkRef #[], activeStep := ← IO.mkRef none,
-                      topActions := ← IO.mkRef #[] }
+    | say s!"journeys: the driver did not connect within {waitSecs} s"; return 1
+  let link : Link := { socket, pending := ← IO.mkRef .empty }
+  let timingRef ← IO.mkRef (#[] : Array TimingEntry)
+  let backend := tcpBackend link timingRef
   let mut results : Array Json := #[]
-  let mut specEntries : Array (Journey × Array StepRecord × Array CheckpointRecord) := #[]
+  let mut traces : Array RunTrace := #[]
   let mut failed := 0
   for j in chosen do
-    let header := if j.title == j.name then j.name else s!"{j.name} — {j.title}"
-    say s!"journey {header}"
-    d.taken.set #[]
-    d.timing.set #[]
-    d.steps.set #[]
-    d.checkpoints.set #[]
-    d.activeStep.set none
-    d.topActions.set #[]
-    let start ← IO.monoMsNow
-    d.journeyStartMs.set start
-    let outcome ← (j.run.run d).toBaseIO
-    let secs := (Float.ofNat ((← IO.monoMsNow) - start)) / 1000
-    let timing ← d.timing.get
-    let steps ← d.steps.get
-    let checkpoints ← d.checkpoints.get
-    let topActions ← d.topActions.get
-    specEntries := specEntries.push (j, steps, checkpoints)
-    -- where the time went: each command's count, total and longest, for journeys.json and the log
-    let timingJson := Json.mkObj (timing.toList.map fun (op, n, total, longest, looks) =>
-      (op, Json.mkObj [("count", toJson n), ("ms", toJson total), ("longestMs", toJson longest), ("looks", toJson looks)]))
-    let storyFields : List (String × Json) :=
-      [("title", Json.str j.title)] ++
-      (if j.story.isEmpty then [] else [("story", Json.str j.story)]) ++
-      [("steps", Json.arr (steps.map StepRecord.toJson)),
-       ("checkpoints", Json.arr (checkpoints.map CheckpointRecord.toJson))] ++
-      (if topActions.isEmpty then [] else [("actions", toJson topActions)])
-    match outcome with
-    | .ok () =>
-      say s!"journey {j.name}: passed ({secs} s)"
-      say s!"  driver: {timingSummary timing}"
-      results := results.push (Json.mkObj ([("name", Json.str j.name)] ++ storyFields ++
-                                           [("passed", Json.bool true), ("seconds", toJson secs),
-                                            ("screenshots", toJson (← d.taken.get)), ("driver", timingJson)]))
-    | .error e =>
-      failed := failed + 1
-      say s!"journey {j.name}: FAILED ({secs} s): {e}"
-      say s!"  driver: {timingSummary timing}"
-      results := results.push (Json.mkObj ([("name", Json.str j.name)] ++ storyFields ++
-                                           [("passed", Json.bool false), ("seconds", toJson secs),
-                                            ("failure", Json.str (toString e)), ("screenshots", toJson (← d.taken.get)),
-                                            ("driver", timingJson)]))
-      -- the failure into the result bundle, and the app stopped for the next journey; the connection may be gone
-      try
-        discard <| (request "fail" [("message", Json.str s!"journey {j.name}: {e}")]).run d
-        discard <| (request "terminate").run d
-      catch _ => pure ()
-  try discard <| (request "end").run d catch _ => pure ()
-  IO.FS.writeFile (dir / "journeys.json") ((Json.arr results).pretty ++ "\n")
-  if failed == 0 then
-    let specMd := renderSpecMarkdown specEntries
-    let specPath := dir / "SPEC.md"
-    IO.FS.writeFile specPath specMd
-    if let some outPath := opts.specOut then
-      if let some p := outPath.parent then
-        if !p.toString.isEmpty then IO.FS.createDirAll p
-      IO.FS.writeFile outPath specMd
-      say s!"journeys: wrote living specification to {outPath}"
+    say s!"journey {j.slug}"
+    let (trace, taken, timingRows) ← runJourney j backend (some shots.toString) "en" (some timingRef)
+    traces := traces.push trace
+    let secs := (Float.ofNat trace.endMs) / 1000
+    let timingJson := Json.mkObj (timingRows.toList.map fun (op, n, total, longest, looks) =>
+      (op, Json.mkObj [
+        ("count", toJson n),
+        ("ms", toJson total),
+        ("longestMs", toJson longest),
+        ("looks", toJson looks)
+      ]))
+    if trace.passed then
+      say s!"journey {j.slug}: passed ({secs} s)"
+      say s!"  driver: {timingSummary timingRows}"
+      results := results.push (Json.mkObj [
+        ("name", Json.str j.slug),
+        ("passed", Json.bool true),
+        ("seconds", toJson secs),
+        ("screenshots", toJson taken),
+        ("driver", timingJson)
+      ])
     else
-      say s!"journeys: wrote living specification to {specPath}"
+      failed := failed + 1
+      let err := trace.failure.getD "unknown failure"
+      say s!"journey {j.slug}: FAILED ({secs} s): {err}"
+      say s!"  driver: {timingSummary timingRows}"
+      results := results.push (Json.mkObj [
+        ("name", Json.str j.slug),
+        ("passed", Json.bool false),
+        ("seconds", toJson secs),
+        ("failure", Json.str err),
+        ("screenshots", toJson taken),
+        ("driver", timingJson)
+      ])
+      try
+        backend.fail s!"journey {j.slug}: {err}"
+        backend.lifecycle .terminate
+      catch _ => pure ()
+  try backend.endSession catch _ => pure ()
+  if failed == 0 then
+    IO.FS.writeFile (dir / "journeys.json") ((Json.arr results).pretty ++ "\n")
+    IO.FS.writeFile (dir / "trace.json") ((tracesToJson traces).pretty ++ "\n")
+    IO.FS.writeFile (dir / "trace.md") (renderMarkdown traces)
+    say s!"journeys: wrote journeys.json, trace.json, trace.md to {dir}"
+  else
+    say s!"journeys: skipped writing journeys.json/trace.json/trace.md because {failed} journey(s) failed"
   say s!"journeys: {chosen.length - failed} passed, {failed} failed"
   return if failed == 0 then 0 else 1
 

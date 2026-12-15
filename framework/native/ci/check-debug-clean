@@ -1,0 +1,62 @@
+#!/bin/bash
+# Verify that a Release binary or .app bundle contains ZERO debug-inspector symbols or strings.
+#
+#   framework/native/ci/check-debug-clean <App.app | path/to/mach-o>
+#
+# Checks both `nm` symbols and `strings` literals across the main executable and any companion
+# `<Executable>.debug.dylib` (Xcode's ENABLE_DEBUG_DYLIB). Fails exit 1 if `LNDebugInspector`
+# or `LEANNATIVE_INSPECTOR_PORT` is present.
+set -euo pipefail
+
+TARGET="${1:?path to .app bundle or Mach-O binary}"
+if [ ! -e "$TARGET" ]; then
+  echo "check-debug-clean: not found: $TARGET" >&2
+  exit 2
+fi
+
+bins=()
+if [ -d "$TARGET" ]; then
+  # Match check-no-swift bundle layout handling (iOS flat vs Mac Catalyst Contents/).
+  if [ -f "$TARGET/Contents/Info.plist" ]; then
+    plist="$TARGET/Contents/Info.plist"
+    bin="$TARGET/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+  elif [ -f "$TARGET/Info.plist" ]; then
+    plist="$TARGET/Info.plist"
+    bin="$TARGET/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
+  else
+    echo "check-debug-clean: no Info.plist in bundle: $TARGET" >&2
+    exit 2
+  fi
+  if [ ! -f "$bin" ]; then
+    echo "check-debug-clean: executable not found: $bin" >&2
+    exit 2
+  fi
+  bins+=("$bin")
+  [ -f "$bin.debug.dylib" ] && bins+=("$bin.debug.dylib")
+else
+  bins+=("$TARGET")
+fi
+
+PATTERN='LNDebugInspector|LEANNATIVE_INSPECTOR_PORT'
+fail=0
+
+for b in "${bins[@]}"; do
+  nm_hits=$(LC_ALL=C nm -gU "$b" 2>/dev/null | LC_ALL=C grep -E "$PATTERN" || true)
+  nm_all_hits=$(LC_ALL=C nm "$b" 2>/dev/null | LC_ALL=C grep -E "$PATTERN" || true)
+  str_hits=$(LC_ALL=C strings -a "$b" 2>/dev/null | LC_ALL=C grep -aE "$PATTERN" || true)
+  if [ -n "$nm_hits" ] || [ -n "$nm_all_hits" ]; then
+    echo "check-debug-clean: forbidden debug symbol(s) in $b:"
+    printf '%s\n' "$nm_hits" "$nm_all_hits" | LC_ALL=C grep -E "$PATTERN" | sort -u
+    fail=1
+  fi
+  if [ -n "$str_hits" ]; then
+    echo "check-debug-clean: forbidden debug string(s) in $b:"
+    printf '%s\n' "$str_hits" | sort -u
+    fail=1
+  fi
+done
+
+if [ "$fail" = 0 ]; then
+  echo "debug-clean: 0 matches for LNDebugInspector / LEANNATIVE_INSPECTOR_PORT in ${bins[*]}"
+fi
+exit "$fail"

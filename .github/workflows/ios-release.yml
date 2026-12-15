@@ -328,10 +328,11 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             MARKETING_VERSION="$TESTFLIGHT_MARKETING_VERSION" CURRENT_PROJECT_VERSION="$TESTFLIGHT_BUILD_NUMBER" \
             archive 2>&1 | tee build/archive.log
-      - name: The archive's identity and signature, and no Swift
+      - name: The archive's identity and signature, no Swift, and no Debug inspector
         run: |
           app="build/$SCHEME.xcarchive/Products/Applications/$SCHEME.app"
           "$LEANNATIVE_CI/check-no-swift" build/archive.log "$app"
+          "$LEANNATIVE_CI/check-debug-clean" "$app"
           "$RELEASE_TOOL" verify-app "$app"
       - name: Export the App Store package
         env:

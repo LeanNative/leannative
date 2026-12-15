@@ -218,11 +218,15 @@ class ExportTests(unittest.TestCase):
     def test_journeys_are_listed(self):
         self.write_journeys([{"name": "counting", "passed": True, "seconds": 13.8441, "screenshots": ["demo"]},
                              {"name": "typing", "passed": True, "seconds": 27.2}])
+        (self.run_dir / "trace.json").write_text('{"schema":"leannative.journey-trace/2"}\n')
+        (self.run_dir / "trace.md").write_text("# Journey trace\n")
         evidence = self.export()
         self.assertEqual(evidence["result"], "passed")
         self.assertEqual(evidence["journeys"], [{"name": "counting", "result": "passed", "seconds": 13.844, "screenshots": ["demo"]},
                                                 {"name": "typing", "result": "passed", "seconds": 27.2, "screenshots": []}])
         self.assertIn("journeys.json", evidence["artifacts_sha256"])
+        self.assertIn("trace.json", evidence["artifacts_sha256"])
+        self.assertIn("trace.md", evidence["artifacts_sha256"])
 
     def test_no_journeys_file_no_journeys(self):
         self.assertNotIn("journeys", self.export())

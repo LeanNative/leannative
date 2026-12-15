@@ -4,24 +4,20 @@ Concrete milestones for LeanNative beyond the current iOS / Mac Catalyst shell, 
 proven `Html`/`Session`/`Spec` core. Day-to-day defects and narrower tasks live in
 [GitHub Issues](https://github.com/LeanNative/leannative/issues).
 
-## Near-term: Journeys and pixel-level QA
+## Near-term: Journey v2 and Unikernel framebuffer runner
 
-- **Merge PR #112 (`english-journeys-and-qa`).** Land visible-English VoiceOver selectors (`Find.{field, toggle,
-  picker, labeled}`), the hybrid inline English DSL (`LeanNative.Journey.English`), deterministic living
-  specifications (`SPEC.md`), and `framework/native/ci/journey-qa` ([docs/JOURNEYS.md](docs/JOURNEYS.md)). With its
-  default heuristic backend `journey-qa` matches the quoted strings, numbers and approval/refusal words of each
-  English claim against that claim's own snapshot text or step trace, does not judge screenshot or video images,
-  and fails a run with a claim it cannot judge unless `--allow-unjudged` is given
-  ([#113](https://github.com/LeanNative/leannative/issues/113)); judging the images needs an external model
-  backend to be configured. Its negative control sabotages a checkpoint's claim text (two ways) and one step's
-  action list, so it shows only that those text mutations do not pass.
-- **Adopt across examples and reusable CI.** Migrate `examples/bluetooth-auth` and `examples/native-demo` to the
-  visible-English journey DSL and expose an opt-in `journey-qa` step in `.github/workflows/ios-app.yml` alongside
-  `journey-media`.
-- **Pixel-level visual negative controls in `journey-qa` (planned).** Extend the negative-control suite beyond
-  text-claim and hollow-step mutations to pixel-level sabotage: cropped, blank, clipped, off-screen, and
-  checkpoint-swapped Simulator PNGs. The auditor should then trip on layout defects (a button pushed off screen or a
-  truncated readout) even when the accessibility tree still contains the underlying label string.
+- **Journey v2 (`Hybrid H`) — landed.** Replaced the v1 English macro DSL, Vision OCR audit, regex selectors, and
+  prose `SPEC.md` diffs with a 10-op protocol (`launch`, `snapshot`, `act`, `waitIdle`, `pixels`, `auditVisual`,
+  `configure`, `lifecycle`, `log`, `fail`, plus `end`), zero untrusted prose claims, audited `Scope.rowKey` for
+  colliding dynamic rows, per-phase non-vacuity (`RunTrace.validate` emitting `trace.json` and `trace.md`), the
+  strictly read-only `#if DEBUG` `LNDebugInspector` + `framework/native/ci/check-debug-clean`, and the 3-layer
+  `AppSpec` / `CooperativeRuntime` / `HvcTable` seam ([docs/JOURNEYS.md](docs/JOURNEYS.md)).
+- **Examples and reusable CI — landed.** Ported `examples/simple`, `examples/bluetooth-auth`, and
+  `examples/native-demo` to Journey v2; `.github/workflows/check.yml`, `ios-app.yml`, and `ios-release.yml` validate
+  `trace.json` / `trace.md` artifacts and run `check-debug-clean` on Release `.app` builds.
+- **Unikernel framebuffer Tier 1 runner (planned).** Implement the same 10-op protocol against a host-compiled C
+  framebuffer renderer (with `ownerId` shadow buffer and glyph ring enforcing strict `minContrastX10 := 45` WCAG AA)
+  so apps run full journeys in seconds alongside iOS Simulator conformance runs and bare-metal Pixel verification.
 
 ## Planned: post-link binary checking via standalone `lean-bincheck`
 

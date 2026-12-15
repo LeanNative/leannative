@@ -5,12 +5,12 @@ name: LeanNative iOS app
 # `tests` at once in fail-fast order; with `leancov`, stages instrumented copies of the app's packages and runs
 # its LeanCov suites; builds the Debug iOS simulator app once (from the instrumented copy, with `leancov`) and
 # checks it for Swift; runs the UI tests/journeys on a throwaway simulator, then each of `ui-runs` (another
-# device, other journeys) on a simulator of its own, checks each run's journeys (`journey-qa`, strict) and spec
-# (`journeys-spec`), generates `journey-media`, runs `after-ui`, and reports coverage (every LeanCov profile,
+# device, other journeys) on a simulator of its own, checks each Journey v2 run's trace.json and trace.md
+# artifacts, generates `journey-media`, runs `after-ui`, and reports coverage (every LeanCov profile,
 # the suites' and the simulator runs', merged); then (with `release-builds`) builds Release for simulator
-# (running `release-check` and `test-mode-check` against the Debug app already built) and unsigned Release for
-# device, from the uninstrumented tree, checked to carry no LeanCov; publishes the artifact when everything
-# passed, and preserves evidence.
+# (running `check-debug-clean`, `release-check`, and `test-mode-check` against the Debug app already built) and
+# unsigned Release for device, from the uninstrumented tree, checked to carry neither LeanCov nor LNDebugInspector;
+# publishes the artifact when everything passed, and preserves evidence.
 #
 # Running in one job avoids repeating checkout, cache restore, `lake build`, `prepare`, and the Debug simulator
 # build across separate jobs, and eliminates cross-job runner contention on a single self-hosted Mac. A
@@ -125,26 +125,13 @@ on:
           (`journeys counting typing`) to run only those
         type: string
         default: ''
-      journeys-spec:
-        description: >-
-          The app's committed living specification (a path from the repository root, e.g.
-          LeanApp/JOURNEYS_SPEC.md): the job fails unless it equals the SPEC.md the passing ui-journey run wrote
-        type: string
-        default: ''
-      journey-qa:
-        description: >-
-          Audit each simulator run's journeys with framework/native/ci/journey-qa --backend heuristic
-          --require-png (and --require-video with journey-media): every checkpoint claim against the text Vision
-          reads in its screenshot, every step against its recorded actions, and the negative control
-        type: boolean
-        default: false
       ui-runs:
         description: >-
           More simulator runs of the journeys after the first, on the same Debug build, one per line:
-          `<name> | <device type> | <journeys executable and names> | <spec path or empty>`, e.g.
-          `wide | iPad Pro 13-inch (M5) | journeys wide-window | LeanApp/JOURNEYS_SPEC_WIDE.md`. Each runs with
-          ui-before and ui-after, its evidence in <name>/, checked like the first (journey-qa, its spec) and
-          measured with leancov; journey-media publishes the first run only
+          `<name> | <device type> | <journeys executable and names>`, e.g.
+          `wide | iPad Pro 13-inch (M5) | journeys wide-window`. Each runs with
+          ui-before and ui-after, its evidence (incl. trace.json and trace.md) in <name>/, and measured with
+          leancov; journey-media publishes the first run only
         type: string
         default: ''
       leancov:
@@ -425,13 +412,12 @@ jobs:
           UI_RUNS: ${{ inputs.ui-runs }}
           UI_BEFORE: ${{ inputs.ui-before }}
           UI_AFTER: ${{ inputs.ui-after }}
-          JOURNEY_QA: ${{ inputs.journey-qa }}
           UI_PREPARED: '1'
         run: |
           set -euo pipefail
           trim() { local v="$1"; v="${v#"${v%%[![:space:]]*}"}"; printf '%s' "${v%"${v##*[![:space:]]}"}"; }
-          while IFS='|' read -r name device journeys spec; do
-            name="$(trim "$name")"; device="$(trim "$device")"; journeys="$(trim "$journeys")"; spec="$(trim "${spec:-}")"
+          while IFS='|' read -r name device journeys _unused; do
+            name="$(trim "$name")"; device="$(trim "$device")"; journeys="$(trim "$journeys")"
             [ -n "$name" ] || continue
             [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::ui-runs: run name '$name': letters, digits, '.', '_', '-'"; exit 1; }
             [ -n "$device" ] && [ -n "$journeys" ] || { echo "::error::ui-runs: '$name' needs a device type and journeys"; exit 1; }
@@ -446,22 +432,13 @@ jobs:
                 while IFS= read -r line; do export "${line?}"; done < <("$LEANNATIVE_CI/leancov" sim-env "$LEANCOV_CONFIG" "sim-$name")
               fi
               "$LEANNATIVE_CI/ui-tests"
+              test -s "$CI_RESULTS/$name/trace.json"
+              test -s "$CI_RESULTS/$name/trace.md"
               if [ -n "${LEAN_COV_FILE:-}" ] && [ ! -s "$LEAN_COV_FILE" ]; then
                 echo "::error::the instrumented app wrote no coverage to $LEAN_COV_FILE"; exit 1
               fi
             )
             echo "::endgroup::"
-            if [ "$JOURNEY_QA" = true ]; then
-              "$LEANNATIVE_CI/journey-qa" "$CI_RESULTS/$name" --backend heuristic --require-png \
-                --report "$CI_RESULTS/$name/journey-qa-report.json"
-            fi
-            if [ -n "$spec" ]; then
-              if ! diff -u "$spec" "$CI_RESULTS/$name/SPEC.md"; then
-                echo "::error file=$spec::$spec is not what the '$name' journeys did: regenerate it from a passing run's SPEC.md"
-                exit 1
-              fi
-              echo "$spec is up to date"
-            fi
           done <<< "$UI_RUNS"
 
       - name: The journeys' media
@@ -486,28 +463,14 @@ jobs:
           # shellcheck disable=SC2086 # MEDIA_ARGS are words
           "$LEANNATIVE_CI/journey-media" "$CI_RESULTS/$UI_NAME" "$MEDIA" $MEDIA_ARGS
 
-      - name: The journeys checked (journey-qa) and the spec
-        if: inputs.ui-tests && (inputs.journey-qa || inputs.journeys-spec != '')
+      - name: The journeys' trace artifacts
+        if: inputs.ui-tests && inputs.ui-journey != ''
         env:
           UI_NAME: ${{ inputs.ui-name }}
-          JOURNEY_QA: ${{ inputs.journey-qa }}
-          SPEC: ${{ inputs.journeys-spec }}
-          WITH_VIDEO: ${{ inputs.journey-media != '' }}
         run: |
           set -euo pipefail
-          if [ "$JOURNEY_QA" = true ]; then
-            video=()
-            [ "$WITH_VIDEO" = true ] && video=(--require-video)
-            "$LEANNATIVE_CI/journey-qa" "$CI_RESULTS/$UI_NAME" --backend heuristic --require-png ${video[@]+"${video[@]}"} \
-              --report "$CI_RESULTS/$UI_NAME/journey-qa-report.json"
-          fi
-          if [ -n "$SPEC" ]; then
-            if ! diff -u "$SPEC" "$CI_RESULTS/$UI_NAME/SPEC.md"; then
-              echo "::error file=$SPEC::$SPEC is not what the journeys did: regenerate it from a passing run's SPEC.md"
-              exit 1
-            fi
-            echo "$SPEC is up to date"
-          fi
+          test -s "$CI_RESULTS/$UI_NAME/trace.json"
+          test -s "$CI_RESULTS/$UI_NAME/trace.md"
 
       - name: After the UI tests
         if: inputs.ui-tests && inputs.after-ui != ''
@@ -546,6 +509,7 @@ jobs:
           P="$DERIVED_DATA/Build/Products"
           BUILD_LOG="$CI_RESULTS/Release-iossim.log" "$LEANNATIVE_CI/build-ios" Release iossim
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-iossim.log" "$P/Release-iphonesimulator/$SCHEME.app"
+          "$LEANNATIVE_CI/check-debug-clean" "$P/Release-iphonesimulator/$SCHEME.app"
           if [ -n "${LEANCOV_CONFIG:-}" ]; then
             "$LEANNATIVE_CI/leancov" check-clean "$P/Release-iphonesimulator/$SCHEME.app"
           fi
@@ -563,6 +527,7 @@ jobs:
           export DERIVED_DATA="$CI_RESULTS/DerivedData"
           BUILD_LOG="$CI_RESULTS/Release-ios.log" "$LEANNATIVE_CI/build-ios" Release ios
           "$LEANNATIVE_CI/check-no-swift" "$CI_RESULTS/Release-ios.log" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
+          "$LEANNATIVE_CI/check-debug-clean" "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
           if [ -n "${LEANCOV_CONFIG:-}" ]; then
             "$LEANNATIVE_CI/leancov" check-clean "$DERIVED_DATA/Build/Products/Release-iphoneos/$SCHEME.app"
           fi

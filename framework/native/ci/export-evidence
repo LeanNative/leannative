@@ -17,7 +17,8 @@ device.json, run.json, <name>.mp4 (optional) and, when the tests write them, a s
   evidence.json             the manifest (schema "leannative.ui-evidence/1"), below
 
 A journeys run (ui-tests with UI_JOURNEY) has one XCTest, LNDriver/testDrive, and <run>/journeys.json, the
-journeys' own results: the manifest's "journeys" lists them (name, result, seconds, the screenshots each took,
+journeys' own results (plus optional Journey v2 trace.json and trace.md, hashed into artifacts_sha256 when
+present): the manifest's "journeys" lists them (name, result, seconds, the screenshots each took,
 and a failed one's message), and a run whose test passed while a journey failed is "contradictory".
 
 What is checked, and how a run that did not pass is recorded:
@@ -473,6 +474,9 @@ def export(run_dir, out, args, now=None):
         artifacts["app_metadata"] = digest(args.app_metadata)
     if journeys is not None:
         artifacts["journeys.json"] = digest(run_dir / "journeys.json")
+    for trace_name in ("trace.json", "trace.md"):
+        if (run_dir / trace_name).is_file():
+            artifacts[trace_name] = digest(run_dir / trace_name)
     evidence = {
         "schema": SCHEMA,
         "run": {"name": name, "scheme": run.get("scheme"), "platform": run.get("platform"),

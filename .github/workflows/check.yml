@@ -4,9 +4,9 @@ name: check
 # `check`, one sequential job: checkout and the Lean build once; `make check` (the framework's build, proof and
 # axiom gate, protocol harness, unit suites); then each example's Debug simulator build, once, checked for Swift
 # (and for the frameworks its manifest's `uses` decides), and reused by its UI tests and journeys on a throwaway
-# simulator. Journeys run there only: each example's run is audited by journey-qa, strict (the heuristic backend,
-# Vision OCR over the PNGs, --require-png, never --allow-unjudged), and the SPEC.md its passing run writes must be
-# the committed JOURNEYS_SPEC.md. Then native-demo for Mac Catalyst, and the media leannative.com publishes
+# simulator. Journeys run there only (Journey v2, Hybrid H): each passing run writes journeys.json, trace.json,
+# and trace.md (deterministic rendered trace with non-vacuity checks and audited rowKey entries — zero OCR or
+# untrusted prose specs). Then native-demo for Mac Catalyst, and the media leannative.com publishes
 # (journey-media-<example>).
 #
 # `ui-catalyst`: native-demo's UI tests under Mac Catalyst. It cannot join `check`: it clicks, scrolls and types
@@ -101,10 +101,8 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       # native-demo: one Debug simulator build, reused by its UI tests (the framework's XCTest kit against real
-      # controls) and its journeys, each on a throwaway simulator. Each example's journeys are checked the same way:
-      # journey-qa judges each English claim against the text Vision OCR reads in its own screenshot, or its step's
-      # actions, none left unjudged; the SPEC.md the passing run writes must be the committed JOURNEYS_SPEC.md
-      # (regenerate one by copying a passing run's, or with UI_JOURNEY="… journeys --spec-out <path>")
+      # controls) and its journeys, each on a throwaway simulator. Each example's Journey v2 run writes
+      # journeys.json, trace.json, and trace.md only when every journey passes and clears RunTrace.validate.
       - name: "native-demo: the simulator build, Debug"
         env:
           APP_DIR: examples/native-demo
@@ -124,7 +122,7 @@ jobs:
         run: |
           UI_OUT="$RUNNER_TEMP/native-demo/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" UI_PREPARED=1 \
             DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" framework/native/ci/ui-tests
-      - name: "native-demo: journeys on a simulator (Lean on the host, the kit's driver in the app), their claims and spec"
+      - name: "native-demo: journeys on a simulator (Journey v2, the kit's driver in the app) and trace artifacts"
         env:
           APP_DIR: examples/native-demo
           APP_ROOT: NativeDemo
@@ -136,9 +134,8 @@ jobs:
             UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
           test -s "$out/screenshots/journey-widgets.png"
           test -s "$out/screenshots/journey-widgets-dark.png"
-          python3 -I framework/native/ci/journey-qa "$out" --backend heuristic --require-png --report "$out/journey-qa.json"
-          diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$out/SPEC.md" \
-            || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
+          test -s "$out/trace.json"
+          test -s "$out/trace.md"
       - name: "native-demo: evidence"
         if: always()
         run: |
@@ -180,8 +177,8 @@ jobs:
       # both), then the journeys on a throwaway simulator with a recording, made into journey-media-<example>.
       # simple's Debug app is built from a LeanCov-instrumented copy (examples/simple/leancov.toml, as ios-app.yml's
       # `leancov` input does it), so its journeys' run is a coverage profile; its Release build, from the
-      # uninstrumented tree, must hold no LeanCov.
-      - name: "simple and bluetooth-auth: simulator builds, journeys, their claims and specs, and media"
+      # uninstrumented tree, must hold neither LeanCov nor the Debug-only LNDebugInspector.
+      - name: "simple and bluetooth-auth: simulator builds, journeys, trace artifacts, and media"
         run: |
           set -euo pipefail
           LEANCOV_ROOT="$(framework/native/ci/install-leancov v0.6.0)"
@@ -202,7 +199,7 @@ jobs:
             echo "::group::$name"
             cov=()
             if [ "$name" = simple ]; then
-              # the instrumented copy builds the app; the journeys and the spec stay the clean tree's
+              # the instrumented copy builds the app; the journeys stay the clean tree's
               while IFS= read -r line; do export "${line?}"; done \
                 < <(python3 -I framework/native/ci/leancov env "$APP_DIR/leancov.toml" "$APP_DIR")
               env APP_DIR="$LEANCOV_APP" IOS_DIR="$PWD/examples/$name/ios" OUT="$d/leancov-ios" \
@@ -218,10 +215,8 @@ jobs:
             framework/native/ci/check-frameworks $frameworks "$app"
             env ${cov[@]+"${cov[@]}"} UI_OUT="$d/journeys" UI_NAME=journey UI_PREPARED=1 DERIVED_DATA="$d/dd" \
               UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
-            python3 -I framework/native/ci/journey-qa "$d/journeys" --backend heuristic --require-png \
-              --report "$d/journeys/journey-qa.json"
-            diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$d/journeys/SPEC.md" \
-              || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
+            test -s "$d/journeys/trace.json"
+            test -s "$d/journeys/trace.md"
             python3 -I framework/native/ci/export-evidence "$d/journeys" "$d/evidence" --require-passed
             python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" \
               --video "videos/$name.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$name"
@@ -230,6 +225,7 @@ jobs:
               CI_RESULTS="$d" python3 -I framework/native/ci/leancov report "$APP_DIR/leancov.toml"
               DERIVED_DATA="$d/dd" BUILD_LOG="$d/Release-iossim.log" framework/native/ci/build-ios Release iossim
               python3 -I framework/native/ci/leancov check-clean "$d/dd/Build/Products/Release-iphonesimulator/$SCHEME.app"
+              framework/native/ci/check-debug-clean "$d/dd/Build/Products/Release-iphonesimulator/$SCHEME.app"
             fi
             echo "::endgroup::"
           done

@@ -5,10 +5,10 @@ def suites : List String :=
   , "clients-test"
   , "effect-scope-test"
   , "manifest-test"
-  , "regex-test"
   , "html-test"
   , "native-runtime-test"
-  , "english-journey-test" ]
+  , "journey-v2-test"
+  , "app-abstraction-test" ]
 
 def main : IO UInt32 := do
   let binDir := (← IO.appPath).parent.getD (System.FilePath.mk ".lake/build/bin")
