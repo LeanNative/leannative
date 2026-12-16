@@ -41,6 +41,7 @@ theorem Html.Sat.of_forall {P : Msg → Prop} (hP : ∀ m, P m) : ∀ h : Html M
   | .share l t f => .share l t f
   | .link l u => .link l u
   | .page p => .page p
+  | .document d r f => .document d r f fun _ => hP _
   | .empty t i m cs => .empty t i m cs fun c _ => Html.Sat.of_forall hP c
   | .disclosure t e f cs => .disclosure t e f cs (fun _ => hP _) fun c _ => Html.Sat.of_forall hP c
   | .stepper l v lo hi f d => .stepper l v lo hi f d fun _ => hP _

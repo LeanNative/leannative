@@ -31,6 +31,7 @@ inductive Wire where
   | share (label text : String) (file : Bool := false)
   | link (label url : String)
   | page (path : String)
+  | document (doc : String) (remote : Bool)
   | empty (title icon message : String) (children : List Wire)
   | disclosure (title : String) (expanded : Bool) (children : List Wire)
   | stepper (label : String) (value lo hi : Nat) (detail : String := "")
@@ -67,7 +68,7 @@ def children : Wire → List Wire
   | .qr .. => []
   | .share .. => []
   | .link .. => []
-  | .page .. => []
+  | .page .. | .document .. => []
   | .empty _ _ _ cs => cs
   | .disclosure _ _ cs => cs
   | .stepper .. => []
@@ -85,6 +86,7 @@ def accepts : Wire → Event → Bool
   | .field _ _ s, .submit => s
   | .toggle .., .toggle _ => true
   | .input .., .input _ => true
+  | .document .., .input _ => true
   | .input _ _ _ _ s, .submit => s
   | .screen _ b _ _ _ _, .dismiss => b
   | .screen _ _ _ r _ _, .click => r
