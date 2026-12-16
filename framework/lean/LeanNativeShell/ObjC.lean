@@ -37,10 +37,10 @@ partial def Stmt.lines (ind : Nat) : Stmt → List String
 def b (head : String) (body : List Stmt) (close : String := "}") : Stmt := .blk [(head, body)] close
 
 /-- `if (c) {` … `} else if (c') {` … `} else {` … `}` from the conditions and bodies, in order; a last
-pair with the condition `""` is the `else`. -/
+pair with the condition `""` is the `else`, and a plain block when there is nothing before it. -/
 def ifChain (indent : String := "") (arms : List (String × List Stmt)) : Stmt :=
   let heads := arms.zipIdx.map fun ((c, body), i) =>
-    let h := if c.isEmpty then "} else {" else if i == 0 then s!"{indent}if ({c}) \{" else s!"} else if ({c}) \{"
+    let h := if c.isEmpty then (if i == 0 then indent ++ "{" else "} else {") else if i == 0 then s!"{indent}if ({c}) \{" else s!"} else if ({c}) \{"
     (h, body)
   .blk heads
 
