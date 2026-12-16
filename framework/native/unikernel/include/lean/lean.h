@@ -321,6 +321,9 @@ static inline LEAN_ALWAYS_INLINE lean_obj_res lean_array_get_size(b_lean_obj_arg
 static inline LEAN_ALWAYS_INLINE b_lean_obj_res lean_array_uget_borrowed(b_lean_obj_arg a, size_t i) {
     return ((const lean_array_object *)a)->m_data[i];
 }
+static inline LEAN_ALWAYS_INLINE b_lean_obj_res lean_array_fget_borrowed(b_lean_obj_arg a, b_lean_obj_arg i) {
+    return ((const lean_array_object *)a)->m_data[lean_unbox(i)];
+}
 static inline LEAN_ALWAYS_INLINE void lean_array_set_size(u_lean_obj_arg a, size_t sz) {
     lean_to_array(a)->m_size = sz;
 }
@@ -574,6 +577,9 @@ static inline LEAN_ALWAYS_INLINE uint16_t lean_uint32_to_uint16(uint32_t a) { re
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint32_to_uint64(uint32_t a) { return (uint64_t)a; }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_add(uint32_t a, uint32_t b) { return a + b; }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_sub(uint32_t a, uint32_t b) { return a - b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_mul(uint32_t a, uint32_t b) { return a * b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_div(uint32_t a, uint32_t b) { return b == 0u ? 0u : a / b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_mod(uint32_t a, uint32_t b) { return b == 0u ? a : a % b; }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_land(uint32_t a, uint32_t b) { return a & b; }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_lor(uint32_t a, uint32_t b) { return a | b; }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_xor(uint32_t a, uint32_t b) { return a ^ b; }
@@ -599,6 +605,9 @@ static inline LEAN_ALWAYS_INLINE uint8_t lean_uint64_to_uint8(uint64_t a) { retu
 static inline LEAN_ALWAYS_INLINE uint16_t lean_uint64_to_uint16(uint64_t a) { return (uint16_t)a; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_add(uint64_t a, uint64_t b) { return a + b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_sub(uint64_t a, uint64_t b) { return a - b; }
+static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_mul(uint64_t a, uint64_t b) { return a * b; }
+static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_div(uint64_t a, uint64_t b) { return b == 0u ? 0u : a / b; }
+static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_mod(uint64_t a, uint64_t b) { return b == 0u ? a : a % b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_land(uint64_t a, uint64_t b) { return a & b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_lor(uint64_t a, uint64_t b) { return a | b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_xor(uint64_t a, uint64_t b) { return a ^ b; }
@@ -632,11 +641,17 @@ static inline LEAN_ALWAYS_INLINE lean_obj_res lean_io_result_mk_ok(lean_obj_arg 
 static inline LEAN_ALWAYS_INLINE bool lean_io_result_is_error(b_lean_obj_arg r) {
     return lean_ptr_tag(r) == 1;
 }
+static inline LEAN_ALWAYS_INLINE bool lean_io_result_is_ok(b_lean_obj_arg r) {
+    return lean_ptr_tag(r) == 0;
+}
+static inline LEAN_ALWAYS_INLINE b_lean_obj_res lean_io_result_get_value(b_lean_obj_arg r) {
+    return lean_ctor_get(r, 0);
+}
 static inline LEAN_ALWAYS_INLINE lean_obj_res lean_st_mk_ref(lean_obj_arg v) {
     lean_ref_object * r = (lean_ref_object *)ln_uk_alloc_bytes(sizeof(lean_ref_object));
     lean_set_st_header((lean_object *)r, LEAN_REF_TAG, 0);
     r->m_value = v;
-    return lean_io_result_mk_ok((lean_object *)r);
+    return (lean_object *)r;
 }
 static inline LEAN_ALWAYS_INLINE lean_obj_res lean_st_ref_get(b_lean_obj_arg r) {
     lean_object * val = ((lean_ref_object *)r)->m_value;
