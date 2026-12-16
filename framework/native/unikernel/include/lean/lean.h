@@ -16,14 +16,18 @@ extern "C" {
 #endif
 
 #define LEAN_EXPORT __attribute__((visibility("hidden")))
-#define LEAN_ALWAYS_INLINE __attribute__((always_inline))
-#ifdef __aarch64__
+#if defined(__aarch64__)
+#define LEAN_NO_SIMD_ATTR __attribute__((target("+nofp+nosimd")))
 #define LEAN_SECRET_FN_ATTR __attribute__((zero_call_used_regs("used"), target("+nofp+nosimd")))
-#define LEAN_CT_INLINE static inline __attribute__((always_inline, target("+nofp+nosimd")))
+#elif defined(__x86_64__)
+#define LEAN_NO_SIMD_ATTR __attribute__((target("no-sse,no-mmx")))
+#define LEAN_SECRET_FN_ATTR __attribute__((zero_call_used_regs("used"), target("no-sse,no-mmx")))
 #else
-#define LEAN_SECRET_FN_ATTR __attribute__((zero_call_used_regs("used")))
-#define LEAN_CT_INLINE static inline __attribute__((always_inline))
+#define LEAN_NO_SIMD_ATTR
+#define LEAN_SECRET_FN_ATTR
 #endif
+#define LEAN_ALWAYS_INLINE __attribute__((always_inline)) LEAN_NO_SIMD_ATTR
+#define LEAN_CT_INLINE static inline LEAN_ALWAYS_INLINE
 #define LEAN_LIKELY(x)   (__builtin_expect(!!(x), 1))
 #define LEAN_UNLIKELY(x) (__builtin_expect(!!(x), 0))
 #define LEAN_MAX_CTOR_TAG 243
@@ -34,6 +38,7 @@ extern "C" {
 #define LEAN_STRING_TAG   249
 #define LEAN_REF_TAG      251
 #define LEAN_EXTERNAL_TAG 254
+#define LEAN_SECRET_BUF_TAG 254u
 
 #define LEAN_MAX_SMALL_OBJECT_SIZE 4096u
 #define LEAN_LINEAR_MARK_MASK      0x80u
@@ -51,7 +56,13 @@ typedef lean_object * u_lean_obj_arg;
 typedef lean_object * lean_obj_res;
 typedef lean_object * b_lean_obj_res;
 
-typedef uint64_t lean_stack_word_t;
+#if defined(__GNUC__) || defined(__clang__)
+#define LEAN_MAY_ALIAS __attribute__((__may_alias__))
+#else
+#define LEAN_MAY_ALIAS
+#endif
+
+typedef uint64_t LEAN_MAY_ALIAS lean_stack_word_t;
 
 #define LEAN_STACK_CTOR_WORDS(num_ptr_words, scalar_sz) \
     (((sizeof(void*) * (size_t)(num_ptr_words) + (size_t)(scalar_sz)) + 7u) / 8u)
@@ -59,11 +70,19 @@ typedef uint64_t lean_stack_word_t;
 #define LEAN_STACK_CTOR(name, num_ptr_words, scalar_sz) \
     struct { lean_object m_header; lean_stack_word_t m_data[LEAN_STACK_CTOR_WORDS(num_ptr_words, scalar_sz)]; } name
 
-LEAN_CT_INLINE lean_object * lean_init_stack_ctor(lean_object * o, size_t total_sz, unsigned tag, unsigned num_objs) {
+LEAN_CT_INLINE void lean_set_non_heap_header(lean_object * o, size_t sz, unsigned tag, unsigned other) {
     o->m_rc = 0;
-    o->m_cs_sz = (unsigned)total_sz;
-    o->m_other = num_objs;
+    o->m_cs_sz = (unsigned)sz;
+    o->m_other = other;
     o->m_tag = tag;
+}
+
+LEAN_CT_INLINE void lean_set_non_heap_header_for_big(lean_object * o, unsigned tag, unsigned other) {
+    lean_set_non_heap_header(o, 1u, tag, other);
+}
+
+LEAN_CT_INLINE lean_object * lean_init_stack_ctor(lean_object * o, size_t total_sz, unsigned tag, unsigned num_objs) {
+    lean_set_non_heap_header(o, total_sz, tag, num_objs);
     return o;
 }
 
@@ -188,6 +207,9 @@ lean_object * lean_mark_persistent(lean_object * o);
 void          lean_internal_panic(const char * msg) __attribute__((noreturn));
 void          lean_internal_panic_out_of_memory(void) __attribute__((noreturn));
 
+static inline LEAN_ALWAYS_INLINE void lean_free_small_object(lean_object * o) {
+    lean_del_object(o);
+}
 static inline LEAN_ALWAYS_INLINE void lean_inc_ref(lean_object * o) {
     if (LEAN_LIKELY(o->m_rc > 0)) o->m_rc++;
 }
@@ -200,10 +222,6 @@ static inline LEAN_ALWAYS_INLINE void lean_dec_ref(lean_object * o) {
     } else if (o->m_rc == 1) {
         lean_dec_ref_cold(o);
     }
-}
-static inline LEAN_ALWAYS_INLINE void lean_dec_ref_known(lean_object * o, unsigned n_objs) {
-    (void)n_objs;
-    lean_dec_ref(o);
 }
 static inline LEAN_ALWAYS_INLINE void lean_inc(lean_object * o) {
     if (!lean_is_scalar(o)) lean_inc_ref(o);
@@ -233,6 +251,27 @@ static inline LEAN_ALWAYS_INLINE void lean_ctor_set(b_lean_obj_arg o, unsigned i
 }
 static inline LEAN_ALWAYS_INLINE void lean_ctor_set_tag(b_lean_obj_arg o, uint8_t new_tag) {
     o->m_tag = new_tag;
+}
+static inline LEAN_ALWAYS_INLINE void lean_ctor_release(b_lean_obj_arg o, unsigned i) {
+    lean_object ** objs = lean_ctor_obj_cptr(o);
+    lean_dec(objs[i]);
+    objs[i] = lean_box(0);
+}
+static inline LEAN_ALWAYS_INLINE void lean_dec_ref_known(lean_object * o, unsigned objs) {
+    if (lean_is_exclusive(o)) {
+        for (unsigned i = 0u; i < objs; i++) {
+            lean_dec(lean_ctor_get(o, i));
+        }
+        lean_del_object(o);
+    } else {
+        lean_dec_ref(o);
+    }
+}
+static inline LEAN_ALWAYS_INLINE uint8_t lean_strict_or(uint8_t b1, uint8_t b2) {
+    return b1 || b2;
+}
+static inline LEAN_ALWAYS_INLINE uint8_t lean_strict_and(uint8_t b1, uint8_t b2) {
+    return b1 && b2;
 }
 static inline LEAN_ALWAYS_INLINE uint8_t lean_ctor_get_uint8(b_lean_obj_arg o, unsigned off) {
     return *((const uint8_t *)lean_ctor_obj_cptr(o) + off);
@@ -426,6 +465,7 @@ lean_obj_res lean_string_to_utf8(b_lean_obj_arg s);
 uint8_t      lean_string_validate_utf8(b_lean_obj_arg a);
 lean_obj_res lean_string_from_utf8_unchecked(lean_obj_arg a);
 uint8_t      lean_string_dec_eq(b_lean_obj_arg s1, b_lean_obj_arg s2);
+uint8_t      lean_string_memcmp(b_lean_obj_arg s1, b_lean_obj_arg s2, b_lean_obj_arg lstart, b_lean_obj_arg rstart, b_lean_obj_arg len);
 
 static inline LEAN_ALWAYS_INLINE const char * lean_string_cstr(b_lean_obj_arg o) {
     return ((const lean_string_object *)o)->m_data;
@@ -688,8 +728,7 @@ LEAN_CT_INLINE uint64_t lean_ct_barrier_u64(uint64_t x) {
 
 LEAN_CT_INLINE void lean_memzero_explicit(void * ptr, size_t len) {
     if (len > 0u) {
-        volatile uint8_t * p = (volatile uint8_t *)ptr;
-        for (size_t i = 0u; i < len; i++) p[i] = 0u;
+        __builtin_memset(ptr, 0, len);
         __asm__ __volatile__("" : : "r"(ptr) : "memory");
     }
 }
@@ -702,15 +741,24 @@ LEAN_CT_INLINE void lean_wipe_free_ctor(lean_object * o, unsigned num_objs, unsi
     }
     size_t payload_sz = sizeof(void *) * (size_t)num_objs + (size_t)scalar_sz;
     lean_memzero_explicit((uint8_t *)o + sizeof(lean_ctor_object), payload_sz);
-    ln_uk_free_bytes((void *)o, sizeof(lean_object) + payload_sz);
+    lean_free_small_object(o);
 }
 
 LEAN_CT_INLINE void lean_wipe_release_ctor(lean_object * o, unsigned num_objs, unsigned scalar_sz) {
     if (!lean_is_scalar(o)) {
-        if (o->m_rc == 1) lean_wipe_free_ctor(o, num_objs, scalar_sz);
+        if (lean_is_exclusive(o)) lean_wipe_free_ctor(o, num_objs, scalar_sz);
         else lean_dec_ref(o);
     }
 }
+
+LEAN_EXPORT void lean_scrub_stack(size_t bytes);
+
+LEAN_EXPORT lean_obj_res lean_secret_buf_alloc(size_t cap);
+LEAN_EXPORT size_t lean_secret_buf_size(b_lean_obj_arg b);
+LEAN_EXPORT uint8_t lean_secret_buf_uget(b_lean_obj_arg b, size_t i);
+LEAN_EXPORT lean_obj_res lean_secret_buf_uset(lean_obj_arg b, size_t i, uint8_t v);
+LEAN_EXPORT uint64_t lean_secret_buf_ct_eq(b_lean_obj_arg a, b_lean_obj_arg b);
+LEAN_EXPORT lean_obj_res lean_secret_buf_wipe(lean_obj_arg b);
 
 static inline uint8_t lean_uint8_once(uint8_t * slot, lean_once_cell_t * cell, uint8_t (*init)(void)) {
     if (!cell->state) {

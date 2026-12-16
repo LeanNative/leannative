@@ -133,9 +133,13 @@ static void ln_track_free(size_t sz) {
 
 void lean_internal_panic(const char * msg) {
     (void)msg;
-    /* Trigger intentional undef instruction / halt cleanly; caught by EL2 guard if ever reached */
+    /* Halt cleanly; caught by EL2 guard on AArch64 if ever reached */
     for (;;) {
+#if defined(__aarch64__)
         __asm__ __volatile__("wfe" ::: "memory");
+#elif defined(__x86_64__)
+        __asm__ __volatile__("pause" ::: "memory");
+#endif
     }
 }
 
@@ -285,10 +289,20 @@ static void push_dec_child(lean_object * child, lean_object ** wl, unsigned * wl
     }
 }
 
+typedef struct {
+    lean_object m_header;
+    size_t      m_cap;
+    uint8_t     m_data[];
+} lean_secret_buf_object;
+
 /* Shell-only free used by Lean 4.35 Perceus reset-reuse when reuse misses:
  * children have already been moved/handled by generated C. */
 void lean_del_object(lean_object * o) {
     if (!o || lean_is_scalar(o)) return;
+    if (o->m_tag == LEAN_SECRET_BUF_TAG) {
+        lean_secret_buf_object * sb = (lean_secret_buf_object *)o;
+        lean_memzero_explicit(sb->m_data, sb->m_cap);
+    }
     size_t fsz = lean_object_alloc_size(o);
     if (o->m_tag == LEAN_ARRAY_TAG && fsz == 0u) {
         lean_array_object * ar = (lean_array_object *)o;
@@ -335,9 +349,74 @@ void lean_dec_ref_cold(lean_object * root) {
         } else if (tag == LEAN_REF_TAG) {
             push_dec_child(((lean_ref_object *)o)->m_value, wl, &top, 256u);
             fsz = sizeof(lean_ref_object);
+        } else if (tag == LEAN_SECRET_BUF_TAG) {
+            lean_secret_buf_object * sb = (lean_secret_buf_object *)o;
+            lean_memzero_explicit(sb->m_data, sb->m_cap);
+            fsz = (o->m_cs_sz != 0u) ? (size_t)o->m_cs_sz : 0u;
         }
         ln_uk_free_bytes(o, fsz);
     }
+}
+
+/* ============================================================================
+ * Layer 3 (@[secret]): Explicit Stack Scrub & Fixed-Capacity SecretBuffer
+ * ============================================================================ */
+
+LEAN_NO_SIMD_ATTR void lean_scrub_stack(size_t bytes) {
+    volatile uint64_t scrub_words[128];
+    size_t nw = (bytes + sizeof(uint64_t) - 1u) / sizeof(uint64_t);
+    if (nw > 128u) nw = 128u;
+    for (size_t i = 128u - nw; i < 128u; i++) {
+        scrub_words[i] = 0ULL;
+    }
+    __asm__ __volatile__("" : : "r"(scrub_words) : "memory");
+}
+
+LEAN_NO_SIMD_ATTR lean_obj_res lean_secret_buf_alloc(size_t cap) {
+    size_t sz = sizeof(lean_secret_buf_object) + cap;
+    lean_secret_buf_object * sb = (lean_secret_buf_object *)ln_uk_alloc_bytes(sz);
+    sb->m_header.m_rc = 1;
+    sb->m_header.m_cs_sz = (sz <= 65535u) ? (unsigned)sz : 0u;
+    sb->m_header.m_other = 0u;
+    sb->m_header.m_tag = LEAN_SECRET_BUF_TAG;
+    sb->m_cap = cap;
+    lean_memzero_explicit(sb->m_data, cap);
+    return (lean_object *)sb;
+}
+
+LEAN_NO_SIMD_ATTR size_t lean_secret_buf_size(b_lean_obj_arg b) {
+    return ((const lean_secret_buf_object *)b)->m_cap;
+}
+
+LEAN_NO_SIMD_ATTR uint8_t lean_secret_buf_uget(b_lean_obj_arg b, size_t i) {
+    const lean_secret_buf_object * sb = (const lean_secret_buf_object *)b;
+    return (i < sb->m_cap) ? sb->m_data[i] : 0u;
+}
+
+LEAN_NO_SIMD_ATTR lean_obj_res lean_secret_buf_uset(lean_obj_arg b, size_t i, uint8_t v) {
+    lean_secret_buf_object * sb = (lean_secret_buf_object *)b;
+    if (i < sb->m_cap) {
+        sb->m_data[i] = v;
+    }
+    return b;
+}
+
+LEAN_SECRET_FN_ATTR uint64_t lean_secret_buf_ct_eq(b_lean_obj_arg a, b_lean_obj_arg b) {
+    const lean_secret_buf_object * sa = (const lean_secret_buf_object *)a;
+    const lean_secret_buf_object * sb = (const lean_secret_buf_object *)b;
+    if (sa->m_cap != sb->m_cap) return 0ULL;
+    uint64_t diff = 0ULL;
+    for (size_t i = 0u; i < sa->m_cap; i++) {
+        diff |= (uint64_t)(sa->m_data[i] ^ sb->m_data[i]);
+    }
+    uint64_t d = lean_ct_barrier_u64(diff);
+    return (((d | (0ULL - d)) >> 63) ^ 1ULL);
+}
+
+LEAN_NO_SIMD_ATTR lean_obj_res lean_secret_buf_wipe(lean_obj_arg b) {
+    lean_secret_buf_object * sb = (lean_secret_buf_object *)b;
+    lean_memzero_explicit(sb->m_data, sb->m_cap);
+    return b;
 }
 
 lean_object * lean_mark_persistent(lean_object * o) {
@@ -1187,11 +1266,31 @@ lean_object * lp_leannative_LeanNativeShell_compilePolicy(lean_object * m) {
 lean_object * l_Bool_repr___redArg(uint8_t b) {
     return lean_mk_string(b ? "true" : "false");
 }
+uint8_t lean_string_memcmp(b_lean_obj_arg s1, b_lean_obj_arg s2, b_lean_obj_arg lstart, b_lean_obj_arg rstart, b_lean_obj_arg len) {
+    size_t l = lean_unbox(lstart);
+    size_t r = lean_unbox(rstart);
+    size_t n = lean_unbox(len);
+    size_t b1 = lean_string_byte_size(s1);
+    size_t b2 = lean_string_byte_size(s2);
+    if (l > b1 || r > b2 || n > b1 - l || n > b2 - r) return 0u;
+    const char * p1 = lean_string_cstr(s1) + l;
+    const char * p2 = lean_string_cstr(s2) + r;
+    for (size_t i = 0u; i < n; i++) {
+        if (p1[i] != p2[i]) return 0u;
+    }
+    return 1u;
+}
 uint32_t l_Char_ofNat(b_lean_obj_arg n) {
     uint32_t cp = (uint32_t)lean_unbox(n);
     if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0u;
     return cp;
 }
+uint8_t l_instDecidableEqUInt8(uint8_t a, uint8_t b) { return a == b; }
+uint8_t l_instDecidableEqUInt16(uint16_t a, uint16_t b) { return a == b; }
+uint8_t l_instDecidableEqUInt32(uint32_t a, uint32_t b) { return a == b; }
+uint8_t l_instDecidableEqUInt64(uint64_t a, uint64_t b) { return a == b; }
+uint8_t l_instDecidableEqUSize(size_t a, size_t b) { return a == b; }
+uint8_t l_instDecidableEqString(b_lean_obj_arg a, b_lean_obj_arg b) { return lean_string_dec_eq(a, b); }
 lean_object * l_String_quote(lean_object * s) {
     return s;
 }
