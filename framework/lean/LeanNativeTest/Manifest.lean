@@ -204,6 +204,19 @@ def main : IO UInt32 := do
   let plain := caps (some ["http.request", "open"])
   check "neither auth nor keychain: no LocalAuthentication, and none of its contexts" (!plain.contains "LocalAuthentication"
     && !plain.contains "LAContext" && !plain.contains "kSecUseAuthenticationContext")
+  -- an app that keeps working with its window closed: the AppKit bundle, two scenes allowed, and the shell's part
+  let bar : Manifest := { base with mac := .catalyst, menuBar := true, uses := ["mac.*"] }
+  let bp := bar.project paths
+  check "menuBar: the bundle is a Mac target of its own, in the app's PlugIns and only in its Mac build" (
+    is bp ["targets", "LNMenuBar", "platform"] "macOS"
+    && (at? bp ["targets", "App", "dependencies"]).map (·.compress) == some "[{\"codeSign\":true,\"copy\":{\"destination\":\"plugins\"},\"embed\":true,\"link\":false,\"platformFilter\":\"macOS\",\"target\":\"LNMenuBar\"}]")
+  check "menuBar: the window can be closed and opened" (is bp ["targets", "App", "info", "properties", "UIApplicationSceneManifest", "UIApplicationSupportsMultipleScenes"] (toJson true))
+  check "no menuBar: no such target, and one scene" (at? (base.project paths) ["targets", "LNMenuBar"] == none
+    && is (base.project paths) ["targets", "App", "info", "properties", "UIApplicationSceneManifest", "UIApplicationSupportsMultipleScenes"] (toJson false))
+  refused "mac.* without menuBar" { base with mac := .catalyst, uses := ["mac.*"] } "menuBar := true"
+  refused "menuBar in an app with no Mac build" { base with menuBar := true } "mac := .catalyst"
+  check "mac.*: LNMac and ServiceManagement only in an app that uses it" ((caps (some ["mac.*"])).contains "SMAppService"
+    && !(caps (some ["open"])).contains "LNMac" && !(caps (some ["open"])).contains "ServiceManagement")
   -- an item behind the person's presence: the access control and its marker, made by `add` and `protect`
   let between (text first last : String) : String := (((text.splitOn first).getD 1 "").splitOn last).headD ""
   let row (name : String) : String := between http s!"[name isEqualToString:@\"{name}\"]" "} else if"
