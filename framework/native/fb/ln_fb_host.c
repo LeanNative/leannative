@@ -560,6 +560,7 @@ typedef struct {
     ln_fb_json_node_t *json_nodes;
     char *str_arena;
     ln_ttf_scratch_t *ttf_scratch;
+    void *glyph_cache;
 
     bool booted;
     bool started;
@@ -585,6 +586,7 @@ static void fb_host_free(fb_host_t *h) {
     free(h->json_nodes);
     free(h->str_arena);
     free(h->ttf_scratch);
+    free(h->glyph_cache);
     free(h->view_json);
     free(h->prev_pixels);
     memset(h, 0, sizeof(*h));
@@ -648,8 +650,9 @@ static int fb_host_init(fb_host_t *h) {
     h->json_nodes = (ln_fb_json_node_t *)calloc(LN_FB_MAX_JSON_NODES, sizeof(ln_fb_json_node_t));
     h->str_arena = (char *)calloc(FB_HOST_STR_ARENA_CAP, 1);
     h->ttf_scratch = (ln_ttf_scratch_t *)calloc(1, sizeof(ln_ttf_scratch_t));
+    h->glyph_cache = calloc(1u, 1024u * 1024u);
     if (!h->fb || !h->owner || !h->glyphs || !h->nodes ||
-        !h->json_nodes || !h->str_arena || !h->ttf_scratch) {
+        !h->json_nodes || !h->str_arena || !h->ttf_scratch || !h->glyph_cache) {
         fprintf(stderr, "fb-shell: out of memory allocating framebuffer buffers\n");
         fb_host_free(h);
         return -1;
@@ -664,6 +667,7 @@ static int fb_host_init(fb_host_t *h) {
         fb_host_free(h);
         return -1;
     }
+    ln_fb_set_glyph_cache(&h->ctx, h->glyph_cache, 1024u * 1024u);
     return 0;
 }
 

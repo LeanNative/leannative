@@ -214,6 +214,11 @@ typedef struct {
   int nav_bar_bottom_px;
   int tab_bar_top_px;
 
+  void *glyph_cache_mem;
+  size_t glyph_cache_bytes;
+  uint32_t glyph_cache_hits;
+  uint32_t glyph_cache_misses;
+
   char last_error[128];
 } ln_fb_ctx_t;
 
@@ -244,6 +249,15 @@ void ln_fb_set_focus(ln_fb_ctx_t *ctx, const int *path, int path_len);
 
 /* Track open picker modal wire path (pass path == NULL or path_len <= 0 to close). */
 void ln_fb_set_picker_open(ln_fb_ctx_t *ctx, const int *path, int path_len);
+
+/* Attach an optional caller-owned glyph bitmap cache (zero malloc).
+ * Passing mem == NULL or bytes < 16384 disables caching and falls back to direct rasterization.
+ * Preserved across ln_fb_render_wire_json / ln_fb_render_last / ln_fb_set_scroll calls.
+ */
+void ln_fb_set_glyph_cache(ln_fb_ctx_t *ctx, void *mem, size_t bytes);
+
+/* Read cumulative glyph cache hit/miss counters. */
+void ln_fb_glyph_cache_stats(const ln_fb_ctx_t *ctx, uint32_t *out_hits, uint32_t *out_misses);
 
 /* Parse Wire JSON (`Html.toWire` JSON) and render a complete frame in one pass.
  * Returns 0 on success, -1 on parse/render error (see ctx->last_error).

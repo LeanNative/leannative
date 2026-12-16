@@ -29,7 +29,24 @@ static float ln_sqrtf(float x) {
 
 static void ln_zero(void *p, size_t n) {
   uint8_t *b = (uint8_t *)p;
-  for (size_t i = 0; i < n; i++) b[i] = 0;
+  while (n > 0u && (((uintptr_t)b & 7u) != 0u)) {
+    *b++ = 0u;
+    n--;
+  }
+  if (n >= 8u) {
+    uint64_t *w = (uint64_t *)b;
+    size_t q = n >> 3;
+    for (size_t i = 0; i < q; i++) w[i] = 0ULL;
+    b += q << 3;
+    n &= 7u;
+  }
+  for (size_t i = 0; i < n; i++) b[i] = 0u;
+}
+
+static inline uint32_t ln_float_bits(float f) {
+  union { float f; uint32_t u; } v;
+  v.f = f;
+  return v.u;
 }
 
 static int ln_strlen(const char *s) {
@@ -695,6 +712,27 @@ static void fill_rect(ln_fb_ctx_t *ctx, int x, int y, int w, int h,
   ln_fb_pxrect_t vp = { 0, 0, ctx->cfg.width_px, ctx->cfg.height_px };
   ln_fb_pxrect_t c = rect_intersect(rect_intersect(r, clip), vp);
   int W = ctx->cfg.width_px;
+  if (alpha == 0u) {
+    if (oid != 0u) {
+      for (int py = c.y; py < c.y + c.h; py++) {
+        uint16_t *ow_row = ctx->owner + py * W;
+        for (int px = c.x; px < c.x + c.w; px++) ow_row[px] = oid;
+      }
+    }
+    return;
+  }
+  if (alpha == 255u) {
+    uint32_t solid = argb | 0xFF000000u;
+    for (int py = c.y; py < c.y + c.h; py++) {
+      uint32_t *fb_row = ctx->fb + py * W;
+      for (int px = c.x; px < c.x + c.w; px++) fb_row[px] = solid;
+      if (oid != 0u) {
+        uint16_t *ow_row = ctx->owner + py * W;
+        for (int px = c.x; px < c.x + c.w; px++) ow_row[px] = oid;
+      }
+    }
+    return;
+  }
   for (int py = c.y; py < c.y + c.h; py++) {
     uint32_t *fb_row = ctx->fb + py * W;
     uint16_t *ow_row = ctx->owner + py * W;
@@ -715,6 +753,35 @@ static float sdf_round_box(float px, float py, float cx, float cy, float hx, flo
   return out_d + in_d - r;
 }
 
+static void fill_round_rect_span_sdf(uint32_t *fb_row, uint16_t *ow_row,
+                                     int px0, int px1, float fy,
+                                     float cx, float cy, float hx, float hy, float rad,
+                                     uint32_t fill_argb, uint8_t fill_a,
+                                     int has_border, uint32_t border_argb,
+                                     float border_w, uint8_t brd_a, uint16_t oid) {
+  for (int px = px0; px < px1; px++) {
+    float fx = (float)px + 0.5f;
+    float sd = sdf_round_box(fx, fy, cx, cy, hx, hy, rad);
+    float cov = ln_clampf(0.5f - sd, 0.0f, 1.0f);
+    if (cov <= 0.0f) continue;
+    uint32_t cur = fb_row[px];
+    if (fill_a > 0u) {
+      uint8_t a = (uint8_t)(cov * (float)fill_a + 0.5f);
+      cur = blend_argb(cur, fill_argb, a);
+    }
+    if (has_border) {
+      float inner_cov = ln_clampf(0.5f - (sd + border_w), 0.0f, 1.0f);
+      float ring = ln_clampf(cov - inner_cov, 0.0f, 1.0f);
+      if (ring > 0.0f) {
+        uint8_t ba = (uint8_t)(ring * (float)brd_a + 0.5f);
+        cur = blend_argb(cur, border_argb, ba);
+      }
+    }
+    fb_row[px] = cur;
+    if (oid != 0u && cov >= 0.45f) ow_row[px] = oid;
+  }
+}
+
 static void fill_round_rect(ln_fb_ctx_t *ctx, int x, int y, int w, int h, float radius,
                             uint32_t fill_argb, uint32_t border_argb, float border_w,
                             ln_fb_pxrect_t clip, uint16_t oid) {
@@ -732,33 +799,46 @@ static void fill_round_rect(ln_fb_ctx_t *ctx, int x, int y, int w, int h, float 
   int has_border = (border_w > 0.01f && (border_argb >> 24) > 0u);
   uint8_t fill_a = (uint8_t)((fill_argb >> 24) & 0xFFu);
   uint8_t brd_a = (uint8_t)((border_argb >> 24) & 0xFFu);
+  uint32_t solid = fill_argb | 0xFF000000u;
   int W = ctx->cfg.width_px;
+
+  /* Strictly interior pixels satisfy sd <= -(border_w + 1.0f), so cov == 1 and ring == 0. */
+  float margin = (has_border ? border_w : 0.0f) + 1.0f;
+  int edge_pad = (int)(margin + 1.5f);
+  int rad_pad = (int)(rad + 2.0f);
+  int corner_pad = (int)(rad + margin + 2.0f);
+  int c_x1 = c.x + c.w;
 
   for (int py = c.y; py < c.y + c.h; py++) {
     uint32_t *fb_row = ctx->fb + py * W;
     uint16_t *ow_row = ctx->owner + py * W;
     float fy = (float)py + 0.5f;
-    for (int px = c.x; px < c.x + c.w; px++) {
-      float fx = (float)px + 0.5f;
-      float sd = sdf_round_box(fx, fy, cx, cy, hx, hy, rad);
-      float cov = ln_clampf(0.5f - sd, 0.0f, 1.0f);
-      if (cov <= 0.0f) continue;
-      uint32_t cur = fb_row[px];
-      if (fill_a > 0u) {
-        uint8_t a = (uint8_t)(cov * (float)fill_a + 0.5f);
-        cur = blend_argb(cur, fill_argb, a);
-      }
-      if (has_border) {
-        float inner_cov = ln_clampf(0.5f - (sd + border_w), 0.0f, 1.0f);
-        float ring = ln_clampf(cov - inner_cov, 0.0f, 1.0f);
-        if (ring > 0.0f) {
-          uint8_t ba = (uint8_t)(ring * (float)brd_a + 0.5f);
-          cur = blend_argb(cur, border_argb, ba);
+    if (py >= y + edge_pad && py < y + h - edge_pad) {
+      int hm = (py >= y + rad_pad && py < y + h - rad_pad) ? edge_pad : corner_pad;
+      int ix0 = ln_maxi(c.x, x + hm);
+      int ix1 = ln_mini(c_x1, x + w - hm);
+      if (ix1 > ix0) {
+        if (ix0 > c.x) {
+          fill_round_rect_span_sdf(fb_row, ow_row, c.x, ix0, fy, cx, cy, hx, hy, rad,
+                                   fill_argb, fill_a, has_border, border_argb, border_w, brd_a, oid);
         }
+        if (fill_a == 255u) {
+          for (int px = ix0; px < ix1; px++) fb_row[px] = solid;
+        } else if (fill_a > 0u) {
+          for (int px = ix0; px < ix1; px++) fb_row[px] = blend_argb(fb_row[px], fill_argb, fill_a);
+        }
+        if (oid != 0u) {
+          for (int px = ix0; px < ix1; px++) ow_row[px] = oid;
+        }
+        if (c_x1 > ix1) {
+          fill_round_rect_span_sdf(fb_row, ow_row, ix1, c_x1, fy, cx, cy, hx, hy, rad,
+                                   fill_argb, fill_a, has_border, border_argb, border_w, brd_a, oid);
+        }
+        continue;
       }
-      fb_row[px] = cur;
-      if (oid != 0u && cov >= 0.45f) ow_row[px] = oid;
     }
+    fill_round_rect_span_sdf(fb_row, ow_row, c.x, c_x1, fy, cx, cy, hx, hy, rad,
+                             fill_argb, fill_a, has_border, border_argb, border_w, brd_a, oid);
   }
 }
 
@@ -1099,6 +1179,144 @@ static void record_glyph(ln_fb_ctx_t *ctx, uint16_t oid, uint32_t cp,
   g->bg_argb = bg_argb;
 }
 
+/* ---------- Zero-malloc caller-backed glyph bitmap cache ---------- */
+
+#define LN_GCACHE_MAGIC      0x4C4E4743u
+#define LN_GCACHE_MIN_BYTES  16384u
+#define LN_GCACHE_MAX_PROBES 8u
+
+typedef struct {
+  uint32_t magic;
+  uint32_t slot_count;
+  uint32_t pool_cap;
+  uint32_t pool_used;
+  uint32_t entry_off;
+  uint32_t pool_off;
+} ln_gcache_hdr_t;
+
+typedef struct {
+  uint32_t cp;
+  uint32_t px_bits;
+  uint8_t font_key;
+  uint8_t bold;
+  uint8_t occupied;
+  uint8_t rc_ok;
+  int16_t xoff;
+  int16_t yoff;
+  int16_t gw;
+  int16_t gh;
+  float adv;
+  uint32_t pix_off;
+  uint32_t reserved;
+} ln_gcache_entry_t;
+
+static uint32_t gcache_hash(uint32_t cp, uint32_t px_bits, uint8_t font_key, uint8_t bold) {
+  uint32_t h = 2166136261u;
+  h = (h ^ cp) * 16777619u;
+  h = (h ^ px_bits) * 16777619u;
+  h = (h ^ (uint32_t)font_key) * 16777619u;
+  h = (h ^ (uint32_t)bold) * 16777619u;
+  h ^= h >> 16;
+  h *= 0x7FEB352Du;
+  h ^= h >> 15;
+  h *= 0x846CA68Bu;
+  h ^= h >> 16;
+  return h;
+}
+
+static ln_gcache_hdr_t *gcache_get_hdr(const ln_fb_ctx_t *ctx) {
+  if (!ctx || !ctx->glyph_cache_mem || ctx->glyph_cache_bytes < LN_GCACHE_MIN_BYTES) {
+    return NULL;
+  }
+  uintptr_t aligned = ((uintptr_t)ctx->glyph_cache_mem + (uintptr_t)7u) & ~(uintptr_t)7u;
+  ln_gcache_hdr_t *hdr = (ln_gcache_hdr_t *)aligned;
+  if (hdr->magic != LN_GCACHE_MAGIC || hdr->slot_count == 0u) return NULL;
+  return hdr;
+}
+
+static void gcache_reset_hdr(ln_gcache_hdr_t *hdr) {
+  uint8_t *base = (uint8_t *)hdr;
+  ln_gcache_entry_t *entries = (ln_gcache_entry_t *)(base + hdr->entry_off);
+  ln_zero(entries, (size_t)hdr->slot_count * sizeof(ln_gcache_entry_t));
+  hdr->pool_used = 0u;
+}
+
+static const ln_gcache_entry_t *gcache_lookup(const ln_gcache_hdr_t *hdr,
+                                              uint32_t cp, uint32_t px_bits,
+                                              uint8_t font_key, uint8_t bold) {
+  const uint8_t *base = (const uint8_t *)hdr;
+  const ln_gcache_entry_t *entries = (const ln_gcache_entry_t *)(base + hdr->entry_off);
+  uint32_t mask = hdr->slot_count - 1u;
+  uint32_t idx = gcache_hash(cp, px_bits, font_key, bold) & mask;
+  for (uint32_t p = 0u; p < LN_GCACHE_MAX_PROBES; p++) {
+    const ln_gcache_entry_t *e = &entries[(idx + p) & mask];
+    if (!e->occupied) return NULL;
+    if (e->cp == cp && e->px_bits == px_bits &&
+        e->font_key == font_key && e->bold == bold) {
+      return e;
+    }
+  }
+  return NULL;
+}
+
+static void gcache_insert(ln_gcache_hdr_t *hdr,
+                          uint32_t cp, uint32_t px_bits,
+                          uint8_t font_key, uint8_t bold,
+                          int xoff, int yoff, int gw, int gh, float adv,
+                          const uint8_t *src_cov, int src_stride) {
+  if (gw < 0 || gh < 0 || xoff < -32768 || xoff > 32767 ||
+      yoff < -32768 || yoff > 32767 || gw > 32767 || gh > 32767) {
+    return;
+  }
+  uint32_t need = (uint32_t)gw * (uint32_t)gh;
+  if (need > hdr->pool_cap) return;
+
+  uint8_t *base = (uint8_t *)hdr;
+  ln_gcache_entry_t *entries = (ln_gcache_entry_t *)(base + hdr->entry_off);
+  uint8_t *pool = base + hdr->pool_off;
+  uint32_t mask = hdr->slot_count - 1u;
+  uint32_t idx = gcache_hash(cp, px_bits, font_key, bold) & mask;
+
+  int target = -1;
+  for (uint32_t p = 0u; p < LN_GCACHE_MAX_PROBES; p++) {
+    uint32_t s = (idx + p) & mask;
+    if (!entries[s].occupied) {
+      target = (int)s;
+      break;
+    }
+  }
+  if (target < 0 || hdr->pool_used + need > hdr->pool_cap) {
+    gcache_reset_hdr(hdr);
+    target = (int)idx;
+  }
+
+  uint32_t pix_off = hdr->pool_used;
+  if (need > 0u) {
+    uint8_t *dst = pool + pix_off;
+    for (int by = 0; by < gh; by++) {
+      const uint8_t *srow = src_cov + by * src_stride;
+      uint8_t *drow = dst + by * gw;
+      for (int bx = 0; bx < gw; bx++) drow[bx] = srow[bx];
+    }
+    hdr->pool_used += need;
+  }
+
+  ln_gcache_entry_t *e = &entries[target];
+  e->cp = cp;
+  e->px_bits = px_bits;
+  e->font_key = font_key;
+  e->bold = bold;
+  e->occupied = 1u;
+  e->rc_ok = 1u;
+  e->xoff = (int16_t)xoff;
+  e->yoff = (int16_t)yoff;
+  e->gw = (int16_t)gw;
+  e->gh = (int16_t)gh;
+  e->adv = adv;
+  e->pix_off = pix_off;
+  e->reserved = 0u;
+}
+
 /* Draw one line of UTF-8 text at (x, top_y) with baseline computed from metrics. */
 static void draw_text_line(ln_fb_ctx_t *ctx, const char *s, int len,
                            int x, int top_y, const ln_font_spec_t *sp,
@@ -1108,6 +1326,11 @@ static void draw_text_line(ln_fb_ctx_t *ctx, const char *s, int len,
   const ln_ttf_font_t *pf = NULL, *ff = NULL;
   int sb = 0;
   pick_fonts(ctx, sp, &pf, &ff, &sb);
+  uint8_t font_key = sp->mono ? (sp->bold ? 2u : 1u) : 0u;
+  uint8_t bold_key = (uint8_t)(sb ? 1u : 0u);
+  uint32_t px_bits = ln_float_bits(sp->px_size);
+  ln_gcache_hdr_t *gcache = gcache_get_hdr(ctx);
+
   int asc = 0, desc = 0, gap = 0;
   ln_ttf_get_vmetrics(pf, sp->px_size, &asc, &desc, &gap);
   int lh = line_height_px(ctx, sp);
@@ -1137,11 +1360,38 @@ static void draw_text_line(ln_fb_ctx_t *ctx, const char *s, int len,
     }
     pen_x += kern;
 
-    int r = ln_ttf_rasterize_glyph(pf, ff, ctx->ttf_scratch, cp, sp->px_size, sb,
-                                   ctx->ttf_scratch->cov_buf,
-                                   LN_TTF_MAX_COV_DIM, LN_TTF_MAX_COV_DIM,
-                                   &xoff, &yoff, &gw, &gh, &adv);
-    if (r == 0 && gw > 0 && gh > 0 && cp != ' ') {
+    int r = 0;
+    const uint8_t *cov_base = NULL;
+    int cov_stride = 0;
+    const ln_gcache_entry_t *hit = gcache ? gcache_lookup(gcache, cp, px_bits, font_key, bold_key) : NULL;
+    if (hit) {
+      ctx->glyph_cache_hits++;
+      r = hit->rc_ok ? 0 : -1;
+      xoff = (int)hit->xoff;
+      yoff = (int)hit->yoff;
+      gw = (int)hit->gw;
+      gh = (int)hit->gh;
+      adv = hit->adv;
+      if (gw > 0 && gh > 0) {
+        cov_base = (const uint8_t *)gcache + gcache->pool_off + hit->pix_off;
+        cov_stride = gw;
+      }
+    } else {
+      ctx->glyph_cache_misses++;
+      r = ln_ttf_rasterize_glyph(pf, ff, ctx->ttf_scratch, cp, sp->px_size, sb,
+                                 ctx->ttf_scratch->cov_buf,
+                                 LN_TTF_MAX_COV_DIM, LN_TTF_MAX_COV_DIM,
+                                 &xoff, &yoff, &gw, &gh, &adv);
+      cov_base = ctx->ttf_scratch->cov_buf;
+      cov_stride = LN_TTF_MAX_COV_DIM;
+      if (gcache && r == 0 && gw >= 0 && gh >= 0) {
+        gcache_insert(gcache, cp, px_bits, font_key, bold_key,
+                      xoff, yoff, gw, gh, adv,
+                      ctx->ttf_scratch->cov_buf, LN_TTF_MAX_COV_DIM);
+      }
+    }
+
+    if (r == 0 && gw > 0 && gh > 0 && cp != ' ' && cov_base) {
       int gx0 = ln_roundi(pen_x) + xoff;
       int gy0 = baseline_y + yoff;
       int ink_min_x = 0x7FFFFFFF, ink_min_y = 0x7FFFFFFF;
@@ -1149,7 +1399,7 @@ static void draw_text_line(ln_fb_ctx_t *ctx, const char *s, int len,
       for (int by = 0; by < gh; by++) {
         int py = gy0 + by;
         if (py < eff.y || py >= eff.y + eff.h) continue;
-        const uint8_t *cov_row = ctx->ttf_scratch->cov_buf + by * LN_TTF_MAX_COV_DIM;
+        const uint8_t *cov_row = cov_base + by * cov_stride;
         uint32_t *fb_row = ctx->fb + py * W;
         uint16_t *ow_row = ctx->owner + py * W;
         for (int bx = 0; bx < gw; bx++) {
@@ -2970,6 +3220,49 @@ void ln_fb_set_picker_open(ln_fb_ctx_t *ctx, const int *path, int path_len) {
   for (int i = 0; i < ctx->picker_path_len; i++) ctx->picker_path[i] = path[i];
 }
 
+void ln_fb_set_glyph_cache(ln_fb_ctx_t *ctx, void *mem, size_t bytes) {
+  if (!ctx) return;
+  ctx->glyph_cache_hits = 0u;
+  ctx->glyph_cache_misses = 0u;
+  if (!mem || bytes < LN_GCACHE_MIN_BYTES) {
+    ctx->glyph_cache_mem = NULL;
+    ctx->glyph_cache_bytes = 0u;
+    return;
+  }
+  uintptr_t raw = (uintptr_t)mem;
+  uintptr_t aligned = (raw + (uintptr_t)7u) & ~(uintptr_t)7u;
+  size_t pad = (size_t)(aligned - raw);
+  if (pad >= bytes || (bytes - pad) < LN_GCACHE_MIN_BYTES) {
+    ctx->glyph_cache_mem = NULL;
+    ctx->glyph_cache_bytes = 0u;
+    return;
+  }
+  size_t avail = bytes - pad;
+  uint32_t slot_count = (avail >= 65536u) ? 1024u : 256u;
+  size_t hdr_sz = (sizeof(ln_gcache_hdr_t) + 7u) & ~(size_t)7u;
+  size_t ent_sz = (size_t)slot_count * sizeof(ln_gcache_entry_t);
+  if (hdr_sz + ent_sz >= avail) {
+    ctx->glyph_cache_mem = NULL;
+    ctx->glyph_cache_bytes = 0u;
+    return;
+  }
+  ln_gcache_hdr_t *hdr = (ln_gcache_hdr_t *)aligned;
+  hdr->magic = LN_GCACHE_MAGIC;
+  hdr->slot_count = slot_count;
+  hdr->entry_off = (uint32_t)hdr_sz;
+  hdr->pool_off = (uint32_t)(hdr_sz + ent_sz);
+  hdr->pool_cap = (uint32_t)(avail - hdr_sz - ent_sz);
+  hdr->pool_used = 0u;
+  gcache_reset_hdr(hdr);
+  ctx->glyph_cache_mem = mem;
+  ctx->glyph_cache_bytes = bytes;
+}
+
+void ln_fb_glyph_cache_stats(const ln_fb_ctx_t *ctx, uint32_t *out_hits, uint32_t *out_misses) {
+  if (out_hits) *out_hits = ctx ? ctx->glyph_cache_hits : 0u;
+  if (out_misses) *out_misses = ctx ? ctx->glyph_cache_misses : 0u;
+}
+
 int ln_fb_render_last(ln_fb_ctx_t *ctx) {
   if (!ctx || ctx->json_root < 0) return -1;
   ln_palette_t pal = get_palette(ctx->cfg.dark);
@@ -2977,9 +3270,17 @@ int ln_fb_render_last(ln_fb_ctx_t *ctx) {
   int H = ctx->cfg.height_px;
   int total_px = W * H;
 
-  for (int i = 0; i < total_px; i++) {
-    ctx->fb[i] = pal.canvas;
-    ctx->owner[i] = 0u;
+  if (total_px > 0) {
+    if ((((uintptr_t)ctx->fb) & 7u) == 0u) {
+      uint64_t pair = ((uint64_t)pal.canvas << 32) | (uint64_t)pal.canvas;
+      uint64_t *fb64 = (uint64_t *)ctx->fb;
+      int pairs = total_px >> 1;
+      for (int i = 0; i < pairs; i++) fb64[i] = pair;
+      if ((total_px & 1) != 0) ctx->fb[total_px - 1] = pal.canvas;
+    } else {
+      for (int i = 0; i < total_px; i++) ctx->fb[i] = pal.canvas;
+    }
+    ln_zero(ctx->owner, (size_t)total_px * sizeof(uint16_t));
   }
   ctx->glyph_count = 0;
   ctx->node_count = 0;

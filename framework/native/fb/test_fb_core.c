@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "ln_fb_core.h"
 #include "ln_fonts_data.h"
@@ -413,12 +414,87 @@ static void test_widget_matrix(void) {
     }
 }
 
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+
+static void test_glyph_cache_parity_and_perf(void) {
+    const size_t w = 1344u, h = 2992u;
+    const size_t npx = w * h;
+    harness_t ref, cached, tiny;
+    CHECK(harness_init(&ref, (int)w, (int)h, 3.0f, 170, 2956, 1) == 0, "gcache ref init");
+    CHECK(harness_init(&cached, (int)w, (int)h, 3.0f, 170, 2956, 1) == 0, "gcache cached init");
+    CHECK(harness_init(&tiny, (int)w, (int)h, 3.0f, 170, 2956, 1) == 0, "gcache tiny init");
+
+    void *big_buf = calloc(1u, 2u * 1024u * 1024u);
+    void *tiny_buf = calloc(1u, 32u * 1024u);
+    CHECK(big_buf != NULL && tiny_buf != NULL, "gcache alloc");
+    if (!big_buf || !tiny_buf) {
+        free(big_buf);
+        free(tiny_buf);
+        harness_free(&ref);
+        harness_free(&cached);
+        harness_free(&tiny);
+        return;
+    }
+
+    ln_fb_set_glyph_cache(&ref.ctx, NULL, 0u);
+    ln_fb_set_glyph_cache(&cached.ctx, big_buf, 2u * 1024u * 1024u);
+    ln_fb_set_glyph_cache(&tiny.ctx, tiny_buf, 32u * 1024u);
+
+    double t0 = now_ms();
+    CHECK(ln_fb_render_wire_json(&ref.ctx, kWidgetMatrixWire, (int)strlen(kWidgetMatrixWire)) == 0,
+          "gcache ref render");
+    double ref_ms = now_ms() - t0;
+
+    double t1 = now_ms();
+    CHECK(ln_fb_render_wire_json(&cached.ctx, kWidgetMatrixWire, (int)strlen(kWidgetMatrixWire)) == 0,
+          "gcache cold render");
+    double cold_ms = now_ms() - t1;
+
+    uint32_t h1 = 0, m1 = 0;
+    ln_fb_glyph_cache_stats(&cached.ctx, &h1, &m1);
+    CHECK(m1 > 0, "gcache cold misses > 0");
+    CHECK(cached.ctx.node_count == ref.ctx.node_count, "gcache node_count parity");
+    CHECK(cached.ctx.glyph_count == ref.ctx.glyph_count, "gcache glyph_count parity");
+    CHECK(memcmp(cached.fb, ref.fb, npx * sizeof(uint32_t)) == 0, "gcache cold fb bit-exact parity");
+    CHECK(memcmp(cached.owner, ref.owner, npx * sizeof(uint16_t)) == 0, "gcache cold owner bit-exact parity");
+
+    double t2 = now_ms();
+    CHECK(ln_fb_render_last(&cached.ctx) == 0, "gcache warm render");
+    double warm_ms = now_ms() - t2;
+
+    uint32_t h2 = 0, m2 = 0;
+    ln_fb_glyph_cache_stats(&cached.ctx, &h2, &m2);
+    CHECK(h2 > h1, "gcache warm hits increased");
+    CHECK(m2 == m1, "gcache warm had zero misses");
+    CHECK(memcmp(cached.fb, ref.fb, npx * sizeof(uint32_t)) == 0, "gcache warm fb bit-exact parity");
+    CHECK(memcmp(cached.owner, ref.owner, npx * sizeof(uint16_t)) == 0, "gcache warm owner bit-exact parity");
+
+    CHECK(ln_fb_render_wire_json(&tiny.ctx, kWidgetMatrixWire, (int)strlen(kWidgetMatrixWire)) == 0,
+          "gcache tiny eviction render");
+    CHECK(memcmp(tiny.fb, ref.fb, npx * sizeof(uint32_t)) == 0, "gcache tiny fb bit-exact parity");
+    CHECK(memcmp(tiny.owner, ref.owner, npx * sizeof(uint16_t)) == 0, "gcache tiny owner bit-exact parity");
+
+    printf("test_fb_core gcache perf (1344x2992): uncached=%.2fms cold=%.2fms warm=%.2fms hits=%u misses=%u\n",
+           ref_ms, cold_ms, warm_ms, h2 - h1, m2 - m1);
+
+    free(big_buf);
+    free(tiny_buf);
+    harness_free(&ref);
+    harness_free(&cached);
+    harness_free(&tiny);
+}
+
 int main(void) {
     test_ttf_glyphs();
     test_theme_audit(780, 1688, 2.0f, 0, 1688, 0, "phone-light");
     test_theme_audit(780, 1688, 2.0f, 0, 1688, 1, "phone-dark");
     test_theme_audit(1344, 2992, 3.0f, 170, 2956, 1, "pixel-dark");
     test_widget_matrix();
+    test_glyph_cache_parity_and_perf();
     test_negative_controls();
 
     if (g_fails != 0) {

@@ -97,6 +97,7 @@ typedef struct {
     ln_fb_json_node_t *json_nodes;
     char *str_arena;
     ln_ttf_scratch_t *ttf_scratch;
+    void *glyph_cache;
     char *view_json;
     size_t view_len;
     int64_t seq;
@@ -114,6 +115,7 @@ static void sim_engine_free(sim_engine_t *e) {
     free(e->json_nodes);
     free(e->str_arena);
     free(e->ttf_scratch);
+    free(e->glyph_cache);
     free(e->view_json);
     memset(e, 0, sizeof(*e));
 }
@@ -129,8 +131,9 @@ static int sim_engine_init(sim_engine_t *e) {
     e->json_nodes = (ln_fb_json_node_t *)calloc(LN_FB_MAX_JSON_NODES, sizeof(ln_fb_json_node_t));
     e->str_arena = (char *)calloc(SIM_STR_ARENA_CAP, 1);
     e->ttf_scratch = (ln_ttf_scratch_t *)calloc(1, sizeof(ln_ttf_scratch_t));
+    e->glyph_cache = calloc(1u, 1024u * 1024u);
     if (!e->fb || !e->owner || !e->glyphs || !e->nodes ||
-        !e->json_nodes || !e->str_arena || !e->ttf_scratch) {
+        !e->json_nodes || !e->str_arena || !e->ttf_scratch || !e->glyph_cache) {
         fprintf(stderr, "fb-sim: out of memory allocating framebuffer buffers\n");
         sim_engine_free(e);
         return -1;
@@ -145,6 +148,7 @@ static int sim_engine_init(sim_engine_t *e) {
         sim_engine_free(e);
         return -1;
     }
+    ln_fb_set_glyph_cache(&e->ctx, e->glyph_cache, 1024u * 1024u);
     return 0;
 }
 
