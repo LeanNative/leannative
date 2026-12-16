@@ -2,6 +2,7 @@ import LeanNativeShell.ObjC
 import LeanNativeShell.BackgroundTasks
 import LeanNativeShell.CloudKit
 import LeanNativeShell.Push
+import LeanNativeShell.Mac
 
 /-! # LeanNativeShell.Capabilities: `LNCapabilities.m`
 
@@ -312,6 +313,18 @@ def capabilities : List Capability :=
       .l "NSString *doc = LNArgString(args, @\"doc\");",
       .l "if (doc) [LNDocuments.all removeObjectForKey:doc];",
       .l "answer(@{@\"ok\": @YES});"] },
+  { name := "mac.menu", args := "`symbol`, `label`, `items`: `[{\"id\",\"title\",\"enabled\"?,\"checked\"?}]`", result := "`{\"ok\":true}`: the app's icon in the menu bar with this menu, made or changed; an item without an `id` is a line. A choice is the system event `{\"menu\":id}`. Like every `mac.*`, `unsupported` but under Mac Catalyst",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.window", args := "`shown`", result := "`{\"ok\":true}`: opens the app's one window and brings it to the front, or closes it; the app goes on without one",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.dock", args := "`always`", result := "`{\"ok\":true}`: whether the app is in the Dock always, or only while it has a window",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.login", args := "`enable`?", result := "`{\"ok\",\"status\":\"enabled\"|\"notRegistered\"|\"requiresApproval\"|\"notFound\",\"started\"}`: starts the app at login, or no longer, or only says; `status` is the system's, `started` whether the login opened the app this time",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.quit", args := "—", result := "ends the app",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.state", args := "—", result := "`{\"ok\",\"icon\",\"items\",\"dock\",\"windows\"}`: what there is, for a test; in a Debug build also `words`, the texts in the window, and `press`, an item's `id`, chooses it as a click would",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
   { name := "documents", args := "—", result := "`{\"path\":…}` the app's Documents directory",
     body := [
       .l "NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;",
@@ -488,6 +501,9 @@ def capsBefore : List Stmt := [
     .pp "#import <BackgroundTasks/BackgroundTasks.h>",
     .pp "#import <CloudKit/CloudKit.h>",
     .pp "#import <UserNotifications/UserNotifications.h>",
+    .pp "#if TARGET_OS_MACCATALYST // ServiceManagement",
+    .pp "#import <ServiceManagement/ServiceManagement.h>",
+    .pp "#endif // ServiceManagement",
     .pp "#import <mach-o/dyld.h>",
     .pp "#import <mach-o/getsect.h>",
     .pp "#import <mach-o/loader.h>",
@@ -1254,13 +1270,14 @@ def capsFileFor (uses : Option (List String)) : List Stmt :=
   let webauth := chosen.any (·.name == "webauth")
   let ble := has "ble"
   let push := has "push"
+  let mac := has "mac"
   let imports := (capsBefore.take capsImports).filter fun
     | .pp t => (auth || keychain || !t.contains "LocalAuthentication") && (ble || !t.contains "CoreBluetooth")
-        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications")
+        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (mac || !t.contains "ServiceManagement")
     | _ => true
   imports ++ argHelpers ++ (if ble then bluetoothClass ++ [.blank] else []) ++ (if webauth then webAuthClass ++ [.blank] else []) ++
   backgroundTasksClass ++ [.blank] ++
-  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
+  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if mac then macClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
   (if auth || keychain then keptContexts else []) ++ (if keychain then keychainAccess else []) ++
   [ b "- (void)run:(NSString *)name args:(NSDictionary *)args answer:(void (^)(NSDictionary *))answer {"
       [ ifChain "" (chosen.map (fun c => (s!"[name isEqualToString:{lit c.name}]", c.body)) ++ [("", unknownCapability)]) ] ] ++
