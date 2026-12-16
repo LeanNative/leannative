@@ -30,6 +30,7 @@ extern "C" {
 #define LEAN_CLOSURE_TAG  245
 #define LEAN_ARRAY_TAG    246
 #define LEAN_SARRAY_TAG   248
+#define LEAN_SCALAR_ARRAY_TAG 248u
 #define LEAN_STRING_TAG   249
 #define LEAN_REF_TAG      251
 #define LEAN_EXTERNAL_TAG 254
@@ -182,6 +183,7 @@ static inline LEAN_ALWAYS_INLINE lean_object * const * lean_ctor_obj_cptr_c(cons
 void *        ln_uk_alloc_bytes(size_t sz);
 void          ln_uk_free_bytes(void * p, size_t sz);
 void          lean_del_object(lean_object * o);
+void          lean_dec_ref_cold(lean_object * o);
 lean_object * lean_mark_persistent(lean_object * o);
 void          lean_internal_panic(const char * msg) __attribute__((noreturn));
 void          lean_internal_panic_out_of_memory(void) __attribute__((noreturn));
@@ -196,7 +198,7 @@ static inline LEAN_ALWAYS_INLINE void lean_dec_ref(lean_object * o) {
     if (LEAN_LIKELY(o->m_rc > 1)) {
         o->m_rc--;
     } else if (o->m_rc == 1) {
-        lean_del_object(o);
+        lean_dec_ref_cold(o);
     }
 }
 static inline LEAN_ALWAYS_INLINE void lean_dec_ref_known(lean_object * o, unsigned n_objs) {
@@ -327,11 +329,99 @@ static inline LEAN_ALWAYS_INLINE void lean_array_uset(u_lean_obj_arg a, size_t i
     lean_to_array(a)->m_data[i] = v;
 }
 
+/* Scalar arrays & ByteArray */
+static inline LEAN_ALWAYS_INLINE lean_sarray_object * lean_to_sarray(lean_object * o) {
+    return (lean_sarray_object *)o;
+}
+static inline LEAN_ALWAYS_INLINE const lean_sarray_object * lean_to_sarray_c(const lean_object * o) {
+    return (const lean_sarray_object *)o;
+}
+static inline LEAN_ALWAYS_INLINE size_t lean_sarray_size(b_lean_obj_arg o) {
+    return lean_to_sarray_c(o)->m_size;
+}
+static inline LEAN_ALWAYS_INLINE size_t lean_sarray_capacity(b_lean_obj_arg o) {
+    return lean_to_sarray_c(o)->m_capacity;
+}
+static inline LEAN_ALWAYS_INLINE uint8_t * lean_sarray_cptr(lean_object * o) {
+    return lean_to_sarray(o)->m_data;
+}
+static inline LEAN_ALWAYS_INLINE unsigned lean_sarray_elem_size(b_lean_obj_arg o) {
+    return o->m_other & (unsigned)(~LEAN_LINEAR_MARK_MASK);
+}
+static inline LEAN_ALWAYS_INLINE void lean_sarray_set_size(u_lean_obj_arg o, size_t sz) {
+    lean_to_sarray(o)->m_size = sz;
+}
+lean_obj_res lean_alloc_sarray(unsigned elem_size, size_t size, size_t capacity);
+lean_obj_res lean_copy_sarray(lean_obj_arg a, size_t cap);
+lean_obj_res lean_byte_array_copy(lean_obj_arg a);
+lean_obj_res lean_byte_array_push(lean_obj_arg a, uint8_t b);
+lean_obj_res lean_byte_array_mk(lean_obj_arg a);
+lean_obj_res lean_byte_array_data(lean_obj_arg a);
+static inline LEAN_ALWAYS_INLINE bool lean_sarray_eq(b_lean_obj_arg a1, b_lean_obj_arg a2) {
+    if (a1 == a2) return true;
+    size_t sz = lean_sarray_size(a1);
+    if (sz != lean_sarray_size(a2)) return false;
+    unsigned esz = lean_sarray_elem_size(a1);
+    const uint8_t * p1 = ((const lean_sarray_object *)a1)->m_data;
+    const uint8_t * p2 = ((const lean_sarray_object *)a2)->m_data;
+    for (size_t i = 0u; i < sz * (size_t)esz; i++) {
+        if (p1[i] != p2[i]) return false;
+    }
+    return true;
+}
+static inline LEAN_ALWAYS_INLINE uint8_t lean_sarray_dec_eq(b_lean_obj_arg a1, b_lean_obj_arg a2) {
+    return lean_sarray_eq(a1, a2) ? 1u : 0u;
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_copy_byte_array(lean_obj_arg a) {
+    return lean_byte_array_copy(a);
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_sarray_ensure_exclusive(lean_obj_arg a) {
+    if (lean_is_exclusive(a)) return a;
+    return lean_byte_array_copy(a);
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_mk_empty_byte_array(b_lean_obj_arg capacity) {
+    if (!lean_is_scalar(capacity)) lean_internal_panic_out_of_memory();
+    return lean_alloc_sarray(1u, 0u, lean_unbox(capacity));
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_byte_array_size(b_lean_obj_arg a) {
+    return lean_box(lean_sarray_size(a));
+}
+static inline LEAN_ALWAYS_INLINE uint8_t lean_byte_array_uget(b_lean_obj_arg a, size_t i) {
+    return lean_sarray_cptr(a)[i];
+}
+static inline LEAN_ALWAYS_INLINE uint8_t lean_byte_array_get(b_lean_obj_arg a, b_lean_obj_arg i) {
+    if (lean_is_scalar(i)) {
+        size_t idx = lean_unbox(i);
+        return (idx < lean_sarray_size(a)) ? lean_byte_array_uget(a, idx) : 0u;
+    }
+    return 0u;
+}
+static inline LEAN_ALWAYS_INLINE uint8_t lean_byte_array_fget(b_lean_obj_arg a, b_lean_obj_arg i) {
+    return lean_byte_array_uget(a, lean_unbox(i));
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_byte_array_uset(lean_obj_arg a, size_t i, uint8_t v) {
+    lean_obj_res r = lean_sarray_ensure_exclusive(a);
+    lean_sarray_cptr(r)[i] = v;
+    return r;
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_byte_array_set(lean_obj_arg a, b_lean_obj_arg i, uint8_t b) {
+    if (!lean_is_scalar(i)) return a;
+    size_t idx = lean_unbox(i);
+    if (idx >= lean_sarray_size(a)) return a;
+    return lean_byte_array_uset(a, idx, b);
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_byte_array_fset(lean_obj_arg a, b_lean_obj_arg i, uint8_t b) {
+    return lean_byte_array_uset(a, lean_unbox(i), b);
+}
+
 /* Strings */
 lean_obj_res lean_mk_string_from_bytes(const char * s, size_t sz);
 lean_obj_res lean_mk_string(const char * s);
 lean_obj_res lean_string_append(lean_obj_arg s1, b_lean_obj_arg s2);
 lean_obj_res lean_string_mk(lean_obj_arg cs);
+lean_obj_res lean_string_to_utf8(b_lean_obj_arg s);
+uint8_t      lean_string_validate_utf8(b_lean_obj_arg a);
+lean_obj_res lean_string_from_utf8_unchecked(lean_obj_arg a);
 uint8_t      lean_string_dec_eq(b_lean_obj_arg s1, b_lean_obj_arg s2);
 
 static inline LEAN_ALWAYS_INLINE const char * lean_string_cstr(b_lean_obj_arg o) {
@@ -379,6 +469,23 @@ static inline LEAN_ALWAYS_INLINE lean_obj_res lean_nat_mod(b_lean_obj_arg a, b_l
     size_t y = lean_unbox(b);
     return lean_box(y == 0u ? lean_unbox(a) : lean_unbox(a) % y);
 }
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_nat_land(b_lean_obj_arg a, b_lean_obj_arg b) {
+    return lean_box(lean_unbox(a) & lean_unbox(b));
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_nat_lor(b_lean_obj_arg a, b_lean_obj_arg b) {
+    return lean_box(lean_unbox(a) | lean_unbox(b));
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_nat_xor(b_lean_obj_arg a, b_lean_obj_arg b) {
+    return lean_box(lean_unbox(a) ^ lean_unbox(b));
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_nat_shiftl(b_lean_obj_arg a, b_lean_obj_arg b) {
+    size_t s = lean_unbox(b);
+    return (s >= 63u) ? lean_box(0u) : lean_box((lean_unbox(a) << s) & LEAN_MAX_SMALL_NAT);
+}
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_nat_shiftr(b_lean_obj_arg a, b_lean_obj_arg b) {
+    size_t s = lean_unbox(b);
+    return (s >= 63u) ? lean_box(0u) : lean_box(lean_unbox(a) >> s);
+}
 static inline LEAN_ALWAYS_INLINE uint8_t lean_nat_dec_eq(b_lean_obj_arg a, b_lean_obj_arg b) {
     return lean_unbox(a) == lean_unbox(b);
 }
@@ -415,15 +522,67 @@ static inline LEAN_ALWAYS_INLINE uint8_t lean_int_dec_le(b_lean_obj_arg a, b_lea
 
 /* Fixed-width integer ops (used by both LeanNative and SiloNet/SiloTls13/Sip/Beeper) */
 static inline LEAN_ALWAYS_INLINE size_t lean_usize_add(size_t a, size_t b) { return a + b; }
+static inline LEAN_ALWAYS_INLINE size_t lean_usize_sub(size_t a, size_t b) { return a - b; }
 static inline LEAN_ALWAYS_INLINE uint8_t lean_usize_dec_lt(size_t a, size_t b) { return a < b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_usize_dec_le(size_t a, size_t b) { return a <= b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_usize_dec_eq(size_t a, size_t b) { return a == b; }
 static inline LEAN_ALWAYS_INLINE size_t lean_unbox_usize(b_lean_obj_arg o) { return lean_ctor_get_usize(o, 0); }
+
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_of_nat(b_lean_obj_arg a) { return (uint8_t)lean_unbox(a); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_nat_to_uint8(b_lean_obj_arg a) { return (uint8_t)lean_unbox(a); }
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_uint8_to_nat(uint8_t a) { return lean_box((size_t)a); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_add(uint8_t a, uint8_t b) { return (uint8_t)(a + b); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_sub(uint8_t a, uint8_t b) { return (uint8_t)(a - b); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_land(uint8_t a, uint8_t b) { return (uint8_t)(a & b); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_lor(uint8_t a, uint8_t b) { return (uint8_t)(a | b); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_xor(uint8_t a, uint8_t b) { return (uint8_t)(a ^ b); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_complement(uint8_t a) { return (uint8_t)(~a); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_shift_left(uint8_t a, uint8_t b) { return (uint8_t)(a << (b & 7u)); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_shift_right(uint8_t a, uint8_t b) { return (uint8_t)(a >> (b & 7u)); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_dec_eq(uint8_t a, uint8_t b) { return a == b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_dec_lt(uint8_t a, uint8_t b) { return a < b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint8_dec_le(uint8_t a, uint8_t b) { return a <= b; }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint8_to_uint16(uint8_t a) { return (uint16_t)a; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint8_to_uint32(uint8_t a) { return (uint32_t)a; }
+static inline LEAN_ALWAYS_INLINE uint64_t lean_uint8_to_uint64(uint8_t a) { return (uint64_t)a; }
+
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_of_nat(b_lean_obj_arg a) { return (uint16_t)lean_unbox(a); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_nat_to_uint16(b_lean_obj_arg a) { return (uint16_t)lean_unbox(a); }
+static inline LEAN_ALWAYS_INLINE lean_obj_res lean_uint16_to_nat(uint16_t a) { return lean_box((size_t)a); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint16_to_uint8(uint16_t a) { return (uint8_t)a; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint16_to_uint32(uint16_t a) { return (uint32_t)a; }
+static inline LEAN_ALWAYS_INLINE uint64_t lean_uint16_to_uint64(uint16_t a) { return (uint64_t)a; }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_add(uint16_t a, uint16_t b) { return (uint16_t)(a + b); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_sub(uint16_t a, uint16_t b) { return (uint16_t)(a - b); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_land(uint16_t a, uint16_t b) { return (uint16_t)(a & b); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_lor(uint16_t a, uint16_t b) { return (uint16_t)(a | b); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_xor(uint16_t a, uint16_t b) { return (uint16_t)(a ^ b); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_complement(uint16_t a) { return (uint16_t)(~a); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_shift_left(uint16_t a, uint16_t b) { return (uint16_t)(a << (b & 15u)); }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint16_shift_right(uint16_t a, uint16_t b) { return (uint16_t)(a >> (b & 15u)); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint16_dec_eq(uint16_t a, uint16_t b) { return a == b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint16_dec_lt(uint16_t a, uint16_t b) { return a < b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint16_dec_le(uint16_t a, uint16_t b) { return a <= b; }
 
 static inline LEAN_ALWAYS_INLINE lean_obj_res lean_box_uint32(uint32_t v) { return lean_box(v); }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_unbox_uint32(b_lean_obj_arg o) { return (uint32_t)lean_unbox(o); }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_of_nat(b_lean_obj_arg a) { return (uint32_t)lean_unbox(a); }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_nat_to_uint32(b_lean_obj_arg a) { return (uint32_t)lean_unbox(a); }
 static inline LEAN_ALWAYS_INLINE lean_obj_res lean_uint32_to_nat(uint32_t a) { return lean_box(a); }
-static inline LEAN_ALWAYS_INLINE uint8_t lean_uint32_dec_eq(uint32_t a, uint32_t b) { return a == b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint32_to_uint8(uint32_t a) { return (uint8_t)a; }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint32_to_uint16(uint32_t a) { return (uint16_t)a; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint32_to_uint64(uint32_t a) { return (uint64_t)a; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_add(uint32_t a, uint32_t b) { return a + b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_sub(uint32_t a, uint32_t b) { return a - b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_land(uint32_t a, uint32_t b) { return a & b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_lor(uint32_t a, uint32_t b) { return a | b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_xor(uint32_t a, uint32_t b) { return a ^ b; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_complement(uint32_t a) { return ~a; }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_shift_left(uint32_t a, uint32_t b) { return a << (b & 31u); }
+static inline LEAN_ALWAYS_INLINE uint32_t lean_uint32_shift_right(uint32_t a, uint32_t b) { return a >> (b & 31u); }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint32_dec_eq(uint32_t a, uint32_t b) { return a == b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint32_dec_lt(uint32_t a, uint32_t b) { return a < b; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint32_dec_le(uint32_t a, uint32_t b) { return a <= b; }
 
 static inline LEAN_ALWAYS_INLINE lean_obj_res lean_box_uint64(uint64_t v) {
     lean_obj_res r = lean_alloc_ctor(0, 0, sizeof(uint64_t));
@@ -436,11 +595,14 @@ static inline LEAN_ALWAYS_INLINE uint64_t lean_unbox_uint64(b_lean_obj_arg o) {
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_of_nat(b_lean_obj_arg a) { return (uint64_t)lean_unbox(a); }
 static inline LEAN_ALWAYS_INLINE lean_obj_res lean_uint64_to_nat(uint64_t a) { return lean_box((size_t)(a & LEAN_MAX_SMALL_NAT)); }
 static inline LEAN_ALWAYS_INLINE uint32_t lean_uint64_to_uint32(uint64_t a) { return (uint32_t)a; }
+static inline LEAN_ALWAYS_INLINE uint8_t lean_uint64_to_uint8(uint64_t a) { return (uint8_t)a; }
+static inline LEAN_ALWAYS_INLINE uint16_t lean_uint64_to_uint16(uint64_t a) { return (uint16_t)a; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_add(uint64_t a, uint64_t b) { return a + b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_sub(uint64_t a, uint64_t b) { return a - b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_land(uint64_t a, uint64_t b) { return a & b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_lor(uint64_t a, uint64_t b) { return a | b; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_xor(uint64_t a, uint64_t b) { return a ^ b; }
+static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_complement(uint64_t a) { return ~a; }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_shift_left(uint64_t a, uint64_t b) { return a << (b & 63u); }
 static inline LEAN_ALWAYS_INLINE uint64_t lean_uint64_shift_right(uint64_t a, uint64_t b) { return a >> (b & 63u); }
 static inline LEAN_ALWAYS_INLINE uint8_t lean_uint64_dec_eq(uint64_t a, uint64_t b) { return a == b; }
@@ -536,6 +698,20 @@ LEAN_CT_INLINE void lean_wipe_release_ctor(lean_object * o, unsigned num_objs, u
 }
 
 static inline uint8_t lean_uint8_once(uint8_t * slot, lean_once_cell_t * cell, uint8_t (*init)(void)) {
+    if (!cell->state) {
+        *slot = init();
+        cell->state = 1;
+    }
+    return *slot;
+}
+static inline uint16_t lean_uint16_once(uint16_t * slot, lean_once_cell_t * cell, uint16_t (*init)(void)) {
+    if (!cell->state) {
+        *slot = init();
+        cell->state = 1;
+    }
+    return *slot;
+}
+static inline uint32_t lean_uint32_once(uint32_t * slot, lean_once_cell_t * cell, uint32_t (*init)(void)) {
     if (!cell->state) {
         *slot = init();
         cell->state = 1;

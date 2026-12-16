@@ -13,9 +13,43 @@
 #include <stddef.h>
 #include "lean/lean.h"
 
-void * memcpy(void * dst, const void * src, size_t n);
-void * memset(void * dst, int c, size_t n);
-void * memmove(void * dst, const void * src, size_t n);
+__attribute__((weak)) void * memcpy(void * dst, const void * src, size_t n) {
+    unsigned char * d = (unsigned char *)dst;
+    const unsigned char * s = (const unsigned char *)src;
+    while (n-- > 0u) *d++ = *s++;
+    return dst;
+}
+
+__attribute__((weak)) void * memset(void * dst, int c, size_t n) {
+    unsigned char * d = (unsigned char *)dst;
+    unsigned char v = (unsigned char)c;
+    while (n-- > 0u) *d++ = v;
+    return dst;
+}
+
+__attribute__((weak)) void * memmove(void * dst, const void * src, size_t n) {
+    unsigned char * d = (unsigned char *)dst;
+    const unsigned char * s = (const unsigned char *)src;
+    if (d < s) {
+        while (n-- > 0u) *d++ = *s++;
+    } else if (d > s) {
+        d += n;
+        s += n;
+        while (n-- > 0u) *--d = *--s;
+    }
+    return dst;
+}
+
+__attribute__((weak)) int memcmp(const void * p1, const void * p2, size_t n) {
+    const unsigned char * a = (const unsigned char *)p1;
+    const unsigned char * b = (const unsigned char *)p2;
+    while (n-- > 0u) {
+        if (*a != *b) return (int)*a - (int)*b;
+        a++;
+        b++;
+    }
+    return 0;
+}
 
 /* ============================================================================
  * Segregated Slab + Big-Block Freelist Heap Allocator
@@ -247,11 +281,24 @@ static void push_dec_child(lean_object * child, lean_object ** wl, unsigned * wl
         wl[(*wl_top)++] = child;
     } else {
         /* Safe fallback if worklist is temporarily full */
-        lean_del_object(child);
+        lean_dec_ref_cold(child);
     }
 }
 
-void lean_del_object(lean_object * root) {
+/* Shell-only free used by Lean 4.35 Perceus reset-reuse when reuse misses:
+ * children have already been moved/handled by generated C. */
+void lean_del_object(lean_object * o) {
+    if (!o || lean_is_scalar(o)) return;
+    size_t fsz = lean_object_alloc_size(o);
+    if (o->m_tag == LEAN_ARRAY_TAG && fsz == 0u) {
+        lean_array_object * ar = (lean_array_object *)o;
+        size_t cap_sz = sizeof(lean_array_object) + sizeof(void *) * ar->m_capacity;
+        if (cap_sz <= 1024u) fsz = cap_sz;
+    }
+    ln_uk_free_bytes(o, fsz);
+}
+
+void lean_dec_ref_cold(lean_object * root) {
     if (!root || lean_is_scalar(root) || root->m_rc <= 0) return;
     lean_object * wl[256];
     unsigned top = 0u;
@@ -281,6 +328,8 @@ void lean_del_object(lean_object * root) {
             size_t cap_sz = sizeof(lean_array_object) + sizeof(void *) * ar->m_capacity;
             if (o->m_cs_sz != 0u) fsz = (size_t)o->m_cs_sz;
             else if (cap_sz <= 1024u) fsz = cap_sz;
+        } else if (tag == LEAN_SARRAY_TAG) {
+            fsz = (o->m_cs_sz != 0u) ? (size_t)o->m_cs_sz : 0u;
         } else if (tag == LEAN_STRING_TAG) {
             fsz = (o->m_cs_sz != 0u) ? (size_t)o->m_cs_sz : 0u;
         } else if (tag == LEAN_REF_TAG) {
@@ -618,6 +667,46 @@ uint8_t lean_string_dec_eq(b_lean_obj_arg s1, b_lean_obj_arg s2) {
     return 1u;
 }
 
+lean_obj_res lean_string_to_utf8(b_lean_obj_arg s) {
+    size_t sz = lean_string_byte_size(s);
+    lean_obj_res r = lean_alloc_sarray(1u, sz, sz);
+    if (sz > 0u) {
+        memcpy(lean_sarray_cptr(r), lean_string_cstr(s), sz);
+    }
+    return r;
+}
+
+uint8_t lean_string_validate_utf8(b_lean_obj_arg a) {
+    size_t sz = lean_sarray_size(a);
+    const uint8_t * p = ((const lean_sarray_object *)a)->m_data;
+    size_t i = 0u;
+    while (i < sz) {
+        uint8_t c = p[i];
+        if (c < 0x80u) {
+            i += 1u;
+        } else if ((c & 0xE0u) == 0xC0u) {
+            if (i + 1u >= sz || (p[i + 1u] & 0xC0u) != 0x80u || c < 0xC2u) return 0u;
+            i += 2u;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            if (i + 2u >= sz || (p[i + 1u] & 0xC0u) != 0x80u || (p[i + 2u] & 0xC0u) != 0x80u) return 0u;
+            i += 3u;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            if (i + 3u >= sz || (p[i + 1u] & 0xC0u) != 0x80u || (p[i + 2u] & 0xC0u) != 0x80u || (p[i + 3u] & 0xC0u) != 0x80u) return 0u;
+            i += 4u;
+        } else {
+            return 0u;
+        }
+    }
+    return 1u;
+}
+
+lean_obj_res lean_string_from_utf8_unchecked(lean_obj_arg a) {
+    size_t sz = lean_sarray_size(a);
+    lean_obj_res r = lean_mk_string_from_bytes((const char *)lean_sarray_cptr(a), sz);
+    lean_dec(a);
+    return r;
+}
+
 /* ============================================================================
  * Array Primitives
  * ============================================================================ */
@@ -669,6 +758,78 @@ lean_obj_res lean_array_push(lean_obj_arg a, lean_obj_arg v) {
     r->m_data[ar->m_size] = v;
     lean_dec_ref(a);
     return (lean_object *)r;
+}
+
+lean_obj_res lean_alloc_sarray(unsigned elem_size, size_t size, size_t capacity) {
+    if (capacity < size) capacity = size;
+    size_t data_bytes = (size_t)elem_size * capacity;
+    size_t sz = sizeof(lean_sarray_object) + data_bytes;
+    lean_sarray_object * o = (lean_sarray_object *)ln_uk_alloc_bytes(sz);
+    o->m_header.m_rc = 1;
+    o->m_header.m_cs_sz = (sz <= 1024u) ? (unsigned)sz : 0u;
+    o->m_header.m_other = elem_size;
+    o->m_header.m_tag = LEAN_SARRAY_TAG;
+    o->m_size = size;
+    o->m_capacity = capacity;
+    return (lean_object *)o;
+}
+
+lean_obj_res lean_copy_sarray(lean_obj_arg a, size_t cap) {
+    size_t sz = lean_sarray_size(a);
+    unsigned esz = lean_sarray_elem_size(a);
+    if (cap < sz) cap = sz;
+    lean_obj_res r = lean_alloc_sarray(esz, sz, cap);
+    if (sz > 0u) {
+        memcpy(lean_sarray_cptr(r), lean_sarray_cptr(a), sz * (size_t)esz);
+    }
+    lean_dec(a);
+    return r;
+}
+
+lean_obj_res lean_byte_array_copy(lean_obj_arg a) {
+    return lean_copy_sarray(a, lean_sarray_size(a));
+}
+
+lean_obj_res lean_byte_array_push(lean_obj_arg a, uint8_t b) {
+    lean_object * r;
+    size_t sz = lean_sarray_size(a);
+    size_t cap = lean_sarray_capacity(a);
+    if (lean_is_exclusive(a) && sz < cap) {
+        r = a;
+    } else {
+        size_t ncap = (cap == 0u) ? 16u : (sz < cap ? cap : cap * 2u);
+        if (ncap <= sz) ncap = sz + 16u;
+        r = lean_alloc_sarray(1u, sz, ncap);
+        if (sz > 0u) {
+            memcpy(lean_sarray_cptr(r), lean_sarray_cptr(a), sz);
+        }
+        lean_dec(a);
+    }
+    lean_sarray_cptr(r)[sz] = b;
+    lean_sarray_set_size(r, sz + 1u);
+    return r;
+}
+
+lean_obj_res lean_byte_array_mk(lean_obj_arg a) {
+    size_t sz = lean_array_size(a);
+    lean_obj_res r = lean_alloc_sarray(1u, sz, sz);
+    uint8_t * dst = lean_sarray_cptr(r);
+    for (size_t i = 0u; i < sz; i++) {
+        dst[i] = (uint8_t)lean_unbox(lean_array_uget_borrowed(a, i));
+    }
+    lean_dec(a);
+    return r;
+}
+
+lean_obj_res lean_byte_array_data(lean_obj_arg a) {
+    size_t sz = lean_sarray_size(a);
+    lean_obj_res r = lean_mk_empty_array_with_capacity(lean_box(sz));
+    const uint8_t * src = lean_sarray_cptr(a);
+    for (size_t i = 0u; i < sz; i++) {
+        r = lean_array_push(r, lean_box((size_t)src[i]));
+    }
+    lean_dec(a);
+    return r;
 }
 
 lean_obj_res lean_array_to_list(lean_obj_arg a) {
@@ -1025,6 +1186,11 @@ lean_object * lp_leannative_LeanNativeShell_compilePolicy(lean_object * m) {
 /* Hidden/weak fallbacks if unpruned dead Repr paths reference them */
 lean_object * l_Bool_repr___redArg(uint8_t b) {
     return lean_mk_string(b ? "true" : "false");
+}
+uint32_t l_Char_ofNat(b_lean_obj_arg n) {
+    uint32_t cp = (uint32_t)lean_unbox(n);
+    if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return 0u;
+    return cp;
 }
 lean_object * l_String_quote(lean_object * s) {
     return s;

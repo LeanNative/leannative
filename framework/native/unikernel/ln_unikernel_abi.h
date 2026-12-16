@@ -51,6 +51,7 @@
 #define LN_UK_HVC_YIELD         7u
 #define LN_UK_HVC_NET_KICK      8u
 #define LN_UK_HVC_TIME_MS       9u
+#define LN_UK_HVC_CONSOLE_WRITE 10u
 #define LN_UK_HVC_KEYCHAIN_GET  0x0103u
 
 /* Keychain slots permitted across EL2 Vault -> EL1 Unikernel boundary.
@@ -206,6 +207,54 @@ static inline int ln_uk_l2_pop(struct ln_uk_l2_ring * r, uint8_t * out_frame, ui
     ln_uk_dmb();
     *out_len = len;
     return 1;
+}
+
+static inline uint64_t ln_uk_hvc0(uint64_t op) {
+    register uint64_t x0 __asm__("x0") = op;
+    __asm__ __volatile__("hvc #0" : "+r"(x0) : : "memory");
+    return x0;
+}
+
+static inline uint64_t ln_uk_hvc1(uint64_t op, uint64_t a0) {
+    register uint64_t x0 __asm__("x0") = op;
+    register uint64_t x1 __asm__("x1") = a0;
+    __asm__ __volatile__("hvc #0" : "+r"(x0) : "r"(x1) : "memory");
+    return x0;
+}
+
+static inline uint64_t ln_uk_hvc2(uint64_t op, uint64_t a0, uint64_t a1) {
+    register uint64_t x0 __asm__("x0") = op;
+    register uint64_t x1 __asm__("x1") = a0;
+    register uint64_t x2 __asm__("x2") = a1;
+    __asm__ __volatile__("hvc #0" : "+r"(x0) : "r"(x1), "r"(x2) : "memory");
+    return x0;
+}
+
+static inline uint64_t ln_uk_time_ms(void) {
+    return ln_uk_hvc0(LN_UK_HVC_TIME_MS);
+}
+
+static inline void ln_uk_yield(void) {
+    (void)ln_uk_hvc0(LN_UK_HVC_YIELD);
+}
+
+static inline void ln_uk_net_kick(void) {
+    (void)ln_uk_hvc0(LN_UK_HVC_NET_KICK);
+}
+
+static inline void ln_uk_exit(uint64_t code) {
+    (void)ln_uk_hvc1(LN_UK_HVC_EXIT, code);
+}
+
+static inline void ln_uk_console_write(const char * buf, size_t len) {
+    if (!buf) return;
+    size_t off = 0u;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 512u) chunk = 512u;
+        (void)ln_uk_hvc2(LN_UK_HVC_CONSOLE_WRITE, (uint64_t)(uintptr_t)(buf + off), (uint64_t)chunk);
+        off += chunk;
+    }
 }
 
 #endif /* LN_UNIKERNEL_ABI_H */
