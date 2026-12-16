@@ -290,6 +290,28 @@ def capabilities : List Capability :=
   { name := "clipboard.get", args := "—", result := "`{\"text\":…}`",
     body := [
       .l "answer(@{@\"text\": UIPasteboard.generalPasteboard.string ?: NSNull.null});"] },
+  { name := "document.put", args := "`doc`, `html`, `parts`? (`[{\"cid\",\"type\",\"hex\"}]`)",
+    result := "`{\"ok\":…}`: keeps the HTML, and the images it may show as `cid:…`, under the name `doc` for the node `document`, in memory only and until `document.drop`; another of the same name replaces it for the views made afterwards. `ok` is false for a name or HTML that is missing, or a part that is no image",
+    body := [
+      .l "NSString *doc = LNArgString(args, @\"doc\"), *html = LNArgString(args, @\"html\");",
+      .l "id given = args[@\"parts\"];",
+      .l "NSMutableDictionary *parts = [NSMutableDictionary dictionary];",
+      .l "BOOL good = doc.length > 0 && html != nil;",
+      b "for (id p in [given isKindOfClass:NSArray.class] ? given : @[]) {" [
+          .l "NSDictionary *part = [p isKindOfClass:NSDictionary.class] ? p : @{};",
+          .l "NSString *cid = LNArgString(part, @\"cid\"), *type = LNArgString(part, @\"type\").lowercaseString;",
+          .l "NSData *data = LNDataOf(LNArgString(part, @\"hex\") ?: @\"-\");",
+          .l "// an image and nothing else: an HTML or SVG part would be a page of its own",
+          .l "BOOL image = [type hasPrefix:@\"image/\"] && ![type hasPrefix:@\"image/svg\"];",
+          .l "if (!cid || !data || !image) { good = NO; continue; }",
+          .l "parts[cid] = @{@\"type\": type, @\"data\": data};"],
+      .l "if (good) LNDocuments.all[doc] = @{@\"html\": html, @\"parts\": parts};",
+      .l "answer(@{@\"ok\": @(good)});"] },
+  { name := "document.drop", args := "`doc`", result := "`{\"ok\":true}`: forgets it; a view that shows it goes on showing it",
+    body := [
+      .l "NSString *doc = LNArgString(args, @\"doc\");",
+      .l "if (doc) [LNDocuments.all removeObjectForKey:doc];",
+      .l "answer(@{@\"ok\": @YES});"] },
   { name := "documents", args := "—", result := "`{\"path\":…}` the app's Documents directory",
     body := [
       .l "NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;",

@@ -21,7 +21,7 @@ def storeBody : List Stmt := [
         .l "NSString *t = n[@\"t\"], *k = event[@\"k\"];",
         .l "if ([k isEqualToString:@\"click\"]) return ([t isEqualToString:@\"button\"] && [n[@\"enabled\"] boolValue])",
         .l "    || ([t isEqualToString:@\"screen\"] && [n[@\"refreshable\"] boolValue]);",
-        .l "if ([k isEqualToString:@\"input\"]) return [t isEqualToString:@\"field\"] || [t isEqualToString:@\"input\"];",
+        .l "if ([k isEqualToString:@\"input\"]) return [@[@\"field\", @\"input\", @\"document\"] containsObject:t];",
         .l "if ([k isEqualToString:@\"submit\"]) return ([t isEqualToString:@\"field\"] || [t isEqualToString:@\"input\"]) && [n[@\"submits\"] boolValue];",
         .l "if ([k isEqualToString:@\"toggle\"]) return [t isEqualToString:@\"toggle\"] || [t isEqualToString:@\"disclosure\"];",
         .l "if ([k isEqualToString:@\"select\"]) return [@[@\"tabs\", @\"picker\", @\"stepper\"] containsObject:t];",

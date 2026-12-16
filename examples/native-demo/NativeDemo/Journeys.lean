@@ -129,8 +129,46 @@ def widgets : Journey :=
       see "asking: Push complete (the first notice)"
       see "Push complete (the first notice): "
 
+/-- Someone else's HTML (`Html.document`): what it may show, and that being opened it reaches nobody. The demo's own
+server is at the other end of everything the letter tries, and the screen says what came. -/
+def letter : Journey :=
+  journey "A hostile letter: formatted, reaching nobody, its pictures only when asked for"
+    "A person opens a letter that tries every way HTML has to reach the network. It shows formatted and whole and nothing is asked for; a tapped link only says where it goes; and 'Show images' fetches its images and nothing else."
+    (slug := "letter")
+  where
+    step "'Letter' shows 'Formatted words.' down to 'The last line.', and 'Under the letter.' after it" do
+      launch
+      expect (← scrollTo (Find.button "Letter")) "the Letter button cannot be scrolled into view"
+      click (Find.button "Letter")
+      see "Formatted words."
+      see "Requests: none"
+      checkpoint "journey-letter" "The letter reads 'Formatted words.' under 'Requests: none'"
+      expect (← scrollTo (Find.text "^Under the letter\\.$")) "what follows the letter cannot be reached"
+      see "Under the letter."
+      see "The last line."
+      seeNo "The script ran."
+
+    step "Ten seconds later it has still asked for nothing: 'Requests: none'" do
+      pause 10
+      see "Requests: none"
+
+    step "Tapping 'Open the offer' says where it goes, 'link?who=me', and opens nothing: 'Requests: none'" do
+      click (Find.text "^Open the offer$")
+      seeContains (Find.id "linked") "/link?who=me"
+      see "Requests: none"
+
+    step "'Show images' fetches its images, 'img-plain' among them, and images alone" do
+      expect (← scrollTo (Find.button "Show images")) "Show images cannot be scrolled into view"
+      click (Find.button "Show images")
+      seeContains (Find.id "asked") "/img-plain"
+      pause 5
+      let asked := ((← text (Find.id "asked")).splitOn " ").drop 1
+      log s!"asked for: {asked}"
+      expect (asked.all fun a => a.startsWith "/img-" || a == "connected") s!"something that is no image was asked for: {asked}"
+      checkpoint "journey-letter-images" "The requests name 'img-plain'"
+
 end NativeDemo.Journeys
 
 open NativeDemo.Journeys in
 def main (args : List String) : IO UInt32 :=
-  LeanNative.Journey.main [demo, widgets] args
+  LeanNative.Journey.main [demo, widgets, letter] args

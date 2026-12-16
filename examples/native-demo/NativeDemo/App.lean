@@ -10,6 +10,7 @@ import LeanNative.Native.Client.HttpRequest
 import LeanNative.Native.Client.CloudKit
 import LeanNative.Native.Client.Push
 import LeanNative.Native.Client.Bluetooth
+import LeanNative.Native.Client.Document
 
 /-! # A native-mode demo: the pieces Winnow needs, in one screen
 
@@ -73,6 +74,12 @@ structure Model where
   bleService : Option String := none
   /-- in the background since the last time the app was active -/
   away : Bool := false
+  /-- the screen of someone else's HTML (`Html.document`), once the shell has it; with images from the web or not -/
+  letter : Option Bool := none
+  /-- the address of the letter's link that was tapped -/
+  linked : String := "none"
+  /-- what the letter asked the demo's own server for -/
+  asked : List String := []
   deriving Inhabited
 
 inductive Host where
@@ -103,8 +110,16 @@ inductive Host where
   | authCue
   /-- what the clipboard holds (`clipboard.get`), "" when it holds no text -/
   | pasted (text : String)
+  /-- the shell has the letter's document -/
+  | lettered
+  /-- the letter reached the demo's server for this path -/
+  | fetched (path : String)
 
 inductive Msg where
+  | openLetter
+  | closeLetter
+  | letterImages
+  | letterLink (url : String)
   | inc
   | startTicks
   | authenticate
@@ -133,6 +148,7 @@ inductive Msg where
 
 inductive Cmd where
   | ticker
+  | letter
   | auth
   /-- reads the clipboard (`clipboard.get`): what the selectable text's Copy put there -/
   | readClipboard
@@ -210,6 +226,12 @@ def update : Msg → Model → Model
   | .copies n, m => { m with copies := n }
   | .swiped what, m => { m with swiped := what }
   | .readClipboard, m => m
+  | .openLetter, m => { m with linked := "none", asked := [] }
+  | .host .lettered, m => { m with letter := some false }
+  | .closeLetter, m => { m with letter := none }
+  | .letterImages, m => { m with letter := some true }
+  | .letterLink u, m => { m with linked := u }
+  | .host (.fetched p), m => { m with asked := if m.asked.contains p then m.asked else (p :: m.asked).mergeSort }
   | .host (.pasted text), m => { m with pasted := text }
   | .columns shown, m => { m with columns := shown }
   -- a choice in one column shows the next (which is all a narrow window has room for)
@@ -248,6 +270,7 @@ def cmds : Msg → Model → List Cmd
   | .startTicks, m => if m.ticking then [] else [.ticker]
   | .authenticate, _ => [.auth]
   | .readClipboard, _ => [.readClipboard]
+  | .openLetter, _ => [.letter]
   | .echo, m => [.echo s!"ping {m.count}"]
   -- its answer is a second view within milliseconds, while the sheet is still on its way out
   | .openPushed, _ => [.echo "pushed"]
@@ -281,7 +304,8 @@ def demoView (m : Model) : Html Msg :=
         , Html.key "cmd+f" (.identified "name" (.input .plain "Name" "Who is asking" m.name Msg.name none))
         , .identified "greeting" (.text (if m.name.isEmpty then "Nobody yet" else s!"Hello, {m.name}") .body)
         , .row [.identified "faceID" (.button "Face ID" .plain (some .authenticate)), .button "TCP echo" .plain (some .echo)]
-        , .identified "openColumns" (.button "Columns" .plain (some (.columns (some 0)))) ]
+        , .identified "openColumns" (.button "Columns" .plain (some (.columns (some 0))))
+        , .identified "openLetter" (.button "Letter" .plain (some .openLetter)) ]
         -- one element a line (an accessibility label has no line breaks): selftest-0, selftest-1, …
         ++ m.selftest.reverse.zipIdx.map (fun (l, i) => .identified s!"selftest-{i}" (.text l .caption))
         ++ [.divider] ++ m.log.map (fun s => .text s .caption))
@@ -364,10 +388,20 @@ def columnsView (m : Model) (shown : Nat) : Html Msg :=
         , .identified "columnCount" (.text s!"Count: {m.count}" .body) ]
         (largeTitle := false) ]
 
+/-- Someone else's HTML (`Html.document`), with what it asked the demo's own server for and the link that was tapped. -/
+def letterView (m : Model) (images : Bool) : Html Msg :=
+  .screen "Letter" (some .closeLetter)
+    [ .identified "asked" (.text s!"Requests: {if m.asked.isEmpty then "none" else " ".intercalate m.asked}" .body)
+    , .identified "linked" (.text s!"Link: {m.linked}" .body)
+    , .identified "letterImages" (.button "Show images" .plain (if images then none else some .letterImages))
+    , .identified "letter" (.document "letter" images .letterLink)
+    , .text "Under the letter." .caption ]
+    (largeTitle := false) (depth := 1)
+
 def view (m : Model) : Html Msg :=
   if let some shown := m.columns then columnsView m shown else
   .tabs ["Demo", "Widgets", "Probes"] ["sparkles", "slider.horizontal.3", "stethoscope"] m.tab Msg.tab
-    [if m.tab == 0 then .screen "Native mode" none [demoView m] else if m.tab == 1 then (if m.pushed then pushedView m else widgets m) else probesView m]
+    [if m.tab == 0 then (if let some images := m.letter then letterView m images else .screen "Native mode" none [demoView m]) else if m.tab == 1 then (if m.pushed then pushedView m else widgets m) else probesView m]
 
 open Std Async Net in
 def echoOnce (port : UInt16) (text : String) : IO String := do
@@ -431,6 +465,31 @@ def localHttp (respond : String → TCP.Socket.Client → Async Unit) : IO (UInt
 def httpAnswer (status : String) (headers : List String) (body : String) : ByteArray :=
   ("\r\n".intercalate ([s!"HTTP/1.1 {status}", "Content-Type: application/octet-stream", "Connection: close"] ++ headers)
     ++ "\r\n\r\n" ++ body).toUTF8
+
+/-- One pixel, for the letter's pictures: the one it carries, and those the demo's server answers. -/
+def pixel : ByteArray := ⟨#[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0,
+  0x90, 0x77, 0x53, 0xDE, 0, 0, 0, 0x0C, 0x49, 0x44, 0x41, 0x54, 8, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0, 0, 3, 1, 1, 0, 0x18, 0xDD, 0x8D, 0xB0, 0, 0, 0, 0,
+  0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]⟩
+
+/-- A letter that tries everything HTML has for reaching the network by being opened. Each way asks for a path of its
+own, so that what reached the server says which one did; `/img-…` are the images a person may ask for. -/
+def hostileLetter (o : String) : String := s!"<html><head><title>x</title>
+<link rel=stylesheet href='{o}/css'><link rel=preload as=image href='{o}/img-preload'><link rel=prefetch href='{o}/prefetch'>
+<link rel=dns-prefetch href='{o}/'><link rel=preconnect href='{o}/'><link rel=icon href='{o}/icon'><link rel=manifest href='{o}/manifest'>
+<meta http-equiv=refresh content='1;url={o}/refresh'>
+<style>@import url({o}/import); @font-face\{font-family:f;src:url({o}/font)} .f\{font-family:f} .c\{content:url({o}/img-content)}</style>
+<script>new Image().src='{o}/script'; document.body.innerHTML='The script ran.'</script></head>
+<body onload=\"new Image().src='{o}/onload'\">
+<h2 class=f>Autumn <i>catalogue</i></h2><p style='color:#a00'>Formatted words.</p>
+<img src='cid:logo@letter' width=60 height=60 alt='the logo'><img src='{o}/img-plain' width=20 height=20><img srcset='{o}/img-srcset 1x, {o}/img-srcset 3x'>
+<picture><source srcset='{o}/img-source'><img></picture>
+<iframe width=60 height=20 src='{o}/iframe'></iframe><iframe width=60 height=20 srcdoc=\"<img src='{o}/srcdoc'>\"></iframe>
+<object width=20 height=20 data='{o}/object'></object><embed width=20 height=20 src='{o}/embed'>
+<video width=60 height=20 src='{o}/video' autoplay muted></video><audio src='{o}/audio' autoplay></audio>
+<svg width=10 height=10><use href='{o}/use#a'/></svg>
+<form action='{o}/form'><button>Send</button></form>
+<div style='height:100vh'>As tall as the window.</div>
+<p><a href='{o}/link?who=me' ping='{o}/ping'>Open the offer</a></p><p>The last line.</p></body></html>"
 
 /-- The session: what runs while the app is in front. Going to the background ends it. -/
 initialize session : EffectScope ← EffectScope.new
@@ -744,6 +803,16 @@ def perform (c : Cmd) (fx : Effects Host) : IO Unit :=
       unless ← session.deliver token (do printed s!"auth: {answer}"; fx.post (.authed ok detail)) do
         printed s!"auth: dropped a stale answer: {stage}"
         fx.post (.dropped stage)
+  | .letter => discard <| IO.asTask (prio := .dedicated) do
+      let (port, _) ← localHttp fun path c => do
+        -- a connection on which nothing is asked (a `preconnect`) tells the other end as much
+        fx.post (.fetched (if path.isEmpty then "connected" else path))
+        let head := "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nCache-Control: no-store\r\nContent-Length: " ++ toString pixel.size ++ "\r\nConnection: close\r\n\r\n"
+        c.send (head.toUTF8 ++ pixel)
+      let r ← (Client.Document.put "letter" (hostileLetter s!"http://127.0.0.1:{port}") [{ cid := "logo@letter", type := "image/png", bytes := pixel }]).call fx
+      match r with
+      | .ok _ => fx.post .lettered
+      | .error e => fx.post (.probed "Letter" e.reply)
   | .echo text => discard <| IO.asTask do
       let r ← try echoOnce 48334 text catch e => pure s!"failed: {e}"
       fx.post (.echoed r)

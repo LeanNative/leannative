@@ -111,7 +111,7 @@ whenever another app is in front, and the Mac takes no app-switcher snapshots.
 |---|---|
 | `auth` | LocalAuthentication is available (Touch ID or the login password); not exercised by the selftest. Its sheet is another process's, and hiding the app does not dismiss it: an answer given after the app was hidden is dropped (team-signed, below) |
 | `keychain.*` | Catalyst uses the data-protection keychain: an ad-hoc build has no keychain access group, so writes answer `status: -34018` (errSecMissingEntitlement) and reads `null`; a build signed with a team identity has one. An item behind the person's presence (`access`) has not been tried on a Mac |
-| `clipboard.*`, `paths`, `documents`, `exclude-from-backup`, `open`, `build` | available (UIKit's pasteboard is the Mac's) |
+| `clipboard.*`, `document.*`, `paths`, `documents`, `exclude-from-backup`, `open`, `build` | available (UIKit's pasteboard is the Mac's) |
 | `http.get` | available, SOCKS included (the SOCKS probe answers 200 with ATYP 3) |
 | `ble.*` | CoreBluetooth is available; the app declares `NSBluetoothAlwaysUsageDescription` as on iOS |
 | `bgtask.*` | handlers register, but the Mac runs no background tasks: `bgtask.schedule` answers `unavailable` (the system's `notPermitted`, renamed), `refreshStatus` answers what UIKit says (`available`) |
@@ -345,7 +345,7 @@ no Keychain entitlement and every write fails with -34018; items are this device
 says `synchronizable`: true, which names iCloud Keychain items instead, accessible while unlocked, and
 matches only those; `set` takes raw bytes as `hex` in place of a UTF-8 `value`, and `get` with `hex`: true
 answers `{"hex":…|null}`, for keys that are not text),
-`clipboard.get/set` (`set` takes `localOnly` and `expiresIn` seconds: kept off Universal Clipboard and
+`document.put/drop` (HTML and its images for the node `document`), `clipboard.get/set` (`set` takes `localOnly` and `expiresIn` seconds: kept off Universal Clipboard and
 cleared after that time), `paths`, `exclude-from-backup` (with `complete`: also `FileProtectionType.complete`), `documents` (the Documents path, for Lean's file I/O), `http.get` (HTTPS through
 URLSession: ephemeral; a redirect is followed only within its origin, the same scheme, host and port (the
 scheme's own port when none is written), so never https→http and never to another port of the same host, and
@@ -833,8 +833,21 @@ where the back button is that screen's `dismiss`; a column beside the others has
 `progress`, `icon`, `qr`, `share` (text, or a file by path), `link`, `page` (a bundled HTML file: scripts off, every
 non-file request blocked by a content rule list, `embedded` added to `<body>`; a screen or sheet holding
 a page gives it the remaining space instead of scrolling),
+`document` (HTML from someone else, below),
 `empty`, `disclosure` and `stepper` (its optional `detail`, e.g. "2 of 3", is shown as a labeled value in place of the number), with the events `select n` and `dismiss` (PROTOCOL.md). Every
 constructor has its `Sat` case, so `advertises_iff` and the `Spec`/`CmdSpec` theorems cover them.
+
+**HTML from someone else** (`Html.document`, with `Client.Document.put` and `drop`): a letter, a feed's article. The
+app gives the shell the HTML and the images it names as `cid:…` once, under a name, and the node shows them by that
+name: in the view tree they would cross the wire at every update. They are in memory only. The view is as tall as
+what it holds, on white, and scrolls with its screen. Scripts are off, and being shown it reaches nobody. Four things
+each see to that: a content policy before the document's first byte, a content rule list that blocks every load, no
+navigation but the first, and a proxy that does not exist. Images from the web load only with `remote := true`, which
+builds the view again. A tapped link opens nothing: its address is the node's `input`. There is no link preview and no
+menu on a link or an image, since their Open would go around the app. native-demo's `letter` journey opens one that
+tries the ways HTML has, against a server of the demo's own, and expects no connection at all. What that does not
+see is a name being looked up without a connection; `x-dns-prefetch-control` is off, and nothing tests it.
+
 While the scene is not active the shell covers the window (app-switcher snapshots never show it).
 A screen whose title changes is a new screen to the renderer: it starts scrolled to its top.
 
