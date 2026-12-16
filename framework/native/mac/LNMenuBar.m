@@ -55,7 +55,10 @@
     [NSApp setActivationPolicy:shown ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory];
 }
 - (void)front { [NSApp activateIgnoringOtherApps:YES]; }
-- (void)quit { [NSApp terminate:nil]; }
+/// Not at once: this is called from a block on the main queue, and `terminate:` waits in a run loop of its own for UIKit to
+/// put the window away, which takes the main queue. It waited for itself: five seconds until the system ended the app, or for
+/// good. A timer of the run loop is outside the queue.
+- (void)quit { [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0 inModes:@[NSRunLoopCommonModes]]; }
 
 /// What a test reads: what is there, without a picture of the screen.
 - (NSDictionary *)state {
