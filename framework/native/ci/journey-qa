@@ -116,6 +116,35 @@ VISION_OBJC_SOURCE = r"""
 #import <ImageIO/ImageIO.h>
 #include <stdio.h>
 
+// `img` with its colors inverted when more of it is dark than light (a screenshot in dark mode), else NULL.
+// The caller releases it.
+static CGImageRef invertedIfDark(CGImageRef img) {
+    size_t w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    CGRect all = CGRectMake(0, 0, w, h);
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    enum { side = 64 };
+    unsigned char small[side * side] = {0};
+    CGContextRef c = CGBitmapContextCreate(small, side, side, 8, side, gray, (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    if (!c) return NULL;
+    CGContextDrawImage(c, CGRectMake(0, 0, side, side), img);
+    CGContextRelease(c);
+    unsigned long sum = 0;
+    for (size_t i = 0; i < sizeof small; i++) sum += small[i];
+    if (sum / sizeof small >= 128) return NULL;
+    CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+    c = CGBitmapContextCreate(NULL, w, h, 8, 0, rgb, (CGBitmapInfo)kCGImageAlphaNoneSkipLast);
+    CGColorSpaceRelease(rgb);
+    if (!c) return NULL;
+    CGContextDrawImage(c, all, img);
+    CGContextSetBlendMode(c, kCGBlendModeDifference);
+    CGContextSetRGBFillColor(c, 1, 1, 1, 1);
+    CGContextFillRect(c, all);
+    CGImageRef out = CGBitmapContextCreateImage(c);
+    CGContextRelease(c);
+    return out;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc < 2) {
@@ -145,7 +174,7 @@ int main(int argc, const char *argv[]) {
             }
             for (VNRecognizedTextObservation *obs in request.results) {
                 VNRecognizedText *top = [[obs topCandidates:1] firstObject];
-                if (top.string.length > 0) [lines addObject:top.string];
+                if (top.string.length > 0 && ![lines containsObject:top.string]) [lines addObject:top.string];
             }
         }];
         req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
@@ -154,6 +183,13 @@ int main(int argc, const char *argv[]) {
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
         NSError *err = nil;
         BOOL ok = [handler performRequests:@[req] error:&err];
+        // Vision misreads light text on dark more often ("contirmation"): a dark screenshot is read inverted too
+        CGImageRef inverted = ok ? invertedIfDark(img) : NULL;
+        if (inverted) {
+            handler = [[VNImageRequestHandler alloc] initWithCGImage:inverted options:@{}];
+            ok = [handler performRequests:@[req] error:&err];
+            CGImageRelease(inverted);
+        }
         CGImageRelease(img);
         NSError *finalErr = err ?: cbErr;
         if (!ok || finalErr) {
@@ -402,6 +438,7 @@ def ocr_png_texts(png_path: Path, width: int, height: int, text_chunks: dict):
     if not isinstance(arr, list):
         raise QAFailure(f"{png_path.name}: macOS Vision OCR returned non-list JSON")
     lines = [str(x).strip() for x in arr if str(x).strip()]
+    lines += ocr_count_variants(lines)
     lines += ocr_digit_variants(lines)
     _OCR_TEXT_CACHE[cache_key] = lines
     return list(lines)
@@ -423,6 +460,21 @@ def ocr_digit_variants(lines):
     variants = []
     for line in lines:
         variant = OCR_NUMBERLIKE_RE.sub(lambda m: m.group(0).translate(OCR_DIGIT_FOR), line)
+        if variant != line and variant not in lines and variant not in variants:
+            variants.append(variant)
+    return variants
+
+
+# "2 of 3" with a space Vision dropped: "2of3", "2 of3".
+OCR_COUNT_RE = re.compile(r"(?<![^\W_])([0-9]+) ?of ?([0-9]+)(?![^\W_])")
+
+
+def ocr_count_variants(lines):
+    """Each OCR line with the spaces of its "2 of 3" put back, when Vision dropped one: kept beside the line as it
+    was read, like `ocr_digit_variants`. It adds spaces only, so it changes no number."""
+    variants = []
+    for line in lines:
+        variant = OCR_COUNT_RE.sub(r"\1 of \2", line)
         if variant != line and variant not in lines and variant not in variants:
             variants.append(variant)
     return variants
