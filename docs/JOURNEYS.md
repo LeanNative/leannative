@@ -295,7 +295,9 @@ PNG paths. No backend is sent video frames; for the MP4 only the path, duration,
 2. **Claim support.** Each claim is compared with its own evidence and nothing else in the bundle. A checkpoint's
    evidence is the text of its own screenshot: what macOS Vision OCR reads in the `.png` (`VNRecognizeTextRequest`,
    compiled from pure Objective-C with no Swift and no third-party packages), or, in a test fixture, the text the
-   PNG carries in a `visible_texts` text chunk, which is read in place of OCR. On macOS, a helper build failure or OCR error/timeout fails the run rather
+   PNG carries in a `visible_texts` text chunk, which is read in place of OCR. A mostly dark screenshot is read a
+   second time with its colors inverted, since Vision misreads light text on dark more often, and either reading
+   supports a claim; a count whose spaces Vision dropped ("2of3") is read as "2 of 3" too. On macOS, a helper build failure or OCR error/timeout fails the run rather
    than silently yielding no text; the helper is installed under a fixed executable name (`leannative-vision-ocr`)
    so macOS keeps its compiled Vision model cache across runs (after the first one-time on-device compilation for a
    machine and macOS build, OCR finishes in a fraction of a second per screenshot). A step's evidence is its own

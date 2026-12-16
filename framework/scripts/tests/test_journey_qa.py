@@ -467,6 +467,14 @@ class OcrDigitVariantTests(unittest.TestCase):
     def test_words_and_numbers_vision_read_right_have_no_variant(self):
         self.assertEqual(qa.ocr_digit_variants(["I agree", "Oil and Olive", "Count: 250", "Hello world"]), [])
 
+    def test_a_count_gets_its_dropped_spaces_back_and_no_other_number(self):
+        self.assertEqual(qa.ocr_count_variants(["2of2", "Signatures 2 of2", "1 of 250"]), ["2 of 2", "Signatures 2 of 2"])
+        self.assertEqual(qa.ocr_count_variants(["2 of 2", "bc1q2of3x", "proof 2", "2 offers"]), [])
+        evidence = ["2of2"] + qa.ocr_count_variants(["2of2"])
+        self.assertEqual(qa.claim_support("Shows '2 of 2'", evidence, "on screen")[0], [])
+        for false in ("Shows '1 of 2'", "Shows '2 of 3'", "Shows '2 of 21'"):
+            self.assertTrue(qa.claim_support(false, evidence, "on screen")[0], false)
+
     def test_true_number_claim_passes_and_false_one_still_fails(self):
         evidence = ["Window spend O of 250"]
         evidence += qa.ocr_digit_variants(evidence)
