@@ -111,6 +111,7 @@ whenever another app is in front, and the Mac takes no app-switcher snapshots.
 |---|---|
 | `auth` | LocalAuthentication is available (Touch ID or the login password); not exercised by the selftest. Its sheet is another process's, and hiding the app does not dismiss it: an answer given after the app was hidden is dropped (team-signed, below) |
 | `keychain.*` | Catalyst uses the data-protection keychain: an ad-hoc build has no keychain access group, so writes answer `status: -34018` (errSecMissingEntitlement) and reads `null`; a build signed with a team identity has one. An item behind the person's presence (`access`) has not been tried on a Mac |
+| `mac.*` | only here, in an app with `menuBar := true` ("An app that goes on with its window closed") |
 | `clipboard.*`, `paths`, `documents`, `exclude-from-backup`, `open`, `build` | available (UIKit's pasteboard is the Mac's) |
 | `http.get` | available, SOCKS included (the SOCKS probe answers 200 with ATYP 3) |
 | `ble.*` | CoreBluetooth is available; the app declares `NSBluetoothAlwaysUsageDescription` as on iOS |
@@ -837,6 +838,15 @@ a page gives it the remaining space instead of scrolling),
 constructor has its `Sat` case, so `advertises_iff` and the `Spec`/`CmdSpec` theorems cover them.
 While the scene is not active the shell covers the window (app-switcher snapshots never show it).
 A screen whose title changes is a new screen to the renderer: it starts scrolled to its top.
+
+**An app that goes on with its window closed** (a Mac; `LeanNative.Native.Client.Mac`). With `menuBar := true` and
+`mac.*` in the manifest, the Mac Catalyst build has an icon in the menu bar whose menu the app writes (`mac.menu`; a
+choice is the system event `{"menu":id}`), one window that closes and opens again while Lean goes on (`mac.window`),
+a place in the Dock always or only with a window (`mac.dock`), and start at login (`mac.login`), where it opens with
+no window. The icon is drawn by a small AppKit bundle in the app's PlugIns (`mac/LNMenuBar.m`), since Catalyst has no call
+for one: Objective-C, in the app's own process. The iOS build has none of it, and there each capability answers
+`unsupported`. A test asks `mac.state` what there is, and in a Debug build chooses an item with `press`, reads the
+window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
 
 **A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or

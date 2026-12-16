@@ -113,6 +113,10 @@ structure Manifest where
   notice that carries `content-available` wakes the app. The App ID needs Push Notifications turned on at
   Apple, which automatic signing does not do. -/
   push : Bool := false
+  /-- An app that keeps working on a Mac with its window closed (`mac.*`): a menu bar icon, start at login, and one
+  window that closes and opens again. It puts the framework's AppKit bundle (framework/native/mac) into the Mac
+  build's PlugIns, and needs `mac := .catalyst`. -/
+  menuBar : Bool := false
   /-- iCloud containers for CloudKit (`com.apple.developer.icloud-container-identifiers`) -/
   iCloudContainers : List String := []
   /-- `keychain-access-groups`; none: the app's default group -/
@@ -177,7 +181,8 @@ def Manifest.infoPlist (m : Manifest) : Json :=
     [("CFBundleDisplayName", Json.str m.displayName)] ++ version ++ [("UILaunchScreen", Json.mkObj [])] ++
     -- the shell's scene delegate (LeanNativeShell.h)
     [("UIApplicationSceneManifest", Json.mkObj [
-        ("UIApplicationSupportsMultipleScenes", false),
+        -- without it the system neither closes the app's window for it nor opens one
+        ("UIApplicationSupportsMultipleScenes", Json.bool m.menuBar),
         ("UISceneConfigurations", Json.mkObj [("UIWindowSceneSessionRoleApplication", Json.arr #[Json.mkObj [
             ("UISceneConfigurationName", "Default"), ("UISceneDelegateClassName", "LNSceneDelegate")]])])])] ++
     orientations ++ m.usage.map (fun (k, v) => (k, Json.str v)) ++ tasks ++
@@ -261,9 +266,22 @@ def Manifest.project (m : Manifest) (p : Paths) : Json :=
     ([("type", "application"), ("platform", "iOS"), ("sources", Json.arr sources.toArray),
      ("info", Json.mkObj [("path", Json.str s!"{p.build}/Info.plist"), ("properties", m.infoPlist)]),
      ("settings", Json.mkObj [("base", m.appSettings p)])] : List (String × Json)) ++
+    (if m.menuBar then
+      -- XcodeGen's `macOS` filter of an iOS target is its Mac Catalyst build
+      [("dependencies", Json.arr #[Json.mkObj [("target", "LNMenuBar"), ("platformFilter", "macOS"), ("embed", true), ("link", false),
+        ("codeSign", true), ("copy", Json.mkObj [("destination", "plugins")])]])] else []) ++
     (if entitlements == Json.mkObj [] then [] else
       [("entitlements", Json.mkObj [("path", Json.str s!"{p.build}/{m.name}.entitlements"), ("properties", entitlements)])])
-  let targets := [(m.name, app)] ++ tests.toList.map fun (n, t) => (n, m.testTarget p t)
+  let team : List (String × Json) := match m.team with
+    | some t => [("DEVELOPMENT_TEAM", Json.str t), ("CODE_SIGN_STYLE", "Automatic")]
+    | none => [("CODE_SIGN_IDENTITY", Json.str "-")]
+  let menuBar := if !m.menuBar then [] else [("LNMenuBar", Json.mkObj [
+    ("type", "bundle"), ("platform", "macOS"), ("deploymentTarget", "14.0"),
+    ("sources", Json.arr #[Json.mkObj [("path", Json.str s!"{p.native}/mac"), ("name", "LNMenuBar")]]),
+    ("info", Json.mkObj [("path", Json.str s!"{p.build}/LNMenuBar-Info.plist"), ("properties", Json.mkObj [("NSPrincipalClass", "LNMenuBar")])]),
+    ("settings", Json.mkObj [("base", Json.mkObj ([("PRODUCT_BUNDLE_IDENTIFIER", Json.str (m.bundleId ++ ".menubar")), ("PRODUCT_NAME", "LNMenuBar"),
+      ("SKIP_INSTALL", yes true), ("GENERATE_INFOPLIST_FILE", yes false)] ++ team))])])]
+  let targets := [(m.name, app)] ++ menuBar ++ tests.toList.map fun (n, t) => (n, m.testTarget p t)
   let scheme := Json.mkObj <|
     [("build", Json.mkObj [("targets", Json.mkObj <|
         [(m.name, Json.str "all")] ++ tests.toList.map fun (n, _) => (n, strs ["test"]))])] ++
@@ -324,7 +342,10 @@ def requirements : List (String × (Json → Json → List String)) := [
     (if nonEmptyStr ent "aps-environment" || nonEmptyStr ent "com.apple.developer.aps-environment" then []
      else ["uses push.*, but the entitlements have no aps-environment (push := true)"]) ++
     (if (strList info "UIBackgroundModes").contains "remote-notification" then []
-     else ["uses push.*, but Info.plist's UIBackgroundModes has no remote-notification (push := true)"]))]
+     else ["uses push.*, but Info.plist's UIBackgroundModes has no remote-notification (push := true)"])),
+  ("mac", fun info _ =>
+    if ((info.getObjValD "UIApplicationSceneManifest").getObjValAs? Bool "UIApplicationSupportsMultipleScenes").toOption == some true then []
+    else ["uses mac.*, but the app has no menu bar bundle and cannot open its window again (menuBar := true)"])]
 
 /-- `ble.connect` and `ble.*` are both family `ble`. -/
 def family (use : String) : String := (use.splitOn ".").headD use
@@ -344,6 +365,7 @@ def Manifest.problems (m : Manifest) : List String :=
   (m.uses.filter (!known ·) |>.map fun u => s!"uses {u}: the shell has no such capability (LeanNativeShell.capabilities)") ++
   (m.unlisted.filter (!known ·) |>.map fun u => s!"unlisted {u}: the shell has no such capability (LeanNativeShell.capabilities)") ++
   (m.backgroundTasks.filter (·.1.isEmpty) |>.map fun _ => "backgroundTasks: an empty identifier") ++
+  (if m.menuBar && !(m.mac matches .catalyst) then ["menuBar: only a Mac Catalyst app has one (mac := .catalyst)"] else []) ++
   -- Swift is declared, a file at a time: a directory or a `.swift` among the other sources would be Swift
   -- the checks were not told of
   (m.nativeSources.filter (·.endsWith ".swift") |>.map fun s =>
