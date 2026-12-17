@@ -83,7 +83,7 @@ The native shell (framework/native/README.md) also renders these nodes:
 
 | node | JSON | children (`c`) | accepted events |
 |---|---|---|---|
-| input | `{"t":"input","kind":"plain"\|"secure"\|"multiline"\|"number"\|"decimal","label","placeholder","value","submits"}` | — | `input`; `submit` iff `submits` |
+| input | `{"t":"input","kind":"plain"\|"secure"\|"multiline"\|"number"\|"decimal"\|"email"\|"letter","label","placeholder","value","submits"}` | — | `input`; `submit` iff `submits` |
 | list | `{"t":"list","c":[…]}` | yes | — |
 | section | `{"t":"section","header","footer","c":[…]}` | yes | — |
 | labeled | `{"t":"labeled","label","value"}` | — | — |
