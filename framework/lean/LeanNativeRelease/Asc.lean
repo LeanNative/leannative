@@ -18,7 +18,10 @@ The API (https://api.appstoreconnect.apple.com/v1) through curl, a new token for
   `APPSTORE_CONFIRM_SUBMIT=yes`.
 
 The build is the one `TESTFLIGHT_BUILD_ID` names, else the one with `TESTFLIGHT_MARKETING_VERSION` and
-`TESTFLIGHT_BUILD_NUMBER` (waited for while Apple ingests it), else the newest upload (TestFlight only).
+`TESTFLIGHT_BUILD_NUMBER` (waited for while Apple ingests it), else the newest upload (TestFlight only). An app for
+iOS and for the Mac has two builds of one version and number, one for each: `TESTFLIGHT_PLATFORM` (`IOS` or `MAC_OS`,
+App Store Connect's names) says which is meant, and then no step finds the other. Unset, as for an app with one
+platform, builds are looked up without it, and the App Store's steps take iOS.
 
 Retries are where App Store Connect was seen to need them: it answers 500 in bursts (a read is retried five
 times, a write never, since a 500 does not say whether it was applied), an upload appears minutes after
@@ -29,6 +32,20 @@ does. -/
 
 namespace LeanNativeRelease.Asc
 open Lean
+
+/-- App Store Connect's names of the platforms LeanNative builds for. -/
+inductive Platform where
+  | ios | mac
+  deriving BEq, Repr
+
+def Platform.name : Platform → String
+  | .ios => "IOS" | .mac => "MAC_OS"
+
+/-- As `altool -t` names it. -/
+def Platform.altool : Platform → String
+  | .ios => "ios" | .mac => "macos"
+
+def Platform.ofName? (s : String) : Option Platform := [Platform.ios, .mac].find? (·.name == s)
 
 structure Config where
   keyId : String
@@ -56,11 +73,21 @@ structure Config where
   appName : Option String := none
   sku : Option String := none
   ipa : Option String := none
+  /-- which of an app's platforms the steps are for; none: the app has one -/
+  platform : Option Platform := none
+
+/-- The filter of `/builds` that keeps the other platform's build out. -/
+def Config.buildsOf (c : Config) : String := (c.platform.map fun p => s!"&filter[preReleaseVersion.platform]={p.name}").getD ""
+
+def Config.platformName (c : Config) : String := (c.platform.getD .ios).name
 
 def Config.fromEnv : IO Config := do
   let keyId ← need "ASC_KEY_ID"
   let home := (← IO.getEnv "HOME").getD ""
   let version ← env? "TESTFLIGHT_MARKETING_VERSION"
+  let platform ← (← env? "TESTFLIGHT_PLATFORM").mapM fun s => match Platform.ofName? s with
+    | some p => pure p
+    | none => fail s!"TESTFLIGHT_PLATFORM is {s}, not IOS or MAC_OS"
   return { keyId, issuer := ← need "ASC_ISSUER_ID",
            keyPath := (← env? "ASC_KEY_PATH").getD s!"{home}/.appstoreconnect/private_keys/AuthKey_{keyId}.p8",
            bundleId := ← need "APP_BUNDLE_ID",
@@ -73,7 +100,7 @@ def Config.fromEnv : IO Config := do
            appStoreVersionString := (← env? "APPSTORE_VERSION_STRING").orElse fun _ => version,
            appStoreNotesFile := ← env? "APPSTORE_WHATS_NEW_FILE",
            confirmSubmit := (← env? "APPSTORE_CONFIRM_SUBMIT") == some "yes",
-           appName := ← env? "APP_NAME", sku := ← env? "APP_SKU", ipa := ← env? "APP_IPA" }
+           appName := ← env? "APP_NAME", sku := ← env? "APP_SKU", ipa := ← env? "APP_IPA", platform }
 
 /-! ## Requests -/
 
@@ -128,7 +155,7 @@ def Config.findBuild (c : Config) : IO String := do
     let aid ← c.appId
     for attempt in [1:c.waitAttempts + 1] do
       let found := rows (← c.get
-        s!"/builds?filter[app]={aid}&filter[version]={build}&filter[preReleaseVersion.version]={version}&limit=2")
+        s!"/builds?filter[app]={aid}&filter[version]={build}&filter[preReleaseVersion.version]={version}{c.buildsOf}&limit=2")
       if found.size > 1 then fail s!"expected one build {version} ({build}); found {found.size}"
       if let some row := found[0]? then return idOf row
       warn s!"waiting for uploaded version {version} build {build} to appear (attempt {attempt}/{c.waitAttempts})"
@@ -136,7 +163,7 @@ def Config.findBuild (c : Config) : IO String := do
     fail s!"uploaded version {version} build {build} never appeared"
   | _, _ =>
     let aid ← c.appId
-    let some row := (rows (← c.get s!"/builds?filter[app]={aid}&sort=-uploadedDate&limit=1"))[0]?
+    let some row := (rows (← c.get s!"/builds?filter[app]={aid}{c.buildsOf}&sort=-uploadedDate&limit=1"))[0]?
       | fail "the app has no builds"
     return idOf row
 
@@ -180,7 +207,7 @@ def Config.upload (c : Config) : IO Unit := do
   let keyEnv := match (System.FilePath.mk c.keyPath).parent with
     | some dir => #[("API_PRIVATE_KEYS_DIR", some dir.toString)]
     | none => #[]
-  discard <| run "xcrun" #["altool", "--upload-app", "-f", ipa, "-t", "ios", "--apiKey", c.keyId, "--apiIssuer", c.issuer]
+  discard <| run "xcrun" #["altool", "--upload-app", "-f", ipa, "-t", (c.platform.getD .ios).altool, "--apiKey", c.keyId, "--apiIssuer", c.issuer]
     (env := keyEnv)
   say s!"uploaded {ipa}"
 
@@ -287,17 +314,19 @@ def Config.status (c : Config) (bid : String) : IO Unit := do
 /-- Read only: the token works, the app record and its newest build. -/
 def Config.check (c : Config) : IO Unit := do
   let aid ← c.appId
-  let newest := (rows (← c.get s!"/builds?filter[app]={aid}&sort=-uploadedDate&limit=1&include=preReleaseVersion"))[0]?
-  match newest with
-  | some b => say s!"App Store Connect: app {aid} ({c.bundleId}); newest build {idOf b}, build number {strOf (attr b "version")}, {strOf (attr b "processingState")}, uploaded {strOf (attr b "uploadedDate")}"
-  | none => say s!"App Store Connect: app {aid} ({c.bundleId}); no builds"
+  let answer ← c.get s!"/builds?filter[app]={aid}{c.buildsOf}&sort=-uploadedDate&limit=1&include=preReleaseVersion"
+  let version := ((arrOf (answer.getObjValD "included")).find? fun r => strOf (r.getObjValD "type") == "preReleaseVersions").map
+    fun r => s!", version {strOf (attr r "version")} for {strOf (attr r "platform")}"
+  match (rows answer)[0]? with
+  | some b => say s!"App Store Connect: app {aid} ({c.bundleId}); newest build {idOf b}, build number {strOf (attr b "version")}, {strOf (attr b "processingState")}, uploaded {strOf (attr b "uploadedDate")}{version.getD ""}"
+  | none => say s!"App Store Connect: app {aid} ({c.bundleId}); no builds{(c.platform.map fun p => s!" for {p.name}").getD ""}"
 
 /-! ## App Store -/
 
 def Config.versionId (c : Config) : IO String := do
   if let some id := c.appStoreVersionId then return id
   let some s := c.appStoreVersionString | fail "set APPSTORE_VERSION_ID or APPSTORE_VERSION_STRING"
-  let found := rows (← c.get s!"/apps/{← c.appId}/appStoreVersions?filter[platform]=IOS&filter[versionString]={s}&limit=2")
+  let found := rows (← c.get s!"/apps/{← c.appId}/appStoreVersions?filter[platform]={c.platformName}&filter[versionString]={s}&limit=2")
   unless found.size == 1 do fail s!"expected exactly one App Store version {s}; found {found.size}"
   return idOf found[0]!
 
@@ -348,7 +377,7 @@ def Config.appStoreNotes (c : Config) : IO Unit := do
 
 def Config.openSubmissions (c : Config) : IO (Array Json) := do
   return rows (← c.get
-    s!"/reviewSubmissions?filter[app]={← c.appId}&filter[platform]=IOS&filter[state]=READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES&limit=10")
+    s!"/reviewSubmissions?filter[app]={← c.appId}&filter[platform]={c.platformName}&filter[state]=READY_FOR_REVIEW,WAITING_FOR_REVIEW,IN_REVIEW,UNRESOLVED_ISSUES&limit=10")
 
 /-- Prints everything first, then fails on whatever is missing, so the log shows the metadata behind
 "complete". -/
@@ -428,7 +457,7 @@ def Config.appStoreSubmit (c : Config) : IO Unit := do
       pure (idOf row)
     | none =>
       let created ← c.call "POST" "/reviewSubmissions" (Json.mkObj [("data", Json.mkObj [("type", "reviewSubmissions"),
-        ("attributes", Json.mkObj [("platform", "IOS")]),
+        ("attributes", Json.mkObj [("platform", c.platformName)]),
         ("relationships", Json.mkObj [("app", Json.mkObj [("data", resource "apps" aid)])])])])
       say s!"appstore: created submission {idOf (created.getObjValD "data")}"
       pure (idOf (created.getObjValD "data"))

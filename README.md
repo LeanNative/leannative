@@ -285,7 +285,9 @@ ahead of the user's keychains in their search list, and removed at the end, the 
 | `append-notes <notes> <line>` | a last paragraph for What to Test (what the build bundles, say), on the runner only |
 | `verify-app <app> [--distribution]` | the bundle identifier, team, version and build number asked for; export compliance declared; the asset-catalog icon; the signature and its application identifier; the iCloud container when there is one (production for distribution); debugging off; arm64 only; no Swift library linked or bundled, or with `LNSwiftSources` in Info.plist (the manifest's `swiftSources`) the system's Swift libraries linked and none bundled |
 | `verify-ipa <ipa>` | the exported package's one app, for distribution, and its SHA-256 recorded for the upload to check |
-| `testflight <step>` | App Store Connect: `wait-processing`, `notes`, `internal`, `check` (read only), `status`, `external` (beta review, a person's step), `register-bundle-id`, `create-app`, `upload`, and the App Store version's `appstore-status`, `appstore-attach`, `appstore-notes`, `appstore-submit` |
+| `verify-app` of a Mac Catalyst app | known by its `Contents`: the same under the Mac's names, and the App Sandbox, the category, the hardened runtime, both processors, every bundle in its PlugIns, and for distribution the profile inside it |
+| `verify-pkg <pkg>` | the Mac's installer package: its signature and team, its one app for distribution, its SHA-256 recorded |
+| `testflight <step>` | (with `TESTFLIGHT_PLATFORM`, `IOS` or `MAC_OS`, only that platform's builds) App Store Connect: `wait-processing`, `notes`, `internal`, `check` (read only), `status`, `external` (beta review, a person's step), `register-bundle-id`, `create-app`, `upload`, and the App Store version's `appstore-status`, `appstore-attach`, `appstore-notes`, `appstore-submit` |
 | `jwt` | an App Store Connect API token (ES256, 20 minutes) for a person's own requests |
 
 A release needs a successful run of the app's CI workflow (not a pull request's) on the tagged tree. A
@@ -328,6 +330,23 @@ On a Mac, `lake build leannative/leannative-release` in the app's directory buil
 every `testflight` step but `upload` against `framework/scripts/fake_asc.py`, a local stand-in for App Store
 Connect; and a small app, signed ad hoc, through the bundle checks. `upload` (`xcrun altool`) runs only in a
 real release.
+
+**The Mac.** With `platform: macos` the same workflow releases the app's Mac Catalyst build: universal, exported as a
+`.pkg`, uploaded with `altool -t macos`. Its manifest says what App Store Connect asks of a Mac app and not of an iPhone's:
+
+```lean
+  mac := .catalyst
+  macSandbox := some {}                                        -- the App Sandbox, with outgoing connections
+  macCategory := some "public.app-category.productivity"
+```
+
+The Mac build is then signed with entitlements of its own (push under its Mac name, the sandbox, `macEntitlements`), and
+with the hardened runtime when it has a team; the iOS build's are as before. An app for both calls the workflow twice in
+one run, once for each, so the two builds share a version and a number, and the Mac's call `needs` the other: two at
+once on one Mac would undo each other's keychain search list. The GitHub release is the iOS call's. A person adds the
+macOS platform to the app record in App Store Connect before the first upload. The Intel half of Lean's libraries is
+fetched on the runner and checked against its digest; an owner's Mac that keeps the archive in `~/lean-x86_64` is not
+asked to download it again.
 
 **A build per pull request.** With `preview-version` (and `upload: true`) the same workflow uploads a build
 of something not released, so a pull request can be tried on a phone before it is merged: it goes to
