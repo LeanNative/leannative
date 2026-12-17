@@ -3,6 +3,7 @@
 import LeanNative.Cli
 import LeanNative.Cmd
 import LeanNative.CmdCli
+import LeanNative.HostRuntime
 import LeanNative.Native
 import LeanNative.Spec
 import LeanNative.Gate

@@ -1,4 +1,5 @@
 import LeanNativeShell.Manifest
+import LeanNativeShell.Silo
 import LeanNativeShell.App
 
 /-! # The app manifest: what generation refuses, and what it writes
@@ -356,6 +357,80 @@ def main : IO UInt32 := do
   check "Manifest.main with leancov_rt.c includes -lleancpp and zero callProblems"
     (covRc == 0 && covTxt.contains "-lleancpp")
   IO.FS.removeDirAll tmp
+
+  -- Hardware capabilities & Silo TLV manifest generation
+  let hwMan : Manifest := { base with uses := ["key.*", "random.bytes", "clock.*", "audio.*", "camera.*"] }
+  accepted "key.*, random.bytes, clock.*, audio.*, camera.* accepted in manifest" hwMan
+  let keyCaps := caps (some ["key.*"])
+  check "key.*: Security.framework + LocalAuthentication, software fallback only in simulator" (
+    keyCaps.contains "SecKeyCreateRandomKey" && keyCaps.contains "SecKeyCopyKeyExchangeResult"
+    && keyCaps.contains "SecKeyCreateSignature" && keyCaps.contains "kSecAttrTokenIDSecureEnclave"
+    && keyCaps.contains "LNKeyDerToRaw64" && keyCaps.contains "LocalAuthentication"
+    && keyCaps.contains "#if TARGET_OS_SIMULATOR")
+  let simOnlyKeyFallback : Bool :=
+    match (between keyCaps "[name isEqualToString:@\"key.create\"]" "} else if").splitOn "#if TARGET_OS_SIMULATOR" with
+    | [before, rest] =>
+      let inside := (rest.splitOn "#endif").headD ""
+      let after := (rest.splitOn "#endif").getD 1 ""
+      inside.contains "@\"software\"" && !before.contains "@\"software\"" && !after.contains "@\"software\""
+    | _ => false
+  check "key.create: software fallback strictly inside #if TARGET_OS_SIMULATOR" simOnlyKeyFallback
+  let randCaps := caps (some ["random.bytes"])
+  check "random.bytes: SecRandomCopyBytes" (randCaps.contains "SecRandomCopyBytes")
+  let clockCaps := caps (some ["clock.*"])
+  check "clock.*: clock_gettime_nsec_np and NSTimeZone" (
+    clockCaps.contains "clock_gettime_nsec_np(CLOCK_UPTIME_RAW)" && clockCaps.contains "NSTimeZone")
+  let avCaps := caps (some ["audio.*", "camera.*"])
+  check "audio.* and camera.*: structured unsupported arms" (
+    avCaps.contains "@\"audio.open\"" && avCaps.contains "@\"camera.open\"" && avCaps.contains "@\"kind\": @\"unsupported\"")
+
+  -- Silo capability bitmask & SILO_MANIFEST TLV binary/C-array
+  let siloMan : Manifest := { base with
+    uses := ["auth", "key.*", "http.get", "random.bytes", "clock.*", "audio.*", "camera.*"]
+    usage := [("NSFaceIDUsageDescription", "Unlock.")] }
+  let mask := Silo.capMask64 siloMan.uses (fbFlip := true)
+  let bit (n : UInt64) : UInt64 := (1 : UInt64) <<< n
+  check "silo: capMask64 sets auth(0), key(3), http.get(4), random(7), clock(8), audio(10), camera(11), fb.flip(12) and omits http.request(5)" (
+    (mask &&& bit 0) != 0 && (mask &&& bit 3) != 0 && (mask &&& bit 4) != 0
+    && (mask &&& bit 5) == 0 && (mask &&& bit 7) != 0 && (mask &&& bit 8) != 0
+    && (mask &&& bit 10) != 0 && (mask &&& bit 11) != 0 && (mask &&& bit 12) != 0)
+  match Silo.manifestBytes siloMan (fbFlip := true) with
+  | .error ps => check "silo: manifestBytes succeeds" false s!"{ps}"
+  | .ok bytes =>
+    check "silo: header starts with SLMN0001" (bytes.extract 0 8 == "SLMN0001".toUTF8)
+    match Silo.decodeManifest bytes with
+    | .error e => check "silo: decodeManifest round-trips" false e
+    | .ok dec =>
+      check "silo: decodeManifest matches version, capMask64, appId, uses" (
+        dec.version == 1 && dec.capMask64 == mask && dec.appId == base.bundleId && dec.uses == siloMan.uses)
+  check "silo: manifestBytes rejects unknown capability"
+    ((Silo.manifestBytes { base with uses := ["nfc.*"] }) matches .error _)
+  match Silo.renderManifestC siloMan "test_silo_manifest" (fbFlip := true) with
+  | .error ps => check "silo: renderManifestC succeeds" false s!"{ps}"
+  | .ok csrc =>
+    -- Compile-check ln_cap_abi.h + generated SILO_MANIFEST C array as freestanding C99
+    let child ← IO.Process.spawn
+      { cmd := "/usr/bin/clang"
+        args := #["-std=c99", "-fsyntax-only", "-ffreestanding", "-Wall", "-Wextra", "-Werror", "-I../native/unikernel", "-x", "c", "-"]
+        stdin := .piped
+        stdout := .piped
+        stderr := .piped }
+    let probe := "#include \"ln_cap_abi.h\"\n" ++ csrc ++ "\n" ++
+      "_Static_assert(sizeof(struct silo_manifest_tlv) == 32, \"silo_manifest_tlv size\");\n" ++
+      "_Static_assert(sizeof(struct ln_cap_audio_ring) == 0x14C0, \"audio_ring size\");\n" ++
+      "_Static_assert(offsetof(struct ln_cap_audio_ring, tail) == 0x40, \"audio_ring tail align\");\n" ++
+      "_Static_assert(offsetof(struct ln_cap_camera_meta, buf0_off) == 0x30, \"camera buf0_off align\");\n" ++
+      "_Static_assert(offsetof(struct ln_cap_json_ring, tail) == 0x40, \"json_ring tail align\");\n" ++
+      "int _ln_cap_abi_check(void) { return (test_silo_manifest_len >= sizeof(struct silo_manifest_tlv)) && ln_silo_cap_bit_allowed(0x1ULL, LN_SILO_CAP_BIT_AUTH); }\n"
+    let child ← (do
+      let (stdin, child) ← child.takeStdin
+      stdin.putStr probe
+      stdin.flush
+      pure child)
+    let err ← child.stderr.readToEnd
+    let rc ← child.wait
+    check "silo: ln_cap_abi.h + renderManifestC passes freestanding C99 clang check" (rc == 0) err
+
   let n ← failures.get
   IO.println (if n == 0 then "manifest: all passed" else s!"manifest: {n} failed")
   return if n == 0 then 0 else 1

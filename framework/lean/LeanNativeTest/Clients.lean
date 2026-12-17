@@ -8,6 +8,11 @@ import LeanNative.Native.Client.WebAuth
 import LeanNative.Native.Client.Push
 import LeanNative.Native.Client.Pick
 import LeanNative.Native.Client.Calendar
+import LeanNative.Native.Client.Key
+import LeanNative.Native.Client.Random
+import LeanNative.Native.Client.Clock
+import LeanNative.Native.Client.Audio
+import LeanNative.Native.Client.Camera
 import LeanNativeShell.Capabilities
 
 /-! # The typed clients against wire fixtures and a fake shell
@@ -58,6 +63,21 @@ def item : Keychain.Item := { key := "wallet", service := some "org.example.app"
 /-- An item behind the person's presence, and a kept authentication's id as the shell gives one. -/
 def seed : Keychain.Item := { key := "seed", service := some "org.example.app", access := .userPresence }
 def kept : String := "5C2B4E0E-6C0B-4F27-9B43-0B2B1C3A7D11"
+
+def samplePub65 : ByteArray := Id.run do
+  let mut b := ByteArray.empty.push 0x04
+  for i in [0:64] do b := b.push (i + 1).toUInt8
+  return b
+
+def samplePeer65 : ByteArray := Id.run do
+  let mut b := ByteArray.empty.push 0x04
+  for i in [0:64] do b := b.push (i + 2).toUInt8
+  return b
+
+def sampleDigest32 : ByteArray := Id.run do
+  let mut b := ByteArray.empty
+  for i in [0:32] do b := b.push (i + 0x10).toUInt8
+  return b
 
 def addedJson : Keychain.Added → Json
   | .added => Json.str "added"
@@ -141,7 +161,44 @@ def cases : List (String × Case) := [
   ("push.unregister", .of Push.unregister unit),
   ("push.permission", .of Push.permission fun p => Json.mkObj [("status", Json.str p.name), ("shows", Json.bool p.shows)]),
   ("push.ask", .of (Push.ask (badge := false)) Json.bool),
-  ("push.complete", .of (Push.complete 7 .newData) Json.bool) ]
+  ("push.complete", .of (Push.complete 7 .newData) Json.bool),
+  ("key.create", .of (Key.create "device-id" (service := some "org.example.app") (access := .userPresence) (hardware := .preferred)) fun i =>
+    Json.mkObj [("publicKey", Json.str (hexOf i.publicKey)), ("backed", Json.str i.backed.name),
+                ("access", Json.str i.access.name), ("curve", Json.str i.curve)]),
+  ("key.public", .of (Key.publicKey "device-id" (service := some "org.example.app")) (Json.str ∘ hexOf)),
+  ("key.agree", .of (Key.agree "device-id" samplePeer65 (service := some "org.example.app") (context := some kept)) (Json.str ∘ hexOf)),
+  ("key.sign.message", .of (Key.sign "device-id" (.message "hello".toUTF8) (service := some "org.example.app")) (Json.str ∘ hexOf)),
+  ("key.sign.digest32", .of (Key.sign "device-id" (.digest32 sampleDigest32) (service := some "org.example.app") (context := some kept)) (Json.str ∘ hexOf)),
+  ("key.delete", .of (Key.delete "device-id" (service := some "org.example.app")) unit),
+  ("key.info", .of (Key.info "device-id" (service := some "org.example.app")) fun i? =>
+    optJson (i?.map fun i => Json.mkObj [("publicKey", Json.str (hexOf i.publicKey)), ("backed", Json.str i.backed.name),
+                                         ("access", Json.str i.access.name), ("curve", Json.str i.curve)])),
+  ("random.bytes", .of (Random.bytes 4) (Json.str ∘ hexOf)),
+  ("clock.now", .of Clock.now fun n =>
+    Json.mkObj [("monoMs", toJson n.monoMs), ("wallMs", optJson (n.wallMs.map toJson)),
+                ("wallSource", Json.str n.wallSource.name), ("tzOffsetMin", optJson (n.tzOffsetMin.map toJson))]),
+  ("clock.timezone", .of (Clock.timezone (atSeconds := some 1797336000) (zone := some "Europe/Berlin")) fun tz =>
+    Json.mkObj [("id", Json.str tz.id), ("offset", toJson tz.offset)]),
+  ("audio.open", .of (Audio.openStream .duplex 8000 1 160) fun h =>
+    Json.mkObj [("handle", toJson h.handle), ("ringOff", toJson h.ringOff),
+                ("slotBytes", toJson h.slotBytes), ("slots", toJson h.slots)]),
+  ("audio.setRoute", .of (Audio.setRoute 1 .speaker) unit),
+  ("audio.setGain", .of (Audio.setGain 1 256) unit),
+  ("audio.close", .of (Audio.close 1) unit),
+  ("camera.list", .of Camera.list fun ss =>
+    Json.arr (ss.map fun s => Json.mkObj [("sensorId", toJson s.sensorId), ("name", Json.str s.name),
+                                          ("width", toJson s.width), ("height", toJson s.height),
+                                          ("format", Json.str s.format), ("facing", optJson (s.facing.map Json.str))])),
+  ("camera.open", .of (Camera.openStream 0 1280 720) fun h =>
+    Json.mkObj [("handle", toJson h.handle), ("buf0Off", toJson h.buf0Off), ("buf1Off", toJson h.buf1Off),
+                ("stride", toJson h.stride), ("bytesPerFrame", toJson h.bytesPerFrame)]),
+  ("camera.acquireFrame", .of (Camera.acquireFrame 1) fun f =>
+    Json.mkObj [("bufIdx", toJson f.bufIdx), ("seq", toJson f.seq), ("tsMs", toJson f.tsMs)]),
+  ("camera.releaseFrame", .of (Camera.releaseFrame 1 0) unit),
+  ("camera.captureStill", .of (Camera.captureStill 0 640 480) fun s =>
+    Json.mkObj [("width", toJson s.width), ("height", toJson s.height), ("format", Json.str s.format),
+                ("bytes", Json.str (hexOf s.bytes))]),
+  ("camera.close", .of (Camera.close 1) unit) ]
 
 def errorMatches (want : Json) (e : Error) : Bool :=
   let field (k : String) (have_ : Json) : Bool := match want.getObjVal? k with

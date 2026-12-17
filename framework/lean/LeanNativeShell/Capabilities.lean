@@ -490,7 +490,229 @@ def capabilities : List Capability :=
     body := [.l "[LNPush.shared ask:args answer:answer];"] },
   { name := "push.complete", args := "`tag` (the notice's, from `{\"push\":…}`), `result`? (`newData`, `noData` or `failed`; `noData`)",
     result := "`{\"ok\":true}`: iOS is told the app has done with the notice (it waits about thirty seconds, and gives an app that answers sooner more such wakes); or `{\"ok\":false,\"error\":\"notPending\"}` when it was answered already, by the app or by the shell (which tells the app `{\"pushExpired\":{\"tag\"}}` at twenty-four seconds and answers `failed` a second later)",
-    body := [.l "[LNPush.shared complete:args answer:answer];"] } ]
+    body := [.l "[LNPush.shared complete:args answer:answer];"] },
+  { name := "key.create", args := "`key`, `service`?, `curve`? (`p256`), `access`? (`unlocked`|`userPresence`), `hardware`? (`required`|`preferred`)",
+    result := "`{\"ok\":true,\"curve\":\"p256\",\"publicKey\":hex65,\"backed\":…,\"access\":…}` or `{\"ok\":false,\"error\":…,\"kind\":…}` (`unsupported` when `hardware` is `required` and Secure Enclave is unavailable; software fallback under `#if TARGET_OS_SIMULATOR` when `hardware` is `preferred`)",
+    body := [
+      .l "NSData *tag = [self keyTagData:args];",
+      .l "if (!tag) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"missing key\"}); return; }",
+      .l "NSString *curve = LNArgString(args, @\"curve\") ?: @\"p256\";",
+      .l "if (![curve isEqualToString:@\"p256\"]) { answer(@{@\"ok\": @NO, @\"error\": @\"unsupported\", @\"kind\": @\"unsupported\", @\"detail\": @\"only p256 is supported\"}); return; }",
+      .l "int access = LNKeyAccess(args);",
+      .l "if (access < 0) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"invalid access\"}); return; }",
+      .l "NSString *hardware = LNArgString(args, @\"hardware\") ?: @\"required\";",
+      .l "if (![@[@\"required\", @\"preferred\"] containsObject:hardware]) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"invalid hardware\"}); return; }",
+      .l "NSMutableDictionary *existsQuery = [self keyBaseQuery:tag];",
+      .l "existsQuery[(__bridge id)kSecReturnRef] = @YES;",
+      .l "existsQuery[(__bridge id)kSecUseAuthenticationContext] = LNKeyNoInteraction();",
+      .l "CFTypeRef existing = NULL;",
+      .l "OSStatus existsStatus = SecItemCopyMatching((__bridge CFDictionaryRef)existsQuery, &existing);",
+      .l "if (existing) CFRelease(existing);",
+      .l "if (existsStatus == errSecSuccess) { answer(LNKeyStatusError(errSecDuplicateItem, @\"duplicate\")); return; }",
+      .l "if (existsStatus != errSecItemNotFound) { answer(LNKeyStatusError(existsStatus, @\"failed\")); return; }",
+      .l "NSString *accessLabel = access == 1 ? @\"ln-key:userPresence\" : @\"ln-key:unlocked\";",
+      .l "NSMutableDictionary *privAttrs = [@{(__bridge id)kSecAttrIsPermanent: @YES, (__bridge id)kSecAttrApplicationTag: tag, (__bridge id)kSecAttrLabel: accessLabel} mutableCopy];",
+      .blk [("if (access == 1) {", [
+          .l "CFErrorRef acErr = NULL;",
+          .l "SecAccessControlRef ac = SecAccessControlCreateWithFlags(kCFAllocatorDefault, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecAccessControlPrivateKeyUsage | kSecAccessControlUserPresence, &acErr);",
+          .l "if (acErr) CFRelease(acErr);",
+          .l "if (!ac) { answer(@{@\"ok\": @NO, @\"error\": @\"unsupported\", @\"kind\": @\"unsupported\", @\"detail\": @\"SecAccessControl unavailable\"}); return; }",
+          .l "privAttrs[(__bridge id)kSecAttrAccessControl] = (__bridge_transfer id)ac;"]),
+        ("} else {", [
+          .l "privAttrs[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;"])] "}",
+      .l "NSDictionary *seParams = @{(__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom, (__bridge id)kSecAttrKeySizeInBits: @256, (__bridge id)kSecAttrTokenID: (__bridge id)kSecAttrTokenIDSecureEnclave, (__bridge id)kSecPrivateKeyAttrs: privAttrs};",
+      .l "CFErrorRef cfErr = NULL;",
+      .l "SecKeyRef privKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)seParams, &cfErr);",
+      .l "NSString *backed = @\"secureEnclave\";",
+      .l "NSString *appliedAccess = access == 1 ? @\"userPresence\" : @\"unlocked\";",
+      .pp "#if TARGET_OS_SIMULATOR",
+      b "if (!privKey && [hardware isEqualToString:@\"preferred\"]) {" [
+          .l "if (cfErr) { CFRelease(cfErr); cfErr = NULL; }",
+          .l "NSMutableDictionary *swPriv = [@{(__bridge id)kSecAttrIsPermanent: @YES, (__bridge id)kSecAttrApplicationTag: tag, (__bridge id)kSecAttrLabel: accessLabel} mutableCopy];",
+          .blk [("if (access == 1) {", [
+              .l "CFErrorRef swAcErr = NULL;",
+              .l "SecAccessControlRef swAc = SecAccessControlCreateWithFlags(kCFAllocatorDefault, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, kSecAccessControlUserPresence, &swAcErr);",
+              .l "if (swAcErr) CFRelease(swAcErr);",
+              .l "if (swAc) swPriv[(__bridge id)kSecAttrAccessControl] = (__bridge_transfer id)swAc;",
+              .l "else swPriv[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;"]),
+            ("} else {", [
+              .l "swPriv[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;"])] "}",
+          .l "NSDictionary *swParams = @{(__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom, (__bridge id)kSecAttrKeySizeInBits: @256, (__bridge id)kSecPrivateKeyAttrs: swPriv};",
+          .l "privKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)swParams, &cfErr);",
+          b "if (!privKey && access == 1) {" [
+              .l "NSError *swErr = cfErr ? (__bridge_transfer NSError *)cfErr : nil;",
+              .l "cfErr = NULL;",
+              b "if (!swErr || swErr.code == errSecAuthFailed || swErr.code == errSecParam) {" [
+                  .l "[swPriv removeObjectForKey:(__bridge id)kSecAttrAccessControl];",
+                  .l "swPriv[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;",
+                  .l "swPriv[(__bridge id)kSecAttrLabel] = @\"ln-key:unlocked\";",
+                  .l "appliedAccess = @\"unlocked\";",
+                  .l "privKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)swParams, &cfErr);"]],
+          .l "if (privKey) backed = @\"software\";"],
+      .pp "#endif",
+      .l "if (!privKey) { answer(LNKeyCFError(cfErr, @\"unsupported\")); return; }",
+      .l "CFErrorRef expErr = NULL;",
+      .l "NSString *pubHex = LNKeyPublicHex(privKey, &expErr);",
+      .l "CFRelease(privKey);",
+      .l "if (!pubHex) { answer(LNKeyCFError(expErr, @\"failed\")); return; }",
+      .l "answer(@{@\"ok\": @YES, @\"curve\": @\"p256\", @\"publicKey\": pubHex, @\"backed\": backed, @\"access\": appliedAccess});"] },
+  { name := "key.public", args := "`key`, `service`?",
+    result := "`{\"ok\":true,\"publicKey\":hex65}` (uncompressed SEC1 `0x04||x||y`)",
+    body := [
+      .l "NSData *tag = [self keyTagData:args];",
+      .l "if (!tag) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"missing key\"}); return; }",
+      .l "NSMutableDictionary *query = [self keyBaseQuery:tag];",
+      .l "query[(__bridge id)kSecReturnRef] = @YES;",
+      .l "query[(__bridge id)kSecUseAuthenticationContext] = LNKeyNoInteraction();",
+      .l "CFTypeRef out = NULL;",
+      .l "OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &out);",
+      .l "if (status != errSecSuccess || !out) { answer(LNKeyStatusError(status, @\"failed\")); return; }",
+      .l "SecKeyRef privKey = (SecKeyRef)out;",
+      .l "CFErrorRef expErr = NULL;",
+      .l "NSString *pubHex = LNKeyPublicHex(privKey, &expErr);",
+      .l "CFRelease(privKey);",
+      .l "if (!pubHex) { answer(LNKeyCFError(expErr, @\"failed\")); return; }",
+      .l "answer(@{@\"ok\": @YES, @\"publicKey\": pubHex});"] },
+  { name := "key.agree", args := "`key`, `peerPublicKey` (hex65), `service`?, `context`?",
+    result := "`{\"ok\":true,\"sharedSecret\":hex32}` (raw 32-byte ECDH shared secret)",
+    body := [
+      .l "NSData *tag = [self keyTagData:args];",
+      .l "NSString *peerHex = LNArgString(args, @\"peerPublicKey\");",
+      .l "NSData *peerData = peerHex ? LNDataOf(peerHex) : nil;",
+      .l "if (!tag || !peerData || peerData.length != 65 || ((const uint8_t *)peerData.bytes)[0] != 0x04) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"invalid key or peerPublicKey\"}); return; }",
+      .l "CFErrorRef peerErr = NULL;",
+      .l "SecKeyRef peerKey = SecKeyCreateWithData((__bridge CFDataRef)peerData, (__bridge CFDictionaryRef)@{(__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom, (__bridge id)kSecAttrKeyClass: (__bridge id)kSecAttrKeyClassPublic}, &peerErr);",
+      .l "if (!peerKey) { answer(LNKeyCFError(peerErr, @\"badArgs\")); return; }",
+      .l "NSMutableDictionary *query = [self keyBaseQuery:tag];",
+      .l "query[(__bridge id)kSecReturnRef] = @YES;",
+      .l "query[(__bridge id)kSecUseAuthenticationContext] = [self liveContext:LNArgString(args, @\"context\")] ?: LNKeyNoInteraction();",
+      .l "CFTypeRef out = NULL;",
+      .l "OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &out);",
+      .l "if (status != errSecSuccess || !out) { CFRelease(peerKey); answer(LNKeyStatusError(status, @\"failed\")); return; }",
+      .l "SecKeyRef privKey = (SecKeyRef)out;",
+      .l "CFErrorRef dhErr = NULL;",
+      .l "CFDataRef ssRef = SecKeyCopyKeyExchangeResult(privKey, kSecKeyAlgorithmECDHKeyExchangeStandard, peerKey, (__bridge CFDictionaryRef)@{}, &dhErr);",
+      .l "CFRelease(peerKey);",
+      .l "CFRelease(privKey);",
+      .l "if (!ssRef) { answer(LNKeyCFError(dhErr, @\"failed\")); return; }",
+      .l "NSData *ss = (__bridge_transfer NSData *)ssRef;",
+      .l "if (ss.length != 32) { answer(@{@\"ok\": @NO, @\"error\": @\"failed\", @\"kind\": @\"failed\", @\"detail\": @\"unexpected ECDH output size\"}); return; }",
+      .l "answer(@{@\"ok\": @YES, @\"sharedSecret\": LNHexOf(ss)});"] },
+  { name := "key.sign", args := "`key`, `message` (hex) or `digest32` (hex32), `service`?, `context`?",
+    result := "`{\"ok\":true,\"signature\":hex64}` (raw 64-byte `r||s` ECDSA-SHA256 signature)",
+    body := [
+      .l "NSData *tag = [self keyTagData:args];",
+      .l "NSString *msgHex = LNArgString(args, @\"message\");",
+      .l "NSString *digHex = LNArgString(args, @\"digest32\");",
+      .l "if (!tag || (msgHex != nil) == (digHex != nil)) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"provide key and exactly one of message or digest32\"}); return; }",
+      .l "BOOL isDigest = digHex != nil;",
+      .l "NSData *inData = isDigest ? LNDataOf(digHex) : LNDataOf(msgHex);",
+      .l "if (!inData || (isDigest && inData.length != 32)) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"invalid input hex or digest32 length\"}); return; }",
+      .l "NSMutableDictionary *query = [self keyBaseQuery:tag];",
+      .l "query[(__bridge id)kSecReturnRef] = @YES;",
+      .l "query[(__bridge id)kSecUseAuthenticationContext] = [self liveContext:LNArgString(args, @\"context\")] ?: LNKeyNoInteraction();",
+      .l "CFTypeRef out = NULL;",
+      .l "OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &out);",
+      .l "if (status != errSecSuccess || !out) { answer(LNKeyStatusError(status, @\"failed\")); return; }",
+      .l "SecKeyRef privKey = (SecKeyRef)out;",
+      .l "CFErrorRef sigErr = NULL;",
+      .l "SecKeyAlgorithm alg = isDigest ? kSecKeyAlgorithmECDSASignatureDigestX962SHA256 : kSecKeyAlgorithmECDSASignatureMessageX962SHA256;",
+      .l "CFDataRef derRef = SecKeyCreateSignature(privKey, alg, (__bridge CFDataRef)inData, &sigErr);",
+      .l "CFRelease(privKey);",
+      .l "if (!derRef) { answer(LNKeyCFError(sigErr, @\"failed\")); return; }",
+      .l "NSData *raw = LNKeyDerToRaw64((__bridge_transfer NSData *)derRef);",
+      .l "if (!raw) { answer(@{@\"ok\": @NO, @\"error\": @\"failed\", @\"kind\": @\"failed\", @\"detail\": @\"malformed DER signature\"}); return; }",
+      .l "answer(@{@\"ok\": @YES, @\"signature\": LNHexOf(raw)});"] },
+  { name := "key.delete", args := "`key`, `service`?",
+    result := "`{\"ok\":true}` (also succeeds when absent)",
+    body := [
+      .l "NSData *tag = [self keyTagData:args];",
+      .l "if (!tag) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"missing key\"}); return; }",
+      .l "OSStatus status = SecItemDelete((__bridge CFDictionaryRef)[self keyBaseQuery:tag]);",
+      .l "if (status == errSecSuccess || status == errSecItemNotFound) { answer(@{@\"ok\": @YES}); return; }",
+      .l "answer(LNKeyStatusError(status, @\"failed\"));"] },
+  { name := "key.info", args := "`key`, `service`?",
+    result := "`{\"ok\":true,\"exists\":true,\"curve\":\"p256\",\"publicKey\":hex65,\"backed\":…,\"access\":…}` or `{\"ok\":true,\"exists\":false}`",
+    body := [
+      .l "NSData *tag = [self keyTagData:args];",
+      .l "if (!tag) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"missing key\"}); return; }",
+      .l "NSMutableDictionary *query = [self keyBaseQuery:tag];",
+      .l "query[(__bridge id)kSecReturnAttributes] = @YES;",
+      .l "query[(__bridge id)kSecReturnRef] = @YES;",
+      .l "query[(__bridge id)kSecUseAuthenticationContext] = LNKeyNoInteraction();",
+      .l "CFTypeRef out = NULL;",
+      .l "OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &out);",
+      .l "if (status == errSecItemNotFound) { answer(@{@\"ok\": @YES, @\"exists\": @NO}); return; }",
+      .l "if (status != errSecSuccess || !out) { answer(LNKeyStatusError(status, @\"failed\")); return; }",
+      .l "NSDictionary *info = (__bridge_transfer NSDictionary *)out;",
+      .l "SecKeyRef privKey = (__bridge SecKeyRef)info[(__bridge id)kSecValueRef];",
+      .l "if (!privKey) { answer(@{@\"ok\": @NO, @\"error\": @\"failed\", @\"kind\": @\"failed\", @\"detail\": @\"missing key ref\"}); return; }",
+      .l "CFErrorRef expErr = NULL;",
+      .l "NSString *pubHex = LNKeyPublicHex(privKey, &expErr);",
+      .l "if (!pubHex) { answer(LNKeyCFError(expErr, @\"failed\")); return; }",
+      .l "NSString *tokenID = info[(__bridge id)kSecAttrTokenID];",
+      .l "NSString *backed = [tokenID isKindOfClass:NSString.class] && [tokenID isEqualToString:(__bridge NSString *)kSecAttrTokenIDSecureEnclave] ? @\"secureEnclave\" : @\"software\";",
+      .l "NSString *label = info[(__bridge id)kSecAttrLabel];",
+      .l "NSString *access = [label isKindOfClass:NSString.class] && [label isEqualToString:@\"ln-key:userPresence\"] ? @\"userPresence\" : @\"unlocked\";",
+      .l "answer(@{@\"ok\": @YES, @\"exists\": @YES, @\"curve\": @\"p256\", @\"publicKey\": pubHex, @\"backed\": backed, @\"access\": access});"] },
+  { name := "random.bytes", args := "`count` (`0..4096`)",
+    result := "`{\"ok\":true,\"hex\":…}` cryptographically random bytes via `SecRandomCopyBytes`",
+    body := [
+      .l "NSNumber *countNum = LNArgNumber(args, @\"count\");",
+      .l "if (!countNum || countNum.doubleValue != (double)countNum.integerValue || countNum.integerValue < 0 || countNum.integerValue > 4096) { answer(@{@\"ok\": @NO, @\"error\": @\"badArgs\", @\"kind\": @\"failed\", @\"detail\": @\"count must be 0..4096\"}); return; }",
+      .l "NSUInteger count = (NSUInteger)countNum.integerValue;",
+      .l "if (count == 0) { answer(@{@\"ok\": @YES, @\"hex\": @\"\"}); return; }",
+      .l "NSMutableData *buf = [NSMutableData dataWithLength:count];",
+      .l "int rc = SecRandomCopyBytes(kSecRandomDefault, count, buf.mutableBytes);",
+      .l "if (rc != errSecSuccess) { answer(@{@\"ok\": @NO, @\"error\": @\"failed\", @\"kind\": @\"failed\", @\"code\": @(rc)}); return; }",
+      .l "answer(@{@\"ok\": @YES, @\"hex\": LNHexOf(buf)});"] },
+  { name := "clock.now", args := "—",
+    result := "`{\"monoMs\":…,\"wallMs\":…,\"wallSource\":\"rtc\",\"tzOffsetMin\":…}` monotonic uptime and wall clock",
+    body := [
+      .l "uint64_t monoMs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000ULL;",
+      .l "NSDate *now = [NSDate date];",
+      .l "int64_t wallMs = (int64_t)([now timeIntervalSince1970] * 1000.0);",
+      .l "NSInteger tzOffsetMin = [NSTimeZone.localTimeZone secondsFromGMTForDate:now] / 60;",
+      .l "answer(@{@\"monoMs\": @(monoMs), @\"wallMs\": @(wallMs), @\"wallSource\": @\"rtc\", @\"tzOffsetMin\": @(tzOffsetMin)});"] },
+  { name := "clock.timezone", args := "`at`?, `zone`?",
+    result := "`{\"id\":…,\"offset\":…}` time zone identifier and seconds east of UTC (compatible with `timezone`)",
+    body := [
+      .l "NSString *name = LNArgString(args, @\"zone\");",
+      .l "NSTimeZone *zone = name ? [NSTimeZone timeZoneWithName:name] : NSTimeZone.localTimeZone;",
+      .l "if (!zone) { answer(@{@\"error\": @\"unknown\"}); return; }",
+      .l "id at = args[@\"at\"];",
+      .l "NSDate *when = [at isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[at doubleValue]] : [NSDate date];",
+      .l "answer(@{@\"id\": zone.name ?: @\"\", @\"offset\": @([zone secondsFromGMTForDate:when])});"] },
+  { name := "audio.open", args := "`direction`, `sampleRate`, `channels`, `frameSamples`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "audio.setRoute", args := "`handle`, `route`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "audio.setGain", args := "`handle`, `gainQ8`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "audio.close", args := "`handle`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "camera.list", args := "—",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "camera.open", args := "`sensorId`, `width`, `height`, `format`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "camera.acquireFrame", args := "`handle`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "camera.releaseFrame", args := "`handle`, `bufIdx`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "camera.captureStill", args := "`sensorId`, `width`, `height`, `format`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] },
+  { name := "camera.close", args := "`handle`",
+    result := "`{\"error\":\"unsupported\",\"kind\":\"unsupported\"}` on iOS/macOS (control-plane handle on Silo EL2)",
+    body := [.l "answer(@{@\"error\": @\"unsupported\", @\"kind\": @\"unsupported\"});"] } ]
 
 
 def unknownCapability : List Stmt := [
@@ -525,6 +747,7 @@ def capsBefore : List Stmt := [
     .pp "#import <mach-o/dyld.h>",
     .pp "#import <mach-o/getsect.h>",
     .pp "#import <mach-o/loader.h>",
+    .pp "#import <time.h> // clock",
     .blank,
     .l "/// One request's receiving: its limit, the body so far, whether it passed the limit, and its answer. Touched",
     .l "/// only on its session's delegate queue once the task has started.",
@@ -1278,6 +1501,93 @@ no AuthenticationServices and no `LNWebAuth`, and without a `ble.*` capability n
 Connect then asks a purpose string for. Without a `push.*` capability there is no UserNotifications, no `LNPush` and none of the app
 delegate's push methods: Apple writes to the developer of a binary that has those and no push entitlement. Any other request answers `unknownCapability`, and
 `Manifest.callProblems` already refuses an app whose code calls a capability `uses` leaves out. -/
+def keyHelpersStatic : List Stmt := [
+    b "static int LNKeyAccess(NSDictionary *args) {" [
+        .l "id access = args[@\"access\"];",
+        .l "if (!access || access == NSNull.null) return 0;",
+        .l "if (![access isKindOfClass:NSString.class]) return -1;",
+        .l "if ([access isEqualToString:@\"unlocked\"]) return 0;",
+        .l "return [access isEqualToString:@\"userPresence\"] ? 1 : -1;"],
+    .blank,
+    b "static LAContext *LNKeyNoInteraction(void) {" [
+        .l "LAContext *context = [LAContext new];",
+        .l "context.interactionNotAllowed = YES;",
+        .l "return context;"],
+    .blank,
+    b "static NSDictionary *LNKeyStatusError(OSStatus status, NSString *fallbackName) {" [
+        .l "NSString *name = fallbackName;",
+        .l "NSString *kind = [fallbackName isEqualToString:@\"unsupported\"] ? @\"unsupported\" : @\"failed\";",
+        .l "if (status == errSecMissingEntitlement) { name = @\"missingEntitlement\"; kind = @\"unsupported\"; }",
+        .l "else if (status == errSecUserCanceled) { name = @\"userCancel\"; kind = @\"cancelled\"; }",
+        .l "else if (status == errSecAuthFailed) { name = @\"authFailed\"; kind = @\"denied\"; }",
+        .l "else if (status == errSecDuplicateItem) { name = @\"duplicate\"; kind = @\"failed\"; }",
+        .l "else if (status == errSecItemNotFound) { name = @\"notFound\"; kind = @\"failed\"; }",
+        .l "else if (status == errSecInteractionNotAllowed) { name = @\"interactionNotAllowed\"; kind = @\"failed\"; }",
+        .l "return @{@\"ok\": @NO, @\"error\": name, @\"kind\": kind, @\"code\": @(status)};"],
+    .blank,
+    b "static NSDictionary *LNKeyCFError(CFErrorRef _Nullable cfErr, NSString *fallbackName) {" [
+        .l "if (!cfErr) return @{@\"ok\": @NO, @\"error\": fallbackName, @\"kind\": ([fallbackName isEqualToString:@\"unsupported\"] ? @\"unsupported\" : @\"failed\")};",
+        .l "NSError *err = (__bridge_transfer NSError *)cfErr;",
+        .l "NSMutableDictionary *d = [LNKeyStatusError((OSStatus)err.code, fallbackName) mutableCopy];",
+        .l "if (err.domain) d[@\"domain\"] = err.domain;",
+        .l "if (err.localizedDescription) d[@\"detail\"] = err.localizedDescription;",
+        .l "return d;"],
+    .blank,
+    b "static NSString *_Nullable LNKeyPublicHex(SecKeyRef privKey, CFErrorRef *outErr) {" [
+        .l "SecKeyRef pubKey = SecKeyCopyPublicKey(privKey);",
+        .l "if (!pubKey) return nil;",
+        .l "CFDataRef pubDataRef = SecKeyCopyExternalRepresentation(pubKey, outErr);",
+        .l "CFRelease(pubKey);",
+        .l "if (!pubDataRef) return nil;",
+        .l "NSData *pubData = (__bridge_transfer NSData *)pubDataRef;",
+        .l "const uint8_t *bytes = (const uint8_t *)pubData.bytes;",
+        .l "if (pubData.length != 65 || bytes[0] != 0x04) return nil;",
+        .l "return LNHexOf(pubData);"],
+    .blank,
+    b "static NSData *_Nullable LNKeyDerToRaw64(NSData *der) {" [
+        .l "const uint8_t *p = (const uint8_t *)der.bytes;",
+        .l "NSUInteger n = der.length;",
+        .l "if (n < 8 || p[0] != 0x30) return nil;",
+        .l "NSUInteger pos = 1;",
+        .l "NSUInteger seqLen = p[pos++];",
+        b "if (seqLen & 0x80) {" [
+            .l "if (seqLen != 0x81 || pos >= n) return nil;",
+            .l "seqLen = p[pos++];"],
+        .l "if (pos + seqLen != n) return nil;",
+        .l "uint8_t raw[64];",
+        .l "memset(raw, 0, sizeof(raw));",
+        b "for (int comp = 0; comp < 2; comp++) {" [
+            .l "if (pos + 2 > n || p[pos++] != 0x02) return nil;",
+            .l "NSUInteger len = p[pos++];",
+            .l "if (len == 0 || pos + len > n) return nil;",
+            .l "const uint8_t *val = p + pos;",
+            .l "pos += len;",
+            .l "while (len > 0 && *val == 0) { val++; len--; }",
+            .l "if (len > 32) return nil;",
+            .l "memcpy(raw + comp * 32 + (32 - len), val, len);"],
+        .l "if (pos != n) return nil;",
+        .l "return [NSData dataWithBytes:raw length:64];"],
+    .blank]
+
+def keyHelpersMethods : List Stmt := [
+    b "- (nullable NSData *)keyTagData:(NSDictionary *)args {" [
+        .l "NSString *key = LNArgString(args, @\"key\");",
+        .l "if (key.length == 0) return nil;",
+        .l "NSString *service = LNArgString(args, @\"service\") ?: (NSBundle.mainBundle.bundleIdentifier ?: @\"leannative\");",
+        .l "NSMutableData *tag = [[service dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];",
+        .l "uint8_t sep = 0;",
+        .l "[tag appendBytes:&sep length:1];",
+        .l "[tag appendData:[key dataUsingEncoding:NSUTF8StringEncoding]];",
+        .l "return tag;"],
+    .blank,
+    b "- (NSMutableDictionary *)keyBaseQuery:(NSData *)tagData {" [
+        .l "return [@{(__bridge id)kSecClass: (__bridge id)kSecClassKey,",
+        .l "          (__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom,",
+        .l "          (__bridge id)kSecAttrKeySizeInBits: @256,",
+        .l "          (__bridge id)kSecAttrKeyClass: (__bridge id)kSecAttrKeyClassPrivate,",
+        .l "          (__bridge id)kSecAttrApplicationTag: tagData} mutableCopy];"],
+    .blank]
+
 def capsFileFor (uses : Option (List String)) : List Stmt :=
   let chosen := match uses with
     | none => capabilities
@@ -1285,6 +1595,8 @@ def capsFileFor (uses : Option (List String)) : List Stmt :=
   let has (fam : String) := chosen.any fun c => (c.name.splitOn ".").headD c.name == fam
   let auth := has "auth"
   let keychain := has "keychain"
+  let key := has "key"
+  let clock := has "clock"
   let webauth := chosen.any (·.name == "webauth")
   let ble := has "ble"
   let push := has "push"
@@ -1292,13 +1604,13 @@ def capsFileFor (uses : Option (List String)) : List Stmt :=
   let pick := has "pick"
   let calendar := has "calendar"
   let imports := (capsBefore.take capsImports).filter fun
-    | .pp t => (auth || keychain || !t.contains "LocalAuthentication") && (ble || !t.contains "CoreBluetooth")
-        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (mac || !t.contains "ServiceManagement") && (pick || !t.endsWith "// pick") && (calendar || !t.endsWith "// calendar")
+    | .pp t => (auth || keychain || key || !t.contains "LocalAuthentication") && (ble || !t.contains "CoreBluetooth")
+        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (mac || !t.contains "ServiceManagement") && (pick || !t.endsWith "// pick") && (calendar || !t.endsWith "// calendar") && (clock || !t.endsWith "// clock")
     | _ => true
   imports ++ argHelpers ++ (if ble then bluetoothClass ++ [.blank] else []) ++ (if webauth then webAuthClass ++ [.blank] else []) ++
   backgroundTasksClass ++ [.blank] ++
-  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if mac then macClass ++ [.blank] else []) ++ (if pick then pickClass ++ [.blank] else []) ++ (if calendar then calendarClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
-  (if auth || keychain then keptContexts else []) ++ (if keychain then keychainAccess else []) ++
+  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if mac then macClass ++ [.blank] else []) ++ (if pick then pickClass ++ [.blank] else []) ++ (if calendar then calendarClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ (if key then keyHelpersStatic else []) ++ capsBefore.drop capsImports ++
+  (if auth || keychain || key then keptContexts else []) ++ (if keychain then keychainAccess else []) ++ (if key then keyHelpersMethods else []) ++
   [ b "- (void)run:(NSString *)name args:(NSDictionary *)args answer:(void (^)(NSDictionary *))answer {"
       [ ifChain "" (chosen.map (fun c => (s!"[name isEqualToString:{lit c.name}]", c.body)) ++ [("", unknownCapability)]) ] ] ++
   [

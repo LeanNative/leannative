@@ -37,10 +37,10 @@ protocol:
 # for the simulator's driver.
 native-support:
 	cd lean && lake build background-run-test clients-test effect-scope-test manifest-test regex-test html-test \
-	  native-runtime-test english-journey-test \
+	  native-runtime-test host-runtime-test english-journey-test \
 	  && .lake/build/bin/background-run-test && .lake/build/bin/clients-test && .lake/build/bin/effect-scope-test \
 	  && .lake/build/bin/manifest-test && .lake/build/bin/regex-test && .lake/build/bin/html-test \
-	  && .lake/build/bin/native-runtime-test && .lake/build/bin/english-journey-test
+	  && .lake/build/bin/native-runtime-test && .lake/build/bin/host-runtime-test && .lake/build/bin/english-journey-test
 
 # The release tool (LeanNativeRelease) against openssl, plutil, codesign and clang on this Mac: tokens, the
 # policy, a small signed app through the bundle checks, and every App Store Connect step but `upload` against

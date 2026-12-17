@@ -8,6 +8,7 @@ def suites : List String :=
   , "regex-test"
   , "html-test"
   , "native-runtime-test"
+  , "host-runtime-test"
   , "english-journey-test" ]
 
 def main : IO UInt32 := do

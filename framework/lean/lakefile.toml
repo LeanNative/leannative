@@ -41,6 +41,11 @@ root = "LeanNativeTest.EffectScope"
 name = "native-runtime-test"
 root = "LeanNativeTest.NativeRuntime"
 
+# HostRuntime: single-threaded IO.Ref-only CooperativeRuntime (`lake test` & `make check`; not a default target).
+[[lean_exe]]
+name = "host-runtime-test"
+root = "LeanNativeTest.HostRuntime"
+
 # The app manifest: what generation refuses for each capability family, and the spec it writes (`make check`;
 # not a default target).
 [[lean_exe]]
