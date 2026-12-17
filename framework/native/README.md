@@ -119,6 +119,17 @@ whenever another app is in front, and the Mac takes no app-switcher snapshots.
 | `cloudkit.*` | available with the entitlement; the check reads it from the code signature (a Mac executable has no `__TEXT,__entitlements`), on both slices of a universal binary; ad-hoc builds cannot carry iCloud entitlements, so they answer `missingEntitlement` |
 | view nodes | UIKit as on iPad: `share` and action-sheet `alert`s present as popovers from their control; `tabs` are UITabs in the sidebar-adaptable mode, a sidebar in the window; lists keep to a 720 pt column and other content to the readable width |
 
+**A Mac app to ship.** TestFlight and the App Store take only an app in the App Sandbox. `macSandbox := some {}` puts the
+Mac build in it, with the connections it makes allowed (`incoming := true`: those made to it too), and with a `team` signs
+it, and the menu bar's bundle, with the hardened runtime. The app's files are then in
+`~/Library/Containers/<bundle id>/Data`, and what the sandbox does not give fails at run time; generation refuses
+`http.*` and `cloudkit.*` with nothing let out, and `ble.*` without `com.apple.security.device.bluetooth`. The Mac build's
+entitlements are a file of their own, `build/<name>-mac.entitlements`, written by `ios-project`: the manifest's, with
+push named `com.apple.developer.aps-environment`, then `macEntitlements` over them, where `null` takes one away. An
+ad-hoc build needs that for push and associated domains, since a Mac does not start an app that claims them without
+Apple's signature. `macCategory` is `LSApplicationCategoryType`. The release is `ios-release.yml` with `platform: macos`
+(the root README, "Releasing an app").
+
 **Headless runs.** A Debug build of any native app draws its window into the PNG named by
 `LEANNATIVE_SNAPSHOT` (launch environment) half a second after each render, for runs that cannot capture the
 screen; native-demo with `NATIVEDEMO_SELFTEST=1` runs the TCP echo, two background runs and every probe at launch and prints
