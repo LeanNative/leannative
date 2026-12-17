@@ -277,7 +277,11 @@ def macChecks (dir : System.FilePath) : IO Unit := do
   check "verify-pkg: the app inside it is looked at" (← failsWith (verifyPkg pkg { id with build := "43" } (signed := false)) "build number 42, not 43")
   refuses "verify-app: a Mac app without the sandbox" (← macApp dir [("com.apple.security.app-sandbox", "")]) "App Sandbox"
   refuses "verify-app: a Mac app that can be debugged" (← macApp dir [("com.apple.security.get-task-allow", "<true/>")]) "disable debugging"
-  refuses "verify-app: a Mac app with push under its iOS name" (← macApp dir [("aps-environment", "<string>production</string>")]) "not aps-environment"
+  refuses "verify-app: a Mac app that can be debugged, by the iOS name" (← macApp dir [("get-task-allow", "<true/>")]) "disable debugging"
+  check "verify-app: a Mac app signed with the iOS names beside the Mac's, as Xcode does"
+    (!(← failsWith (verify (← macApp dir [("aps-environment", "<string>production</string>"), ("get-task-allow", "<false/>")])) ""))
+  refuses "verify-app: a Mac app with push under its iOS name alone"
+    (← macApp dir [("com.apple.developer.aps-environment", ""), ("aps-environment", "<string>production</string>")]) "signed without com.apple.developer.aps-environment"
   refuses "verify-app: a Mac app woken by notices without the entitlement" (← macApp dir [("com.apple.developer.aps-environment", "")]) "signed without com.apple.developer.aps-environment"
   refuses "verify-app: a Mac app on the development gateway" (← macApp dir [("com.apple.developer.aps-environment", "<string>development</string>")]) "production push gateway"
   refuses "verify-app: a Mac app of another team" (← macApp dir [("com.apple.application-identifier", "<string>OTHER.com.example.probe</string>")]) "signed as OTHER.com.example.probe"
