@@ -367,6 +367,15 @@ jobs:
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             MARKETING_VERSION="$TESTFLIGHT_MARKETING_VERSION" CURRENT_PROJECT_VERSION="$TESTFLIGHT_BUILD_NUMBER" \
             archive 2>&1 | tee build/archive.log
+      # Xcode tells the Mac it builds on about the app it archives, as it would one to be run. On an owner's own Mac that
+      # app has the id of the one they use, and the system could open this one in its place: for a notice, a link, a login.
+      - name: The archived app is not one of this Mac's
+        if: always() && inputs.platform == 'macos'
+        run: |
+          register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          find build -name "$SCHEME.app" -type d -prune -print0 2>/dev/null | while IFS= read -r -d '' app; do "$register" -u "$PWD/$app" || true; done
+          if "$register" -dump | grep "^path: .*$PWD/build/"; then echo "::error::this Mac still knows the app at the path above as $APP_BUNDLE_ID"; exit 1; fi
+          echo "this Mac knows no app in $PWD/build"
       - name: The archive's identity and signature, and no Swift
         run: |
           app="build/$SCHEME.xcarchive/Products/Applications/$SCHEME.app"
@@ -427,6 +436,10 @@ jobs:
             rm -f "$KEEP"
           fi
           rm -rf "$SIGNING" "$RUNNER_TEMP/lean-x86_64"
+      # nor does a copy that could run stay behind on an owner's Mac
+      - name: Remove the Mac app
+        if: always() && inputs.platform == 'macos'
+        run: rm -rf build
 
   github-release:
     needs: testflight

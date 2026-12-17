@@ -138,9 +138,10 @@ def verifyMacApp (app : System.FilePath) (id : Identity) (distribution : Bool) (
     s!"signing team {entStr "com.apple.developer.team-identifier"}, not {id.teamId}"
   check (boolOf? (ent.getObjValD "com.apple.security.app-sandbox") == some true)
     "a Mac app goes to TestFlight only with the App Sandbox (com.apple.security.app-sandbox, the manifest's macSandbox)"
-  check (ent.getObjValD "aps-environment" == .null) "a Mac's push entitlement is com.apple.developer.aps-environment, not aps-environment"
   if distribution then
-    check (boolOf? (ent.getObjValD "com.apple.security.get-task-allow") != some true) "distribution must disable debugging (com.apple.security.get-task-allow)"
+    -- Xcode signs a Catalyst app with the iOS names beside the Mac's, this one among them
+    for key in ["get-task-allow", "com.apple.security.get-task-allow"] do
+      check (boolOf? (ent.getObjValD key) != some true) s!"distribution must disable debugging ({key})"
     if signed then check (← (contents / "embedded.provisionprofile").pathExists) "the app carries no provisioning profile (Contents/embedded.provisionprofile)"
   verifyICloud ent id distribution
   verifyPush info ent "com.apple.developer.aps-environment" distribution
