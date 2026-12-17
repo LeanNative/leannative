@@ -153,6 +153,7 @@ def main : IO UInt32 := do
     (toJson ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"]))
   check "team, signed automatically" (is p (set ++ ["DEVELOPMENT_TEAM"]) "TEAM123" && is p (set ++ ["CODE_SIGN_STYLE"]) "Automatic")
   check "the icon" (is p (set ++ ["ASSETCATALOG_COMPILER_APPICON_NAME"]) "AppIcon")
+  check "the icon's catalog makes no source of Xcode's own" (is p (set ++ ["ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS"]) "NO")
   check "Mac Catalyst, both targets" (is p (set ++ ["SUPPORTS_MACCATALYST"]) "YES"
     && is p ["targets", "AppUITests", "settings", "base", "SUPPORTS_MACCATALYST"] "YES")
   check "entitlements: iCloud and keychain groups" (is p (app ++ ["entitlements", "properties", "com.apple.developer.icloud-services"]) (toJson ["CloudKit"])

@@ -246,7 +246,8 @@ Where each key comes from:
   compiled, a Swift library that is not the system's, and one bundled in `Frameworks`. Generation refuses
   a `.swift` file in `nativeSources` and an entry of `swiftSources` that is not one, so Swift is always
   declared a file at a time. A tracked file matches a declared one by the end of its path
-  (`ios/Bridge.swift` is `Bridge.swift`), whole components only. An app with a hand-kept `project.yml`
+  (`ios/Bridge.swift` is `Bridge.swift`; `../../libs/x/Bridge.swift` is `libs/x/Bridge.swift`), whole components
+  only. An app with a hand-kept `project.yml`
   sets `LNSwiftSources` in its Info.plist itself. XcodeGen's default `SWIFT_VERSION` (5.0) applies unless
   `settings` says otherwise. Tried in Debug and Release for the simulator (the class survives dead-code
   stripping); not under Mac Catalyst, on a device, or through a release.
