@@ -342,7 +342,9 @@ real release.
 
 The Mac build is then signed with entitlements of its own (push under its Mac name, the sandbox, `macEntitlements`), and
 with the hardened runtime when it has a team; the iOS build's are as before. An app for both calls the workflow twice in
-one run, once for each, so the two builds share a version and a number, and the Mac's call `needs` the other: two at
+one run, once for each, so the two builds share a version and a number (a Mac app's build numbers rise across all its
+versions, so one whose record has higher ones already gives `add-to-build-number`; `testflight check` refuses a number
+that is too low before anything is built), and the Mac's call `needs` the other: two at
 once on one Mac would undo each other's keychain search list. The GitHub release is the iOS call's. A person adds the
 macOS platform to the app record in App Store Connect before the first upload. The Intel half of Lean's libraries is
 fetched on the runner and checked against its digest; an owner's Mac that keeps the archive in `~/lean-x86_64` is not
