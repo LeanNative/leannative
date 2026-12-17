@@ -328,12 +328,21 @@ def Manifest.project (m : Manifest) (p : Paths) : Json :=
   let team : List (String × Json) := match m.team with
     | some t => [("DEVELOPMENT_TEAM", Json.str t), ("CODE_SIGN_STYLE", "Automatic")]
     | none => [("CODE_SIGN_IDENTITY", Json.str "-")]
+  -- the bundle's version is the app's
+  let (short, build) : Json × Json := match m.version with
+    | .fixed short build => (short, build)
+    | .settings _ _ => ("$(MARKETING_VERSION)", "$(CURRENT_PROJECT_VERSION)")
+  let version : List (String × Json) := match m.version with
+    | .fixed _ _ => []
+    | .settings marketing current => [("MARKETING_VERSION", marketing), ("CURRENT_PROJECT_VERSION", current)]
   let menuBar := if !m.menuBar then [] else [("LNMenuBar", Json.mkObj [
     ("type", "bundle"), ("platform", "macOS"), ("deploymentTarget", "14.0"),
     ("sources", Json.arr #[Json.mkObj [("path", Json.str s!"{p.native}/mac"), ("name", "LNMenuBar")]]),
-    ("info", Json.mkObj [("path", Json.str s!"{p.build}/LNMenuBar-Info.plist"), ("properties", Json.mkObj [("NSPrincipalClass", "LNMenuBar")])]),
+    ("info", Json.mkObj [("path", Json.str s!"{p.build}/LNMenuBar-Info.plist"), ("properties", Json.mkObj [("NSPrincipalClass", "LNMenuBar"),
+      -- XcodeGen names no executable in a bundle's Info.plist, and who checks an app for a release looks there
+      ("CFBundleExecutable", "$(EXECUTABLE_NAME)"), ("CFBundleShortVersionString", short), ("CFBundleVersion", build)])]),
     ("settings", Json.mkObj [("base", Json.mkObj ([("PRODUCT_BUNDLE_IDENTIFIER", Json.str (m.bundleId ++ ".menubar")), ("PRODUCT_NAME", "LNMenuBar"),
-      ("SKIP_INSTALL", yes true), ("GENERATE_INFOPLIST_FILE", yes false)] ++ team ++ hardened m))])])]
+      ("SKIP_INSTALL", yes true), ("GENERATE_INFOPLIST_FILE", yes false)] ++ team ++ version ++ hardened m))])])]
   let targets := [(m.name, app)] ++ menuBar ++ tests.toList.map fun (n, t) => (n, m.testTarget p t)
   let scheme := Json.mkObj <|
     [("build", Json.mkObj [("targets", Json.mkObj <|

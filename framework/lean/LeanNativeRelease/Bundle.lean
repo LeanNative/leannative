@@ -117,6 +117,7 @@ def macPlugIns (app : System.FilePath) : IO (List (System.FilePath × System.Fil
   unless ← dir.pathExists do return []
   (← dir.readDir).toList.mapM fun entry => do
     let exe := strOf ((← plistJson (entry.path / "Contents" / "Info.plist")).getObjValD "CFBundleExecutable")
+    if exe.isEmpty then fail s!"{entry.path} names no executable (CFBundleExecutable)"
     return (entry.path, entry.path / "Contents" / "MacOS" / exe)
 
 /-- A Mac Catalyst app. `signed`: by a team, with Apple's profile; false only for `release-test`, which has no

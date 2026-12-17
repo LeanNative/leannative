@@ -26,8 +26,8 @@ name: LeanNative iOS release
 #
 # The Mac (`platform: macos`): the same steps for the app's Mac Catalyst build (`mac := .catalyst`), universal, in the App
 # Sandbox (the manifest's `macSandbox`), exported as an installer package (.pkg). An app for both calls this workflow
-# twice in one run, so that the two builds share their version and number, and App Store Connect keeps them apart by
-# platform. On an owner's Mac the one call must wait for the other (`needs`): each puts its signing keychain into the
+# twice in one run, so that the two builds share their version and, unless `add-to-build-number` sets them apart, their
+# number; App Store Connect keeps them apart by platform. On an owner's Mac the one call must wait for the other (`needs`): each puts its signing keychain into the
 # user's search list and takes it out again, and two at once would undo each other. The Mac's call publishes no GitHub release: there is one for a version, and the iOS call makes it. The app
 # record needs the macOS platform, which a person adds in App Store Connect before the first upload.
 #
@@ -60,6 +60,10 @@ on:
         description: "What is built: ios (iPhone and iPad, an .ipa) or macos (Mac Catalyst, a .pkg)"
         type: string
         default: ios
+      add-to-build-number:
+        description: "Added to the run number, which is the build number. For a Mac whose App Store Connect record has builds from elsewhere: a Mac app's build numbers rise across all its versions, an iPhone's only within one"
+        type: number
+        default: 0
       lean-packages:
         description: The app's Lake packages, space-separated, in build order
         type: string
@@ -220,7 +224,9 @@ jobs:
         env:
           UPLOAD: ${{ inputs.upload }}
           PREVIEW: ${{ inputs.preview-version }}
+          ADD: ${{ inputs.add-to-build-number }}
         run: |
+          build=$((GITHUB_RUN_NUMBER + ADD))
           # a release is its tag's version; a preview is the version it was given, and has no tag; a run
           # without upload archives as 0.0.0
           if [ "$UPLOAD" = true ] && [ -n "$PREVIEW" ]; then
@@ -230,11 +236,11 @@ jobs:
           else version=0.0.0; tag=; fi
           {
             echo "TESTFLIGHT_MARKETING_VERSION=$version"
-            echo "TESTFLIGHT_BUILD_NUMBER=$GITHUB_RUN_NUMBER"
+            echo "TESTFLIGHT_BUILD_NUMBER=$build"
             echo "RELEASE_TAG=$tag"
             echo "SIGNING=$RUNNER_TEMP/leannative-signing"
           } >> "$GITHUB_ENV"
-          echo "version $version, build $GITHUB_RUN_NUMBER"
+          echo "version $version, build $build"
       - name: The cache key (the same as the CI workflow's)
         id: key
         env:

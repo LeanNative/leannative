@@ -210,6 +210,11 @@ def main : IO UInt32 := do
   check "menuBar: the bundle is a Mac target of its own, in the app's PlugIns and only in its Mac build" (
     is bp ["targets", "LNMenuBar", "platform"] "macOS"
     && (at? bp ["targets", "App", "dependencies"]).map (·.compress) == some "[{\"codeSign\":true,\"copy\":{\"destination\":\"plugins\"},\"embed\":true,\"link\":false,\"platformFilter\":\"macOS\",\"target\":\"LNMenuBar\"}]")
+  check "menuBar: the bundle names its executable, and has the app's version" (
+    let of (m : Manifest) (k : String) : Option Json := at? (m.project paths) ["targets", "LNMenuBar", "info", "properties", k]
+    of bar "CFBundleExecutable" == some "$(EXECUTABLE_NAME)" && of bar "CFBundleVersion" == some "1"
+    && of { bar with version := .settings "1.2.3" "45" } "CFBundleShortVersionString" == some "$(MARKETING_VERSION)"
+    && is ({ bar with version := .settings "1.2.3" "45" }.project paths) ["targets", "LNMenuBar", "settings", "base", "CURRENT_PROJECT_VERSION"] "45")
   check "menuBar: the window can be closed and opened" (is bp ["targets", "App", "info", "properties", "UIApplicationSceneManifest", "UIApplicationSupportsMultipleScenes"] (toJson true))
   check "no menuBar: no such target, and one scene" (at? (base.project paths) ["targets", "LNMenuBar"] == none
     && is (base.project paths) ["targets", "App", "info", "properties", "UIApplicationSceneManifest", "UIApplicationSupportsMultipleScenes"] (toJson false))

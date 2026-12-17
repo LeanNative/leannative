@@ -495,12 +495,15 @@ def platformChecks (port : Nat) (c : Asc.Config) : IO Unit := do
     ("uploadedDate", uploaded), ("processing", Json.arr #["VALID"]), ("platform", platform)]
   reset port [("apps", app), ("bundleIds", bundleIds), ("builds", Json.arr #[build "PHONE" "IOS" "2026-11-05T00:00:00Z", build "MAC" "MAC_OS" "2026-11-04T00:00:00Z"])]
   discard <| refuses port c "platforms: two builds of one number, and none named" "wait-processing" "expected one build 1.2.3 (42); found 2"
+  discard <| refuses port { c with platform := some .mac } "platforms: a Mac build number that is taken, in any version" "check" "build number 42 is not above 42"
   for (p, id) in [(Asc.Platform.ios, "PHONE"), (Asc.Platform.mac, "MAC")] do
     let c := { c with platform := some p }
     let rs ← passes port c s!"platforms: {p.name}'s build is waited for" "wait-processing" [s!"build {id}: VALID"]
     check s!"platforms: {p.name} is asked for" ((rs.map line).any (·.contains s!"filter[preReleaseVersion.platform]={p.name}")) s!"{rs.map line}"
     discard <| passes port c s!"platforms: {p.name}'s notes" "notes" [s!"set for build {id}"]
-    discard <| passes port c s!"platforms: {p.name}'s newest build, with its version" "check" [s!"newest build {id}", s!"version 1.2.3 for {p.name}"]
+    discard <| passes port { c with version := some "0.1.0", build := some "43" } s!"platforms: {p.name}'s newest build, with its version, and a number above it" "check" [s!"newest build {id}", s!"version 1.2.3 for {p.name}"]
+  check "platforms: the Mac's highest number counts, not its newest" (
+    (Asc.macBuildProblem "43" ["12", "79"]).isSome && (Asc.macBuildProblem "80" ["12", "79"]).isNone && (Asc.macBuildProblem "1" []).isNone)
   reset port [("apps", app), ("bundleIds", bundleIds)]
   discard <| passes port { c with platform := some .mac } "platforms: none for the Mac yet" "check" ["no builds for MAC_OS"]
 

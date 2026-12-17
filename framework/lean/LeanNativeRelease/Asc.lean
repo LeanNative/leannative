@@ -311,7 +311,15 @@ def Config.status (c : Config) (bid : String) : IO Unit := do
       ["WAITING_FOR_REVIEW", "IN_REVIEW", "APPROVED"].contains review do
     fail "status: the build is not with external testers yet"
 
-/-- Read only: the token works, the app record and its newest build. -/
+/-- Whether App Store Connect takes `build` for the Mac: there a build number rises across all versions, where iOS's
+need only rise within one (Apple's TN2420). Found here, before the build and not after the upload. -/
+def macBuildProblem (build : String) (before : List String) : Option String :=
+  match build.toNat?, (before.filterMap String.toNat?).max? with
+  | some b, some most => if b > most then none else
+      some s!"build number {b} is not above {most}, the Mac's highest so far: a Mac app's build numbers rise across all its versions (the workflow's add-to-build-number)"
+  | _, _ => none
+
+/-- Read only: the token works, the app record and its newest build; and for the Mac, that this build's number is free. -/
 def Config.check (c : Config) : IO Unit := do
   let aid ← c.appId
   let answer ← c.get s!"/builds?filter[app]={aid}{c.buildsOf}&sort=-uploadedDate&limit=1&include=preReleaseVersion"
@@ -320,6 +328,9 @@ def Config.check (c : Config) : IO Unit := do
   match (rows answer)[0]? with
   | some b => say s!"App Store Connect: app {aid} ({c.bundleId}); newest build {idOf b}, build number {strOf (attr b "version")}, {strOf (attr b "processingState")}, uploaded {strOf (attr b "uploadedDate")}{version.getD ""}"
   | none => say s!"App Store Connect: app {aid} ({c.bundleId}); no builds{(c.platform.map fun p => s!" for {p.name}").getD ""}"
+  if let (some .mac, some build) := (c.platform, c.build) then
+    let before := rows (← c.get s!"/builds?filter[app]={aid}{c.buildsOf}&sort=-uploadedDate&limit=200")
+    if let some problem := macBuildProblem build (before.toList.map fun b => strOf (attr b "version")) then fail problem
 
 /-! ## App Store -/
 
