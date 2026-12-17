@@ -76,11 +76,11 @@
     return YES;
 }
 
-/// What a test reads: what is there, without a picture of the screen. `keys`: each line of "Actions" as
+/// What a test reads: what is there, without a picture of the screen. `menu`: the icon's, `✓ ` before a checked one. `keys`: each line of "Actions" as
 /// `<modifiers><key> <title>`, with `-` before one that is greyed.
 - (NSDictionary *)state {
     NSMutableArray *menu = [NSMutableArray array], *keys = [NSMutableArray array];
-    for (NSMenuItem *i in _item.menu.itemArray) if (!i.isSeparatorItem) [menu addObject:i.title];
+    for (NSMenuItem *i in _item.menu.itemArray) if (!i.isSeparatorItem) [menu addObject:i.state == NSControlStateValueOn ? [@"✓ " stringByAppendingString:i.title] : i.title];
     for (NSMenuItem *i in [self actions].itemArray) {
         NSEventModifierFlags f = i.keyEquivalentModifierMask;
         [keys addObject:[NSString stringWithFormat:@"%@%@%@%@%@%@ %@", i.enabled ? @"" : @"-", f & NSEventModifierFlagControl ? @"ctrl+" : @"",
