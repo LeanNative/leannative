@@ -1,3 +1,4 @@
+import LeanNativeShell.Calendar
 import LeanNativeShell.ObjC
 import LeanNativeShell.BackgroundTasks
 import LeanNativeShell.CloudKit
@@ -217,9 +218,11 @@ def capabilities : List Capability :=
       .l "id accessible = attributes[(__bridge id)kSecAttrAccessible];",
       .l "answer(@{@\"status\": @(status), @\"accessible\": [accessible isKindOfClass:NSString.class] ? (names[accessible] ?: accessible) : NSNull.null,",
       .l "         @\"userPresence\": @((BOOL)[self marked:attributes]), @\"synchronizable\": @((BOOL)[attributes[(__bridge id)kSecAttrSynchronizable] boolValue])});"] },
-  { name := "timezone", args := "`at`?", result := "`{\"id\":…,\"offset\":…}` the device's time zone: its identifier (`Europe/Paris`) and its seconds east of UTC, now or at `at` (Unix seconds), so an app can say a time as the person's clock does",
+  { name := "timezone", args := "`at`?, `zone`?", result := "`{\"id\":…,\"offset\":…}` the device's time zone: its identifier (`Europe/Paris`) and its seconds east of UTC, now or at `at` (Unix seconds), so an app can say a time as the person's clock does. With `zone`, that one instead, by its identifier; `{\"error\":\"unknown\"}` when the device does not know it",
     body := [
-      .l "NSTimeZone *zone = NSTimeZone.localTimeZone;",
+      .l "NSString *name = LNArgString(args, @\"zone\");",
+      .l "NSTimeZone *zone = name ? [NSTimeZone timeZoneWithName:name] : NSTimeZone.localTimeZone;",
+      .l "if (!zone) { answer(@{@\"error\": @\"unknown\"}); return; }",
       .l "id at = args[@\"at\"];",
       .l "NSDate *when = [at isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[at doubleValue]] : [NSDate date];",
       .l "answer(@{@\"id\": zone.name ?: @\"\", @\"offset\": @([zone secondsFromGMTForDate:when])});"] },
@@ -290,6 +293,9 @@ def capabilities : List Capability :=
   { name := "clipboard.get", args := "—", result := "`{\"text\":…}`",
     body := [
       .l "answer(@{@\"text\": UIPasteboard.generalPasteboard.string ?: NSNull.null});"] },
+  { name := "calendar.add", args := "`title`, `start`, `end` (Unix seconds), `allDay`?, `zone`?, `place`?, `notes`?, `url`?, `rule`? (an RRULE's value, RFC 5545)",
+    result := "`{\"saved\":bool}`: the system's own event editor with this in it, for the person to look at, change and save in a calendar of theirs, or to close. The app sees no calendar and asks for no permission. A `rule` it cannot say (more than a frequency, an interval, days, and an end) is left out, and then `{\"saved\",\"ruleLeftOut\":true}`",
+    body := [.l "[LNCalendar.shared add:args answer:answer];"] },
   { name := "documents", args := "—", result := "`{\"path\":…}` the app's Documents directory",
     body := [
       .l "NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;",
@@ -466,6 +472,8 @@ def capsBefore : List Stmt := [
     .pp "#import <BackgroundTasks/BackgroundTasks.h>",
     .pp "#import <CloudKit/CloudKit.h>",
     .pp "#import <UserNotifications/UserNotifications.h>",
+    .pp "#import <EventKit/EventKit.h> // calendar",
+    .pp "#import <EventKitUI/EventKitUI.h> // calendar",
     .pp "#import <mach-o/dyld.h>",
     .pp "#import <mach-o/getsect.h>",
     .pp "#import <mach-o/loader.h>",
@@ -1232,13 +1240,14 @@ def capsFileFor (uses : Option (List String)) : List Stmt :=
   let webauth := chosen.any (·.name == "webauth")
   let ble := has "ble"
   let push := has "push"
+  let calendar := has "calendar"
   let imports := (capsBefore.take capsImports).filter fun
     | .pp t => (auth || keychain || !t.contains "LocalAuthentication") && (ble || !t.contains "CoreBluetooth")
-        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications")
+        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (calendar || !t.endsWith "// calendar")
     | _ => true
   imports ++ argHelpers ++ (if ble then bluetoothClass ++ [.blank] else []) ++ (if webauth then webAuthClass ++ [.blank] else []) ++
   backgroundTasksClass ++ [.blank] ++
-  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
+  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if calendar then calendarClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
   (if auth || keychain then keptContexts else []) ++ (if keychain then keychainAccess else []) ++
   [ b "- (void)run:(NSString *)name args:(NSDictionary *)args answer:(void (^)(NSDictionary *))answer {"
       [ ifChain "" (chosen.map (fun c => (s!"[name isEqualToString:{lit c.name}]", c.body)) ++ [("", unknownCapability)]) ] ] ++
