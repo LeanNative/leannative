@@ -28,10 +28,12 @@ declared=()
 count=$(plutil -extract LNSwiftSources raw -o - "$plist" 2>/dev/null || true)
 case "$count" in ''|*[!0-9]*) count=0 ;; esac
 for ((i = 0; i < count; i++)); do declared+=("$(plutil -extract "LNSwiftSources.$i" raw -o - "$plist")"); done
-# a path is declared when it is a declared source, or ends in one below a directory (the app's ios directory)
+# a path is declared when it is a declared source, or ends in one below a directory (the app's ios directory).
+# A source above that directory (`../../libs/x/Bridge.swift`) is known by what follows its `../`s.
 is_declared() {
   local d
   for d in ${declared[@]+"${declared[@]}"}; do
+    while [ "${d#../}" != "$d" ]; do d="${d#../}"; done
     if [ "$1" = "$d" ] || [ "${1%"/$d"}" != "$1" ]; then return 0; fi
   done
   return 1

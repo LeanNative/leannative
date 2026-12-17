@@ -110,6 +110,20 @@ class CheckNoSwift(unittest.TestCase):
         code, out = self.run_check(log, self.app(swift=True, declared=["Bridges/LLM.swift"]))
         self.assertEqual(code, 0, out)
 
+    def test_declared_above_the_ios_directory(self):
+        self.track("libs/kit/native/Bridge.swift")
+        self.track("libs/other/Bridge.swift")
+        log = swift_log(str(self.repo / "libs" / "kit" / "native" / "Bridge.swift"))
+        code, out = self.run_check(log, self.app(swift=True, declared=["../../libs/kit/native/Bridge.swift"]))
+        self.assertEqual(code, 1)
+        self.assertIn("Swift sources in the tree that the app does not declare (swiftSources):\nlibs/other/Bridge.swift", out)
+        self.assertNotIn("libs/kit/native/Bridge.swift\n", out)
+        self.assertNotIn("Swift compiled", out)
+        subprocess.run(["git", "-C", str(self.repo), "rm", "-qf", "libs/other/Bridge.swift"], check=True)
+        shutil.rmtree(self.repo / "out")
+        code, out = self.run_check(log, self.app(swift=True, declared=["../../libs/kit/native/Bridge.swift"]))
+        self.assertEqual(code, 0, out)
+
     def test_declared_and_another_source_in_the_tree(self):
         self.track("ios/Bridge.swift")
         self.track("ios/Other.swift")
