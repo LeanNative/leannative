@@ -387,7 +387,7 @@ def allSheetSizes : List SheetSize := [.large, .medium]
 def allTones : List Tone := [.standard, .secondary, .tint, .positive, .negative, .warning]
 def allSwipes : List Swipe := [.none, .leading, .trailing]
 def allRoles : List ButtonRole := [.plain, .primary, .destructive, .secondary, .cancel]
-def allInputKinds : List InputKind := [.plain, .secure, .multiline, .number, .decimal]
+def allInputKinds : List InputKind := [.plain, .secure, .multiline, .number, .decimal, .email, .letter]
 
 /-- (name, values) of each string enum a node field takes. -/
 def stringEnums : List (String × List String) :=

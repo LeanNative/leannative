@@ -825,7 +825,7 @@ wrapping at characters. Absent or any other value, nothing changes.
 
 ## View nodes
 
-Native mode renders the original eight nodes plus `input` (plain / secure / multiline / number / decimal),
+Native mode renders the original eight nodes plus `input` (plain / secure / multiline / number / decimal / email, and `letter`, a whole text: as tall as what is in it, scrolling with its screen, spelled as the person has set it),
 `list`, `section`, `labeled`, `screen` (title, back, `toolbar`, pull to refresh: a `click` on the screen; the spinner stays until the next view after its reply, at most 10 s), `tabs`,
 `split` (two or three columns at the root, each a screen: `UISplitViewController`, the first column a sidebar; side
 by side in a wide window, and in a narrow one, a phone say, the column `shown` on a stack of the ones before it,
