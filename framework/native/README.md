@@ -870,8 +870,9 @@ choice is the system event `{"menu":id}`), one window that closes and opens agai
 a place in the Dock always or only with a window (`mac.dock`), and start at login (`mac.login`), where it opens with
 no window. The icon is drawn by a small AppKit bundle in the app's PlugIns (`mac/LNMenuBar.m`), since Catalyst has no call
 for one: Objective-C, in the app's own process. The iOS build has none of it, and there each capability answers
-`unsupported`. A test asks `mac.state` what there is, and in a Debug build chooses an item with `press`, reads the
-window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
+`unsupported`. A test asks `mac.state` what there is (the icon's `label`, its `menu`, the `keys` that the menu bar's
+"Actions" lists), and in a Debug build chooses an item of the icon's menu with `press` and one of "Actions" with
+`choose`, reads the window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
 
 **A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or

@@ -60,9 +60,50 @@
 /// good. A timer of the run loop is outside the queue.
 - (void)quit { [NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0 inModes:@[NSRunLoopCommonModes]]; }
 
-/// What a test reads: what is there, without a picture of the screen.
+/// The menu "Actions" of the menu bar, where the shell lists the view's keys (`decor.key`), as it would open now.
+- (NSMenu *)actions {
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray)
+        if ([top.submenu.title isEqualToString:@"Actions"]) { [top.submenu update]; return top.submenu; }
+    return nil;
+}
+
+/// Chooses what "Actions" lists under this title, as its key would; for a test. NO when it is not there, or greyed.
+- (BOOL)chooseAction:(NSString *)title {
+    NSMenu *menu = [self actions];
+    NSInteger i = [menu indexOfItemWithTitle:title];
+    if (i < 0 || ![menu itemAtIndex:i].enabled) return NO;
+    [menu performActionForItemAtIndex:i];
+    return YES;
+}
+
+/// What a test reads: what is there, without a picture of the screen. `keys`: each line of "Actions" as
+/// `<modifiers><key> <title>`, with `-` before one that is greyed.
 - (NSDictionary *)state {
+    NSMutableArray *menu = [NSMutableArray array], *keys = [NSMutableArray array];
+    for (NSMenuItem *i in _item.menu.itemArray) if (!i.isSeparatorItem) [menu addObject:i.title];
+    for (NSMenuItem *i in [self actions].itemArray) {
+        NSEventModifierFlags f = i.keyEquivalentModifierMask;
+        [keys addObject:[NSString stringWithFormat:@"%@%@%@%@%@%@ %@", i.enabled ? @"" : @"-", f & NSEventModifierFlagControl ? @"ctrl+" : @"",
+            f & NSEventModifierFlagOption ? @"alt+" : @"", f & NSEventModifierFlagShift ? @"shift+" : @"", f & NSEventModifierFlagCommand ? @"cmd+" : @"",
+            [self nameOf:i.keyEquivalent], i.title]];
+    }
     return @{@"icon": @((BOOL)(_item.visible && _item.button.image != nil)), @"items": @(_item.menu.numberOfItems),
+             @"label": _item.button.toolTip ?: @"", @"menu": menu, @"keys": keys,
              @"dock": @((BOOL)(NSApp.activationPolicy == NSApplicationActivationPolicyRegular))};
+}
+
+/// A key by the name the app gave it (PROTOCOL.md, `key`).
+- (NSString *)nameOf:(NSString *)key {
+    if (key.length != 1) return key;
+    switch ([key characterAtIndex:0]) {
+        case NSUpArrowFunctionKey: return @"up";
+        case NSDownArrowFunctionKey: return @"down";
+        case NSLeftArrowFunctionKey: return @"left";
+        case NSRightArrowFunctionKey: return @"right";
+        case NSBackspaceCharacter: case NSDeleteCharacter: return @"delete";
+        case NSCarriageReturnCharacter: return @"return";
+        case 0x1b: return @"escape";
+        default: return key;
+    }
 }
 @end
