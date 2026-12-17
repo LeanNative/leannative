@@ -28,7 +28,8 @@ DEFAULT = {
     "bundleIds": [],
     "apps": [],
     "builds": [{"id": "BUILD1", "version": "42", "preReleaseVersion": "1.2.3", "uploadedDate": "2026-11-04T00:00:00Z",
-                "processing": ["VALID"]}],  # the states GET /builds/<id> answers in turn; the last one stays
+                "processing": ["VALID"]}],  # the states GET /builds/<id> answers in turn; the last one stays.
+    # A build may have "platform" (MAC_OS); without it, it is IOS's
     "betaBuildLocalizations": [],  # {"id", "build", "locale", "whatsNew"}
     "internalBuildState": "READY_FOR_BETA_TESTING",
     "externalBuildState": "READY_FOR_BETA_SUBMISSION",
@@ -83,7 +84,8 @@ def build_row(b):
 
 
 def pre_release(b):
-    return row("preReleaseVersions", "PRE-" + b["id"], {"version": b["preReleaseVersion"], "platform": "IOS"})
+    return row("preReleaseVersions", "PRE-" + b["id"], {"version": b["preReleaseVersion"],
+                                                                "platform": b.get("platform", "IOS")})
 
 
 def find(rows, id_):
@@ -148,6 +150,8 @@ def get(parts, q):
         if "filter[version]" in q:
             found = [b for b in found if b["version"] == one("filter[version]") and
                      b["preReleaseVersion"] == one("filter[preReleaseVersion.version]")]
+        if "filter[preReleaseVersion.platform]" in q:
+            found = [b for b in found if b.get("platform", "IOS") == one("filter[preReleaseVersion.platform]")]
         if "filter[betaGroups]" in q:
             group = find(state["betaGroups"], one("filter[betaGroups]"))
             found = [b for b in found if group and b["id"] in group["builds"]]

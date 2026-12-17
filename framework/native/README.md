@@ -119,6 +119,17 @@ whenever another app is in front, and the Mac takes no app-switcher snapshots.
 | `cloudkit.*` | available with the entitlement; the check reads it from the code signature (a Mac executable has no `__TEXT,__entitlements`), on both slices of a universal binary; ad-hoc builds cannot carry iCloud entitlements, so they answer `missingEntitlement` |
 | view nodes | UIKit as on iPad: `share` and action-sheet `alert`s present as popovers from their control; `tabs` are UITabs in the sidebar-adaptable mode, a sidebar in the window; lists keep to a 720 pt column and other content to the readable width |
 
+**A Mac app to ship.** TestFlight and the App Store take only an app in the App Sandbox. `macSandbox := some {}` puts the
+Mac build in it, with the connections it makes allowed (`incoming := true`: those made to it too), and with a `team` signs
+it, and the menu bar's bundle, with the hardened runtime. The app's files are then in
+`~/Library/Containers/<bundle id>/Data`, and what the sandbox does not give fails at run time; generation refuses
+`http.*` and `cloudkit.*` with nothing let out, and `ble.*` without `com.apple.security.device.bluetooth`. The Mac build's
+entitlements are a file of their own, `build/<name>-mac.entitlements`, written by `ios-project`: the manifest's, with
+push named `com.apple.developer.aps-environment`, then `macEntitlements` over them, where `null` takes one away. An
+ad-hoc build needs that for push and associated domains, since a Mac does not start an app that claims them without
+Apple's signature. `macCategory` is `LSApplicationCategoryType`. The release is `ios-release.yml` with `platform: macos`
+(the root README, "Releasing an app").
+
 **Headless runs.** A Debug build of any native app draws its window into the PNG named by
 `LEANNATIVE_SNAPSHOT` (launch environment) half a second after each render, for runs that cannot capture the
 screen; native-demo with `NATIVEDEMO_SELFTEST=1` runs the TCP echo, two background runs and every probe at launch and prints
@@ -859,8 +870,9 @@ choice is the system event `{"menu":id}`), one window that closes and opens agai
 a place in the Dock always or only with a window (`mac.dock`), and start at login (`mac.login`), where it opens with
 no window. The icon is drawn by a small AppKit bundle in the app's PlugIns (`mac/LNMenuBar.m`), since Catalyst has no call
 for one: Objective-C, in the app's own process. The iOS build has none of it, and there each capability answers
-`unsupported`. A test asks `mac.state` what there is, and in a Debug build chooses an item with `press`, reads the
-window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
+`unsupported`. A test asks `mac.state` what there is (the icon's `label`, its `menu`, the `keys` that the menu bar's
+"Actions" lists), and in a Debug build chooses an item of the icon's menu with `press` and one of "Actions" with
+`choose`, reads the window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
 
 **A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or

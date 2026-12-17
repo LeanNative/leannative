@@ -24,6 +24,13 @@ name: LeanNative iOS release
 # request's number in it): App Store Connect wants a build number above the last one of the same version, and
 # a build number here is the calling workflow's run number, which only rises within one workflow.
 #
+# The Mac (`platform: macos`): the same steps for the app's Mac Catalyst build (`mac := .catalyst`), universal, in the App
+# Sandbox (the manifest's `macSandbox`), exported as an installer package (.pkg). An app for both calls this workflow
+# twice in one run, so that the two builds share their version and, unless `add-to-build-number` sets them apart, their
+# number; App Store Connect keeps them apart by platform. On an owner's Mac the one call must wait for the other (`needs`): each puts its signing keychain into the
+# user's search list and takes it out again, and two at once would undo each other. The Mac's call publishes no GitHub release: there is one for a version, and the iOS call makes it. The app
+# record needs the macOS platform, which a person adds in App Store Connect before the first upload.
+#
 # The steps are LeanNative's release tool (framework/lean/LeanNativeRelease, `leannative-release`), built from
 # the app's resolved LeanNative package, so they are the commit the app pins. Secrets: ASC_KEY_ID,
 # ASC_ISSUER_ID, ASC_PRIVATE_KEY (the App Store Connect API key's .p8 text), DEV_CERT_P12 (base64) and
@@ -49,6 +56,14 @@ on:
       timeout-minutes:
         type: number
         default: 120
+      platform:
+        description: "What is built: ios (iPhone and iPad, an .ipa) or macos (Mac Catalyst, a .pkg)"
+        type: string
+        default: ios
+      add-to-build-number:
+        description: "Added to the run number, which is the build number. For a Mac whose App Store Connect record has builds from elsewhere: a Mac app's build numbers rise across all its versions, an iPhone's only within one"
+        type: number
+        default: 0
       lean-packages:
         description: The app's Lake packages, space-separated, in build order
         type: string
@@ -132,6 +147,8 @@ env:
   APP_ICLOUD_CONTAINER: ${{ inputs.icloud-container }}
   LEANNATIVE_CI: ${{ github.workspace }}/${{ inputs.app-dir }}/.lake/packages/leannative/framework/native/ci
   RELEASE_TOOL: ${{ github.workspace }}/${{ inputs.app-dir }}/.lake/packages/leannative/framework/lean/.lake/build/bin/leannative-release
+  # App Store Connect's name of the platform: the two builds of one release share version and number
+  TESTFLIGHT_PLATFORM: ${{ inputs.platform == 'macos' && 'MAC_OS' || 'IOS' }}
   TESTFLIGHT_WHATS_NEW_FILE: ${{ github.workspace }}/${{ inputs.what-to-test }}
 
 jobs:
@@ -177,6 +194,12 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     env:
       IOS_DIR: ${{ github.workspace }}/${{ inputs.ios-dir || format('{0}/ios', inputs.app-dir) }}
+      # the platform's names: build-ios's, xcodebuild's destination, altool's, and the package the export makes
+      BUILD_PLATFORM: ${{ inputs.platform == 'macos' && 'maccatalyst' || 'ios' }}
+      DESTINATION: ${{ inputs.platform == 'macos' && 'generic/platform=macOS,variant=Mac Catalyst' || 'generic/platform=iOS' }}
+      ALTOOL_PLATFORM: ${{ inputs.platform == 'macos' && 'macos' || 'ios' }}
+      PACKAGE: build/export/${{ inputs.scheme }}.${{ inputs.platform == 'macos' && 'pkg' || 'ipa' }}
+      VERIFY_PACKAGE: ${{ inputs.platform == 'macos' && 'verify-pkg' || 'verify-ipa' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -192,11 +215,18 @@ jobs:
           found=$(jq -r '.packages[] | select(.name == "leannative") | .rev' "$APP_DIR/lake-manifest.json")
           echo "lake-manifest.json: leannative $found; workflow: leannative $WANT"
           [ "$found" = "$WANT" ] || { echo "::error::$APP_DIR/lake-manifest.json pins LeanNative at '$found', but the workflow is called with leannative: $WANT"; exit 1; }
+      - name: The platform is one there is
+        if: inputs.platform != 'ios' && inputs.platform != 'macos'
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: echo "::error::platform is '$PLATFORM', not ios or macos"; exit 1
       - name: The version
         env:
           UPLOAD: ${{ inputs.upload }}
           PREVIEW: ${{ inputs.preview-version }}
+          ADD: ${{ inputs.add-to-build-number }}
         run: |
+          build=$((GITHUB_RUN_NUMBER + ADD))
           # a release is its tag's version; a preview is the version it was given, and has no tag; a run
           # without upload archives as 0.0.0
           if [ "$UPLOAD" = true ] && [ -n "$PREVIEW" ]; then
@@ -206,11 +236,11 @@ jobs:
           else version=0.0.0; tag=; fi
           {
             echo "TESTFLIGHT_MARKETING_VERSION=$version"
-            echo "TESTFLIGHT_BUILD_NUMBER=$GITHUB_RUN_NUMBER"
+            echo "TESTFLIGHT_BUILD_NUMBER=$build"
             echo "RELEASE_TAG=$tag"
             echo "SIGNING=$RUNNER_TEMP/leannative-signing"
           } >> "$GITHUB_ENV"
-          echo "version $version, build $GITHUB_RUN_NUMBER"
+          echo "version $version, build $build"
       - name: The cache key (the same as the CI workflow's)
         id: key
         env:
@@ -265,8 +295,23 @@ jobs:
         env:
           COMMAND: ${{ inputs.prepare }}
         run: bash -c "$COMMAND"
-      - name: The Xcode project for devices
-        run: PREPARE_ONLY=1 "$LEANNATIVE_CI/build-ios" Release ios
+      # A Mac app runs on both kinds of Mac, and Lean installs one: the Intel half of its libraries is Lean's own
+      # release, checked against its published digest here, whoever fetched it. An owner's Mac may keep the archive in
+      # ~/lean-x86_64 (fetch_lean_x86_64.sh's place); it is copied, so nothing is taken from under another job's build.
+      - name: Lean's libraries for Intel Macs
+        if: inputs.platform == 'macos'
+        run: |
+          set -euo pipefail
+          command -v zstd >/dev/null || brew install zstd
+          version=$(sed 's/.*:v//' "$APP_DIR/lean-toolchain")
+          to="$RUNNER_TEMP/lean-x86_64"
+          rm -rf "$to" && mkdir -p "$to"
+          kept="$HOME/lean-x86_64/lean-$version-darwin.tar.zst"
+          if [ -f "$kept" ]; then cp -c "$kept" "$to/" 2>/dev/null || cp "$kept" "$to/"; fi
+          "$LEANNATIVE_CI/../scripts/fetch_lean_x86_64.sh" "$to" "$version"
+          echo "LEAN_X86_64_PREFIX=$to/lean-$version-darwin" >> "$GITHUB_ENV"
+      - name: The Xcode project
+        run: PREPARE_ONLY=1 "$LEANNATIVE_CI/build-ios" Release "$BUILD_PLATFORM"
       - name: What to Test, and the tag
         env:
           NOTES_LINE: ${{ inputs.notes-line }}
@@ -322,12 +367,21 @@ jobs:
           set -euo pipefail
           mkdir -p build
           xcodebuild -project "$IOS_DIR/$SCHEME.xcodeproj" -scheme "$SCHEME" \
-            -configuration Release -destination 'generic/platform=iOS' \
+            -configuration Release -destination "$DESTINATION" \
             -archivePath "build/$SCHEME.xcarchive" -derivedDataPath build/DerivedData \
             -allowProvisioningUpdates -authenticationKeyPath "$SIGNING/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
             MARKETING_VERSION="$TESTFLIGHT_MARKETING_VERSION" CURRENT_PROJECT_VERSION="$TESTFLIGHT_BUILD_NUMBER" \
             archive 2>&1 | tee build/archive.log
+      # Xcode tells the Mac it builds on about the app it archives, as it would one to be run. On an owner's own Mac that
+      # app has the id of the one they use, and the system could open this one in its place: for a notice, a link, a login.
+      - name: The archived app is not one of this Mac's
+        if: always() && inputs.platform == 'macos'
+        run: |
+          register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          find build -name "$SCHEME.app" -type d -prune -print0 2>/dev/null | while IFS= read -r -d '' app; do "$register" -u "$PWD/$app" || true; done
+          if "$register" -dump | grep "^path: .*$PWD/build/"; then echo "::error::this Mac still knows the app at the path above as $APP_BUNDLE_ID"; exit 1; fi
+          echo "this Mac knows no app in $PWD/build"
       - name: The archive's identity and signature, and no Swift
         run: |
           app="build/$SCHEME.xcarchive/Products/Applications/$SCHEME.app"
@@ -350,7 +404,9 @@ jobs:
             -authenticationKeyPath "$SIGNING/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
       - name: The exported package
-        run: '"$RELEASE_TOOL" verify-ipa "build/export/$SCHEME.ipa"'
+        run: |
+          ls -l build/export
+          "$RELEASE_TOOL" "$VERIFY_PACKAGE" "$PACKAGE"
       - name: Upload the verified package
         if: inputs.upload
         env:
@@ -358,9 +414,9 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
         run: |
           set -euo pipefail
-          shasum -a 256 -c "build/export/$SCHEME.ipa.verified.sha256"
+          shasum -a 256 -c "$PACKAGE.verified.sha256"
           ln -sf AuthKey.p8 "$SIGNING/AuthKey_$ASC_KEY_ID.p8"
-          API_PRIVATE_KEYS_DIR="$SIGNING" xcrun altool --upload-app -f "build/export/$SCHEME.ipa" -t ios \
+          API_PRIVATE_KEYS_DIR="$SIGNING" xcrun altool --upload-app -f "$PACKAGE" -t "$ALTOOL_PLATFORM" \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
       - name: TestFlight's internal group
         if: inputs.upload
@@ -385,11 +441,15 @@ jobs:
             security list-keychains -d user -s "${kept[@]}" || true
             rm -f "$KEEP"
           fi
-          rm -rf "$SIGNING"
+          rm -rf "$SIGNING" "$RUNNER_TEMP/lean-x86_64"
+      # nor does a copy that could run stay behind on an owner's Mac
+      - name: Remove the Mac app
+        if: always() && inputs.platform == 'macos'
+        run: rm -rf build
 
   github-release:
     needs: testflight
-    if: ${{ !cancelled() && inputs.upload && inputs.preview-version == '' && needs.testflight.result == 'success' }}
+    if: ${{ !cancelled() && inputs.upload && inputs.preview-version == '' && inputs.platform != 'macos' && needs.testflight.result == 'success' }}
     runs-on: ${{ inputs.linux-runs-on }}
     timeout-minutes: 15
     permissions:
