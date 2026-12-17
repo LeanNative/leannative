@@ -67,6 +67,8 @@ def InputKind.str : InputKind → String
   | .multiline => "multiline"
   | .number => "number"
   | .decimal => "decimal"
+  | .email => "email"
+  | .letter => "letter"
 
 def strs (xs : List String) : Json := Json.arr (xs.map Json.str).toArray
 

@@ -6,6 +6,7 @@ import LeanNative.Native.Client.CloudKit
 import LeanNative.Native.Client.Bluetooth
 import LeanNative.Native.Client.WebAuth
 import LeanNative.Native.Client.Push
+import LeanNative.Native.Client.Pick
 import LeanNativeShell.Capabilities
 
 /-! # The typed clients against wire fixtures and a fake shell
@@ -96,6 +97,8 @@ def cases : List (String × Case) := [
     fun r => Json.mkObj [("status", toJson r.status), ("body", Json.str (hexOf r.body))]),
   ("http.request", .of (Http.send ({ url := "https://example.com/api/login", httpMethod := "POST", headers := [("Content-Type", "application/json")], body := some "{}".toUTF8 } : Http.SendRequest))
     fun r => Json.mkObj [("status", toJson r.status), ("body", Json.str (hexOf r.body))]),
+  ("pick.files", .of (Pick.files 3) fun c => Json.mkObj [("files", toJson (c.files.map fun f => (f.name, f.type, f.bytes))), ("failed", toJson c.failed)]),
+  ("pick.photos", .of (Pick.photos (largest := some 2048)) fun c => Json.mkObj [("files", toJson (c.files.map fun f => (f.name, f.type, f.bytes))), ("failed", toJson c.failed)]),
   ("cloudkit.account", .of (CloudKit.account (some "iCloud.org.example.app")) fun a =>
     let status := match a.status with
       | .available => "available" | .noAccount => "noAccount" | .restricted => "restricted"

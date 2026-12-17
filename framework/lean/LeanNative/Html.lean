@@ -158,6 +158,10 @@ inductive InputKind where
   | number
   /-- digits and a decimal separator (a fee rate) -/
   | decimal
+  /-- an e-mail address, or a line of them: the keyboard has @ and a dot -/
+  | email
+  /-- a whole text of the person's: as tall as what is in it, scrolling with its screen, and spelled as they set it -/
+  | letter
   deriving Repr, DecidableEq, Inhabited
 
 /-- The UI language. A `view : Model → Html Msg` can only emit messages of type

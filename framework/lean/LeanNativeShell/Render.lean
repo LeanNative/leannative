@@ -523,7 +523,25 @@ def renderBefore : List Stmt := [
         b "if (![t isEqualToString:self.serverValue]) {" [
             .l "self.lastSent = t;",
             .l "LNSend(self.path, LNEventInput(t));"]],
-    .l "- (void)textViewDidChange:(UITextView *)textView { [self changed]; }",
+    b "- (void)textViewDidChange:(UITextView *)textView {" [
+        .l "[self changed];",
+        .l "if (!textView.scrollEnabled) [self follow];"],
+    .l "- (void)textViewDidChangeSelection:(UITextView *)textView { if (!textView.scrollEnabled && textView.isFirstResponder) [self follow]; }",
+    .l "/// A letter does not scroll: its screen does, so that the line being written stays above the keyboard.",
+    b "- (void)follow {" [
+        .l "UITextView *t = self.area;",
+        .l "__weak UITextView *weak = t;",
+        .l "// after the layout that a new line asks for",
+        b "dispatch_async(dispatch_get_main_queue(), ^{" [
+            .l "UITextView *a = weak;",
+            .l "UITextRange *at = a.selectedTextRange;",
+            .l "UIView *v = a.superview;",
+            .l "while (v && ![v isKindOfClass:UIScrollView.class]) v = v.superview;",
+            .l "if (!at || !v) return;",
+            .l "[v layoutIfNeeded];",
+            .l "CGRect caret = [a caretRectForPosition:at.end];",
+            .l "if (CGRectIsNull(caret) || CGRectIsInfinite(caret)) return;",
+            .l "[(UIScrollView *)v scrollRectToVisible:CGRectInset([a convertRect:caret toView:v], 0, -24) animated:NO];"] "});"],
     b "- (BOOL)textFieldShouldReturn:(UITextField *)textField {" [
         .l "if (self.submits) LNSend(self.path, LNEventSubmit());",
         .l "[textField resignFirstResponder];",
@@ -541,7 +559,8 @@ def renderBefore : List Stmt := [
         .l "f.label = LNLabel(label, @\"caption\");",
         .l "f.label.hidden = label.length == 0;",
         .l "[s addArrangedSubview:f.label];",
-        .blk [("if ([kind isEqualToString:@\"multiline\"]) {", [
+        .l "BOOL whole = [kind isEqualToString:@\"letter\"], lines = whole || [kind isEqualToString:@\"multiline\"];",
+        .blk [("if (lines) {", [
               .l "UITextView *t = [UITextView new];",
               .l "t.font = LNFont(UIFontTextStyleBody, NO);",
               .l "t.adjustsFontForContentSizeCategory = YES;",
@@ -560,7 +579,12 @@ def renderBefore : List Stmt := [
               .l "[NSLayoutConstraint activateConstraints:@[",
               .l "    [p.leadingAnchor constraintEqualToAnchor:t.leadingAnchor constant:t.textContainerInset.left],",
               .l "    [p.topAnchor constraintEqualToAnchor:t.topAnchor constant:t.textContainerInset.top],",
-              .l "    [t.heightAnchor constraintGreaterThanOrEqualToConstant:80], [t.heightAnchor constraintLessThanOrEqualToConstant:180]]];",
+              .l "    [t.heightAnchor constraintGreaterThanOrEqualToConstant:whole ? 240 : 80]]];",
+              .l "// a letter is as tall as its text, and its screen scrolls; a note scrolls in its own few lines",
+              .l "if (whole) t.scrollEnabled = NO; else [t.heightAnchor constraintLessThanOrEqualToConstant:180].active = YES;",
+              b "if (whole && !inList) {" [
+                  .l "t.backgroundColor = UIColor.clearColor;",
+                  .l "t.textContainerInset = UIEdgeInsetsMake(8, 0, 8, 0);"],
               .l "f.area = t;",
               .l "f.placeholder = p;",
               .l "[s addArrangedSubview:t];"]), ("} else {", [
@@ -571,7 +595,8 @@ def renderBefore : List Stmt := [
               .l "t.placeholder = placeholder;",
               .l "t.secureTextEntry = [kind isEqualToString:@\"secure\"];",
               .l "t.keyboardType = [kind isEqualToString:@\"number\"] ? UIKeyboardTypeNumberPad",
-              .l "               : [kind isEqualToString:@\"decimal\"] ? UIKeyboardTypeDecimalPad : UIKeyboardTypeDefault;",
+              .l "               : [kind isEqualToString:@\"decimal\"] ? UIKeyboardTypeDecimalPad",
+              .l "               : [kind isEqualToString:@\"email\"] ? UIKeyboardTypeEmailAddress : UIKeyboardTypeDefault;",
               .l "t.delegate = f;",
               .l "[t addTarget:f action:@selector(changed) forControlEvents:UIControlEventEditingChanged];",
               .l "[t.heightAnchor constraintGreaterThanOrEqualToConstant:inList ? 30 : 44].active = YES;",
@@ -584,11 +609,12 @@ def renderBefore : List Stmt := [
         .l "[control setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];",
         .l "[f.label setContentHuggingPriority:1 forAxis:UILayoutConstraintAxisHorizontal];",
         .l "id traits = control;",
-        .l "[traits setAutocapitalizationType:[kind isEqualToString:@\"multiline\"] ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone];",
-        .l "[traits setAutocorrectionType:UITextAutocorrectionTypeNo];",
-        .l "[traits setSpellCheckingType:UITextSpellCheckingTypeNo];",
+        .l "[traits setAutocapitalizationType:lines ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone];",
+        .l "// the app sees what is typed exactly, but in a letter the person's own settings for spelling hold",
+        .l "[traits setAutocorrectionType:whole ? UITextAutocorrectionTypeDefault : UITextAutocorrectionTypeNo];",
+        .l "[traits setSpellCheckingType:whole ? UITextSpellCheckingTypeDefault : UITextSpellCheckingTypeNo];",
         .l "// a number or decimal pad has no return key, and return in a multiline field is a new line: a Done bar",
-        b "if ([@[@\"number\", @\"decimal\", @\"multiline\"] containsObject:kind]) {" [
+        b "if (lines || [@[@\"number\", @\"decimal\"] containsObject:kind]) {" [
             .l "__weak UIView *weakControl = control;",
             .l "UIBarButtonItem *done = [[UIBarButtonItem alloc] initWithPrimaryAction:[UIAction actionWithTitle:@\"Done\" image:nil",
             .l "    identifier:nil handler:^(UIAction *a) { [weakControl resignFirstResponder]; }]];",

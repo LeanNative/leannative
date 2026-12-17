@@ -1,3 +1,4 @@
+import LeanNativeShell.Pick
 import LeanNativeShell.ObjC
 import LeanNativeShell.BackgroundTasks
 import LeanNativeShell.CloudKit
@@ -325,6 +326,12 @@ def capabilities : List Capability :=
     body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
   { name := "mac.state", args := "—", result := "`{\"ok\",\"icon\",\"items\",\"dock\",\"windows\"}`: what there is, for a test; in a Debug build also `words`, the texts in the window, and `press`, an item's `id`, chooses it as a click would",
     body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "pick.files", args := "`most`? (0: as many as the person likes)",
+    result := "`{\"files\":[{\"path\",\"name\",\"type\",\"bytes\"}],\"failed\":n}`: the files the person chose in the system's sheet, each copied into a folder of its own in the app's temporary folder; none when they closed it. `failed` counts those that could not be read. `{\"error\":\"busy\"}` while a sheet is open. No permission is asked, and the app sees nothing but what was chosen. In a Debug build started with `LEANNATIVE_PICK`, that file and no sheet",
+    body := [.l "[LNPick.shared files:args answer:answer];"] },
+  { name := "pick.photos", args := "`most`? (0: as many as the person likes), `largest`? (pixels of the longer side)",
+    result := "as `pick.files`, from the person's pictures. With `largest`, each is a JPEG of at most that size that says nothing of where or when it was taken",
+    body := [.l "[LNPick.shared photos:args answer:answer];"] },
   { name := "documents", args := "—", result := "`{\"path\":…}` the app's Documents directory",
     body := [
       .l "NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;",
@@ -504,6 +511,9 @@ def capsBefore : List Stmt := [
     .pp "#if TARGET_OS_MACCATALYST // ServiceManagement",
     .pp "#import <ServiceManagement/ServiceManagement.h>",
     .pp "#endif // ServiceManagement",
+    .pp "#import <PhotosUI/PhotosUI.h> // pick",
+    .pp "#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h> // pick",
+    .pp "#import <ImageIO/ImageIO.h> // pick",
     .pp "#import <mach-o/dyld.h>",
     .pp "#import <mach-o/getsect.h>",
     .pp "#import <mach-o/loader.h>",
@@ -1271,13 +1281,14 @@ def capsFileFor (uses : Option (List String)) : List Stmt :=
   let ble := has "ble"
   let push := has "push"
   let mac := has "mac"
+  let pick := has "pick"
   let imports := (capsBefore.take capsImports).filter fun
     | .pp t => (auth || keychain || !t.contains "LocalAuthentication") && (ble || !t.contains "CoreBluetooth")
-        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (mac || !t.contains "ServiceManagement")
+        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (mac || !t.contains "ServiceManagement") && (pick || !t.endsWith "// pick")
     | _ => true
   imports ++ argHelpers ++ (if ble then bluetoothClass ++ [.blank] else []) ++ (if webauth then webAuthClass ++ [.blank] else []) ++
   backgroundTasksClass ++ [.blank] ++
-  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if mac then macClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
+  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if mac then macClass ++ [.blank] else []) ++ (if pick then pickClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
   (if auth || keychain then keptContexts else []) ++ (if keychain then keychainAccess else []) ++
   [ b "- (void)run:(NSString *)name args:(NSDictionary *)args answer:(void (^)(NSDictionary *))answer {"
       [ ifChain "" (chosen.map (fun c => (s!"[name isEqualToString:{lit c.name}]", c.body)) ++ [("", unknownCapability)]) ] ] ++
