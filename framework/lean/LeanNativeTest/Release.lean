@@ -6,7 +6,8 @@ What the release workflow relies on, against the real tools: a token minted with
 made verifies under openssl with the key's public half, and its header and claims are App Store Connect's; the
 policy takes stable tags and What to Test up to 4,000 characters; and a small arm64 app, signed ad hoc with
 the entitlements of a distribution build, passes `verifyApp` and `verifyIpa` while one signed for another team
-or with debugging on does not.
+or with debugging on does not; the same of a Mac app for both processors with a bundle in its PlugIns, and of the
+installer package around it.
 
 App Store Connect is `framework/scripts/fake_asc.py` here, a local server holding one app's records: every
 `testflight` step but `upload` runs against it through curl with no pauses, both the first time (it writes)
@@ -112,6 +113,19 @@ def policyChecks (dir : System.FilePath) : IO Unit := do
   check "append-notes: a last paragraph" ((← IO.FS.readFile notes) == "What to Test.\n\nPeers: census abc\n")
   check "policy: a bad tag" (← failsWith (policy notes (some "v1.2")) "stable vMAJOR.MINOR.PATCH")
 
+def macInfoPlist (bundle version build : String) (extra : String := "") : String := s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\"><dict>
+<key>CFBundleIdentifier</key><string>{bundle}</string>
+<key>CFBundleExecutable</key><string>Probe</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>{version}</string>
+<key>CFBundleVersion</key><string>{build}</string>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>CFBundleIconName</key><string>AppIcon</string>{extra}
+</dict></plist>
+"
+
 def infoPlist (bundle version build : String) (extra : String := "") : String := s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
@@ -211,6 +225,69 @@ def bundleChecks (dir : System.FilePath) : IO Unit := do
   check "verify-ipa: the package's SHA-256 recorded" (recorded == sum.stdout && recorded.length > 64)
   IO.FS.writeFile (app / "Info.plist") (infoPlist "com.example.probe" "1.2.3" "42" ++ " ")
   check "verify-app: a bundle changed after signing" (← failsWith (verifyApp app id true) "codesign")
+
+/-- A signed Mac Catalyst-shaped `Probe.app` under `dir`, with a menu bar bundle in its PlugIns: for both processors
+unless `archs` says otherwise, with `ent` over the entitlements of a distribution. -/
+def macApp (dir : System.FilePath) (ent : List (String × String) := []) (archs : List String := ["arm64", "x86_64"])
+    (plugInArchs : List String := ["arm64", "x86_64"]) (category : Bool := true) : IO System.FilePath := do
+  let app := dir / "mac" / "Probe.app"
+  if ← app.pathExists then IO.FS.removeDirAll app
+  let plugIn := app / "Contents" / "PlugIns" / "Bar.bundle"
+  IO.FS.createDirAll (app / "Contents" / "MacOS")
+  IO.FS.createDirAll (plugIn / "Contents" / "MacOS")
+  IO.FS.writeFile (dir / "probe.c") "int main(void) { return 0; }\n"
+  let flags (as : List String) := (as.flatMap fun a => ["-arch", a]).toArray
+  discard <| run "xcrun" (#["clang"] ++ flags archs ++ #["-o", (app / "Contents" / "MacOS" / "Probe").toString, (dir / "probe.c").toString])
+  discard <| run "xcrun" (#["clang", "-bundle"] ++ flags plugInArchs ++ #["-o", (plugIn / "Contents" / "MacOS" / "Bar").toString, (dir / "probe.c").toString])
+  IO.FS.writeFile (plugIn / "Contents" / "Info.plist") "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.probe.bar</string><key>CFBundleExecutable</key><string>Bar</string><key>CFBundlePackageType</key><string>BNDL</string></dict></plist>
+"
+  IO.FS.writeFile (app / "Contents" / "Info.plist") (macInfoPlist "com.example.probe" "1.2.3" "42"
+    ((if category then "\n<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>" else "") ++
+      "\n<key>UIBackgroundModes</key><array><string>remote-notification</string></array>"))
+  let all := [("com.apple.application-identifier", "<string>TEAM123456.com.example.probe</string>"),
+    ("com.apple.developer.team-identifier", "<string>TEAM123456</string>"), ("com.apple.security.app-sandbox", "<true/>"),
+    ("com.apple.security.network.client", "<true/>"), ("com.apple.developer.aps-environment", "<string>production</string>")]
+  let all := all.filter (fun (k, _) => (ent.lookup k).isNone) ++ ent.filter (!·.2.isEmpty)
+  IO.FS.writeFile (dir / "mac.plist") s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<plist version=\"1.0\"><dict>{"".intercalate (all.map fun (k, v) => s!"<key>{k}</key>{v}")}</dict></plist>
+"
+  discard <| run "codesign" #["--force", "-s", "-", plugIn.toString]
+  discard <| run "codesign" #["--force", "-s", "-", "--entitlements", (dir / "mac.plist").toString, app.toString]
+  return app
+
+/-- The Mac's checks, with ad-hoc signatures: what only a certificate gives (the team in the signature, the hardened
+runtime, the profile, the package's own signature) is refused here, and passes only in a release. -/
+def macChecks (dir : System.FilePath) : IO Unit := do
+  let id : Identity := { bundleId := "com.example.probe", teamId := "TEAM123456", version := "1.2.3", build := "42" }
+  let verify (app : System.FilePath) := verifyMacApp app id true (signed := false)
+  let refuses (name : String) (app : System.FilePath) (why : String) := do check name (← failsWith (verify app) why)
+  let app ← macApp dir
+  check "verify-app: a Mac app passes" (!(← failsWith (verify app) ""))
+  check "verify-app: a Mac app is known by its Contents, and an ad-hoc signature names no team"
+    (← failsWith (verifyApp app id false) "is signed by team not set")
+  check "verify-app: a Mac app, another version" (← failsWith (verifyMacApp app { id with version := "1.2.4" } true false) "app version 1.2.3, not 1.2.4")
+  check "verify-app: a Mac app for distribution carries a profile" (← failsWith (verifyMacApp app id true) "no provisioning profile")
+  let pkg := dir / "Probe.pkg"
+  discard <| run "productbuild" #["--component", app.toString, "/Applications", pkg.toString]
+  check "verify-pkg: the package's app passes" (!(← failsWith (verifyPkg pkg id (signed := false)) ""))
+  let recorded ← IO.FS.readFile (pkg.toString ++ ".verified.sha256")
+  check "verify-pkg: the package's SHA-256 recorded" (recorded == (← run "shasum" #["-a", "256", pkg.toString]).stdout)
+  check "verify-pkg: an unsigned package" (← failsWith (verifyPkg pkg id) "not signed by an installer certificate")
+  check "verify-pkg: the app inside it is looked at" (← failsWith (verifyPkg pkg { id with build := "43" } (signed := false)) "build number 42, not 43")
+  refuses "verify-app: a Mac app without the sandbox" (← macApp dir [("com.apple.security.app-sandbox", "")]) "App Sandbox"
+  refuses "verify-app: a Mac app that can be debugged" (← macApp dir [("com.apple.security.get-task-allow", "<true/>")]) "disable debugging"
+  refuses "verify-app: a Mac app that can be debugged, by the iOS name" (← macApp dir [("get-task-allow", "<true/>")]) "disable debugging"
+  check "verify-app: a Mac app signed with the iOS names beside the Mac's, as Xcode does"
+    (!(← failsWith (verify (← macApp dir [("aps-environment", "<string>production</string>"), ("get-task-allow", "<false/>")])) ""))
+  refuses "verify-app: a Mac app with push under its iOS name alone"
+    (← macApp dir [("com.apple.developer.aps-environment", ""), ("aps-environment", "<string>production</string>")]) "signed without com.apple.developer.aps-environment"
+  refuses "verify-app: a Mac app woken by notices without the entitlement" (← macApp dir [("com.apple.developer.aps-environment", "")]) "signed without com.apple.developer.aps-environment"
+  refuses "verify-app: a Mac app on the development gateway" (← macApp dir [("com.apple.developer.aps-environment", "<string>development</string>")]) "production push gateway"
+  refuses "verify-app: a Mac app of another team" (← macApp dir [("com.apple.application-identifier", "<string>OTHER.com.example.probe</string>")]) "signed as OTHER.com.example.probe"
+  refuses "verify-app: a Mac app for one processor" (← macApp dir (archs := ["arm64"])) "both kinds of Mac"
+  refuses "verify-app: a Mac app whose plug-in is for one processor" (← macApp dir (plugInArchs := ["arm64"])) "both kinds of Mac"
+  refuses "verify-app: a Mac app without a category" (← macApp dir (category := false)) "LSApplicationCategoryType"
 
 /-! ## App Store Connect against the fake -/
 
@@ -412,6 +489,24 @@ def ascFailureChecks (port : Nat) (c : Asc.Config) : IO Unit := do
     "expected exactly one public beta group for link OTHER; found 0"
   discard <| refuses port c "an unknown step" "launch" "unknown step launch"
 
+/-- One release for iOS and the Mac: two builds of one version and number, and each lane finds its own. -/
+def platformChecks (port : Nat) (c : Asc.Config) : IO Unit := do
+  let build (id : String) (platform : String) (uploaded : String) : Json := Json.mkObj [("id", id), ("version", "42"), ("preReleaseVersion", "1.2.3"),
+    ("uploadedDate", uploaded), ("processing", Json.arr #["VALID"]), ("platform", platform)]
+  reset port [("apps", app), ("bundleIds", bundleIds), ("builds", Json.arr #[build "PHONE" "IOS" "2026-11-05T00:00:00Z", build "MAC" "MAC_OS" "2026-11-04T00:00:00Z"])]
+  discard <| refuses port c "platforms: two builds of one number, and none named" "wait-processing" "expected one build 1.2.3 (42); found 2"
+  discard <| refuses port { c with platform := some .mac } "platforms: a Mac build number that is taken, in any version" "check" "build number 42 is not above 42"
+  for (p, id) in [(Asc.Platform.ios, "PHONE"), (Asc.Platform.mac, "MAC")] do
+    let c := { c with platform := some p }
+    let rs ← passes port c s!"platforms: {p.name}'s build is waited for" "wait-processing" [s!"build {id}: VALID"]
+    check s!"platforms: {p.name} is asked for" ((rs.map line).any (·.contains s!"filter[preReleaseVersion.platform]={p.name}")) s!"{rs.map line}"
+    discard <| passes port c s!"platforms: {p.name}'s notes" "notes" [s!"set for build {id}"]
+    discard <| passes port { c with version := some "0.1.0", build := some "43" } s!"platforms: {p.name}'s newest build, with its version, and a number above it" "check" [s!"newest build {id}", s!"version 1.2.3 for {p.name}"]
+  check "platforms: the Mac's highest number counts, not its newest" (
+    (Asc.macBuildProblem "43" ["12", "79"]).isSome && (Asc.macBuildProblem "80" ["12", "79"]).isNone && (Asc.macBuildProblem "1" []).isNone)
+  reset port [("apps", app), ("bundleIds", bundleIds)]
+  discard <| passes port { c with platform := some .mac } "platforms: none for the Mac yet" "check" ["no builds for MAC_OS"]
+
 /-- `leannative-release testflight check`, configured by the environment as a release workflow does. -/
 def binaryChecks (dir : System.FilePath) (port : Nat) : IO Unit := do
   reset port [("apps", app), ("bundleIds", bundleIds)]
@@ -419,11 +514,14 @@ def binaryChecks (dir : System.FilePath) (port : Nat) : IO Unit := do
   let env : Array (String × Option String) := #[("ASC_KEY_ID", "TESTKEY123"), ("ASC_ISSUER_ID", "issuer-uuid"),
     ("ASC_KEY_PATH", (dir / "AuthKey_TEST.p8").toString), ("APP_BUNDLE_ID", "com.example.probe"),
     ("ASC_API", s!"http://127.0.0.1:{port}/v1"), ("TESTFLIGHT_BUILD_ID", none), ("TESTFLIGHT_MARKETING_VERSION", none),
-    ("TESTFLIGHT_BUILD_NUMBER", none), ("TESTFLIGHT_BUILD_WAIT_ATTEMPTS", none)]
+    ("TESTFLIGHT_BUILD_NUMBER", none), ("TESTFLIGHT_BUILD_WAIT_ATTEMPTS", none), ("TESTFLIGHT_PLATFORM", none)]
   let out ← run tool.toString #["testflight", "check"] (check := false) (env := env)
   check "leannative-release testflight check: against ASC_API"
     (out.exitCode == 0 && out.stdout.contains "App Store Connect: app APP1 (com.example.probe); newest build BUILD1")
     (trim (out.stdout ++ out.stderr))
+  let out ← run tool.toString #["testflight", "check"] (check := false) (env := env.push ("TESTFLIGHT_PLATFORM", "macOS"))
+  check "leannative-release testflight: a platform App Store Connect does not name"
+    (out.exitCode == 1 && out.stderr.contains "TESTFLIGHT_PLATFORM is macOS, not IOS or MAC_OS") (trim out.stderr)
   let out ← run tool.toString #["testflight", "check"] (check := false)
     (env := env.push ("TESTFLIGHT_BUILD_WAIT_ATTEMPTS", "soon"))
   check "leannative-release testflight: a wait that is not a number"
@@ -449,6 +547,7 @@ def ascChecks (dir : System.FilePath) (python script : String) : IO Unit := do
     testflightChecks dir port c "What to Test: everything."
     appStoreChecks dir port c "Fixes."
     ascFailureChecks port c
+    platformChecks port c
     binaryChecks dir port
   finally
     child.kill
@@ -463,6 +562,7 @@ def main (args : List String) : IO UInt32 := do
     jwtChecks dir
     ascChecks dir python script
     bundleChecks dir
+    macChecks dir
   catch e => check "no step throws" false (toString e)
   IO.FS.removeDirAll dir
   let (passed, failed) ← checks.get

@@ -29,6 +29,7 @@ def macClass : List Stmt := ("/// An app that keeps working with its window clos
 - (BOOL)startedAtLogin;
 - (void)show:(NSDictionary *)menu chosen:(void (^)(NSString *))chosen;
 - (BOOL)press:(NSString *)name;
+- (BOOL)chooseAction:(NSString *)title;
 - (void)dock:(BOOL)shown;
 - (void)front;
 - (void)quit;
@@ -161,6 +162,8 @@ static NSString *LNLoginStatus(void) {
         }
         r[@\"words\"] = words;
         if (press) r[@\"ok\"] = @([_bar press:press]);
+        NSString *choose = LNArgString(args, @\"choose\"); // nor the keyboard: what \"Actions\" in the menus lists under this title
+        if (choose) r[@\"ok\"] = @([_bar chooseAction:choose]);
 #endif
         answer(r);
     }
