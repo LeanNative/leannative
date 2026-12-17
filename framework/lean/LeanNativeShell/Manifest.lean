@@ -212,7 +212,10 @@ def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
   let version := match m.version with
     | .settings marketing current => [("MARKETING_VERSION", Json.str marketing), ("CURRENT_PROJECT_VERSION", Json.str current)]
     | .fixed _ _ => []
-  let icon := if m.icon.isSome then [("ASSETCATALOG_COMPILER_APPICON_NAME", Json.str "AppIcon")] else []
+  let icon := if m.icon.isSome then [("ASSETCATALOG_COMPILER_APPICON_NAME", Json.str "AppIcon"),
+    -- Xcode's constants for the catalog's names, which nothing here uses: in an app with a Swift source they are a
+    -- Swift file of Xcode's own, compiled and not declared (check-no-swift)
+    ("ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS", yes false)] else []
   let entitlements := if m.entitlementsPlist == Json.mkObj [] then []
     else [("CODE_SIGN_ENTITLEMENTS", Json.str s!"{p.build}/{m.name}.entitlements")]
   let ldflags :=
