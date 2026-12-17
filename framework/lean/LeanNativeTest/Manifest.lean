@@ -403,9 +403,26 @@ def main : IO UInt32 := do
     | .ok dec =>
       check "silo: decodeManifest matches version, capMask64, appId, uses" (
         dec.version == 1 && dec.capMask64 == mask && dec.appId == base.bundleId && dec.uses == siloMan.uses)
+  match Silo.manifestBytes siloMan (fbFlip := true) (wx := true) (neon := true) with
+  | .error ps => check "silo: manifestBytes(wx, neon) succeeds" false s!"{ps}"
+  | .ok bytes =>
+    match Silo.decodeManifest bytes with
+    | .error e => check "silo: decodeManifest(wx, neon) round-trips" false e
+    | .ok dec =>
+      check "silo: decodeManifest preserves W^X and NEON segment flags in usesFlags" (
+        dec.hasWX && dec.hasNEON
+        && (dec.usesFlags &&& 0x3FFFFFFF) == (mask.toUInt32 &&& 0x3FFFFFFF)
+        && dec.capMask64 == mask)
+  match Silo.manifestBytes siloMan (fbFlip := true) (wx := true) (neon := false) with
+  | .error ps => check "silo: manifestBytes(wx) succeeds" false s!"{ps}"
+  | .ok bytes =>
+    match Silo.decodeManifest bytes with
+    | .error e => check "silo: decodeManifest(wx) round-trips" false e
+    | .ok dec =>
+      check "silo: decodeManifest distinguishes W^X without NEON" (dec.hasWX && !dec.hasNEON)
   check "silo: manifestBytes rejects unknown capability"
     ((Silo.manifestBytes { base with uses := ["nfc.*"] }) matches .error _)
-  match Silo.renderManifestC siloMan "test_silo_manifest" (fbFlip := true) with
+  match Silo.renderManifestC siloMan "test_silo_manifest" (fbFlip := true) (wx := true) with
   | .error ps => check "silo: renderManifestC succeeds" false s!"{ps}"
   | .ok csrc =>
     -- Compile-check ln_cap_abi.h + generated SILO_MANIFEST C array as freestanding C99
@@ -416,12 +433,26 @@ def main : IO UInt32 := do
         stdout := .piped
         stderr := .piped }
     let probe := "#include \"ln_cap_abi.h\"\n" ++ csrc ++ "\n" ++
+      "_Static_assert(LN_HVC_CAP_CALL == 0x0200u, \"LN_HVC_CAP_CALL\");\n" ++
+      "_Static_assert(LN_HVC_FB_FLIP == 0x0201u, \"LN_HVC_FB_FLIP\");\n" ++
+      "_Static_assert(LN_HVC_VAULT_SIGN == 0x0202u, \"LN_HVC_VAULT_SIGN\");\n" ++
+      "_Static_assert(LN_HVC_BLK_READ == 0x0203u, \"LN_HVC_BLK_READ\");\n" ++
+      "_Static_assert(LN_HVC_DOORBELL == 0x0204u, \"LN_HVC_DOORBELL\");\n" ++
+      "_Static_assert(LN_HVC_I2C_CAM == 0x0205u, \"LN_HVC_I2C_CAM\");\n" ++
+      "_Static_assert(LN_HVC_IPC_NOTIFY == 0x0206u, \"LN_HVC_IPC_NOTIFY\");\n" ++
+      "_Static_assert(LN_MANIFEST_FLAG_W_X == (1u << 30), \"LN_MANIFEST_FLAG_W_X\");\n" ++
+      "_Static_assert(LN_MANIFEST_FLAG_NEON == (1u << 31), \"LN_MANIFEST_FLAG_NEON\");\n" ++
+      "_Static_assert(LN_CAP_AUDIO_UL_OFF == 0x00060000u && LN_CAP_AUDIO_DL_OFF == 0x00062000u, \"audio ring offs\");\n" ++
+      "_Static_assert(LN_CAP_AUDIO_CTRL_OFF == 0x00064000u && LN_CAP_CAMERA_META_OFF == 0x00068000u, \"ctrl/cam offs\");\n" ++
+      "_Static_assert(LN_CAP_REQ_RING_OFF == 0x00070000u && LN_CAP_RESP_RING_OFF == 0x000A0000u, \"json ring offs\");\n" ++
+      "_Static_assert(LN_CAP_AUDIO_RING_MAGIC == 0x41554431u && LN_CAP_AUDIO_CTRL_MAGIC == 0x4143544Cu, \"AUD1/ACTL\");\n" ++
+      "_Static_assert(LN_CAP_CAMERA_MAGIC == 0x43414D31u && LN_CAP_JSON_RING_MAGIC == 0x4A534E31u, \"CAM1/JSN1\");\n" ++
       "_Static_assert(sizeof(struct silo_manifest_tlv) == 32, \"silo_manifest_tlv size\");\n" ++
       "_Static_assert(sizeof(struct ln_cap_audio_ring) == 0x14C0, \"audio_ring size\");\n" ++
       "_Static_assert(offsetof(struct ln_cap_audio_ring, tail) == 0x40, \"audio_ring tail align\");\n" ++
       "_Static_assert(offsetof(struct ln_cap_camera_meta, buf0_off) == 0x30, \"camera buf0_off align\");\n" ++
       "_Static_assert(offsetof(struct ln_cap_json_ring, tail) == 0x40, \"json_ring tail align\");\n" ++
-      "int _ln_cap_abi_check(void) { return (test_silo_manifest_len >= sizeof(struct silo_manifest_tlv)) && ln_silo_cap_bit_allowed(0x1ULL, LN_SILO_CAP_BIT_AUTH); }\n"
+      "int _ln_cap_abi_check(void) { return (test_silo_manifest_len >= sizeof(struct silo_manifest_tlv)) && ln_silo_cap_bit_allowed(0x1ULL, LN_SILO_CAP_BIT_AUTH) && ln_silo_manifest_has_flag(LN_MANIFEST_FLAG_W_X, LN_MANIFEST_FLAG_W_X); }\n"
     let child ← (do
       let (stdin, child) ← child.takeStdin
       stdin.putStr probe

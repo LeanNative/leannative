@@ -67,9 +67,15 @@ def capMask64 (uses : List String) (fbFlip : Bool := false) : UInt64 := Id.run d
     mask := mask ||| ((1 : UInt64) <<< 12)
   return mask
 
-/-- Compute the 32-bit `uses_flags` summary bitmask from declared `uses` entries. -/
-def usesFamilyFlags (uses : List String) (fbFlip : Bool := false) : UInt32 :=
-  (capMask64 uses fbFlip).toUInt32
+def manifestFlagWX : UInt32 := (1 : UInt32) <<< 30
+def manifestFlagNEON : UInt32 := (1 : UInt32) <<< 31
+
+/-- Compute the 32-bit `uses_flags` summary bitmask from declared `uses` entries and segment flags. -/
+def usesFamilyFlags (uses : List String) (fbFlip : Bool := false)
+    (wx : Bool := false) (neon : Bool := false) : UInt32 :=
+  let base := (capMask64 uses fbFlip).toUInt32
+  let base := if wx then base ||| manifestFlagWX else base
+  if neon then base ||| manifestFlagNEON else base
 
 def magicBytes : ByteArray := "SLMN0001".toUTF8
 def manifestVersion : UInt32 := 1
@@ -104,8 +110,15 @@ structure DecodedManifest where
   uses : List String
   deriving Repr, BEq, Inhabited
 
+def DecodedManifest.hasWX (d : DecodedManifest) : Bool :=
+  (d.usesFlags &&& manifestFlagWX) != 0
+
+def DecodedManifest.hasNEON (d : DecodedManifest) : Bool :=
+  (d.usesFlags &&& manifestFlagNEON) != 0
+
 /-- Emit the canonical `SILO_MANIFEST` TLV binary matching `struct silo_manifest_tlv` in `ln_cap_abi.h`. -/
-def manifestBytes (m : Manifest) (fbFlip : Bool := false) : Except (List String) ByteArray := do
+def manifestBytes (m : Manifest) (fbFlip : Bool := false)
+    (wx : Bool := false) (neon : Bool := false) : Except (List String) ByteArray := do
   let ps := m.problems
   unless ps.isEmpty do throw ps
   let appIdBytes := m.bundleId.toUTF8
@@ -122,7 +135,7 @@ def manifestBytes (m : Manifest) (fbFlip : Bool := false) : Except (List String)
     tlvCount := tlvCount + 1
   let totalLen : UInt32 := (32 + tlvPayload.size).toUInt32
   let mask := capMask64 usesUnique fbFlip
-  let flags := usesFamilyFlags usesUnique fbFlip
+  let flags := usesFamilyFlags usesUnique fbFlip wx neon
   let mut hdr := magicBytes
   hdr := pushU32LE hdr manifestVersion
   hdr := pushU32LE hdr totalLen
@@ -190,9 +203,9 @@ private def hexByte (v : UInt8) : String :=
   s!"0x{digits[(v >>> 4).toNat]!}{digits[(v &&& 0x0F).toNat]!}"
 
 /-- Render the `SILO_MANIFEST` TLV descriptor as a freestanding C byte array + length symbol. -/
-def renderManifestC (m : Manifest) (symbol : String := "silo_manifest_data") (fbFlip : Bool := false) :
-    Except (List String) String := do
-  let bytes ← manifestBytes m fbFlip
+def renderManifestC (m : Manifest) (symbol : String := "silo_manifest_data") (fbFlip : Bool := false)
+    (wx : Bool := false) (neon : Bool := false) : Except (List String) String := do
+  let bytes ← manifestBytes m fbFlip wx neon
   let lines : List String := Id.run do
     let mut out : Array String := #[]
     let mut i : Nat := 0

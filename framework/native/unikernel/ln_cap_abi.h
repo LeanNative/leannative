@@ -20,6 +20,11 @@
 /* Hypercall opcodes */
 #define LN_HVC_CAP_CALL          0x0200u
 #define LN_HVC_FB_FLIP           0x0201u
+#define LN_HVC_VAULT_SIGN        0x0202u
+#define LN_HVC_BLK_READ          0x0203u
+#define LN_HVC_DOORBELL          0x0204u
+#define LN_HVC_I2C_CAM           0x0205u
+#define LN_HVC_IPC_NOTIFY        0x0206u
 
 /* Canonical 64-bit capability mask bit assignments (matches LeanNativeShell.Silo) */
 #define LN_SILO_CAP_BIT_AUTH           0u
@@ -258,6 +263,14 @@ static inline struct ln_cap_camera_meta *ln_cap_get_camera_meta(uintptr_t shared
 #define SILO_MANIFEST_VERSION    1u
 #define SILO_TLV_APP_ID          0x0001u
 #define SILO_TLV_USES_FAMILY     0x0002u
+
+/* SILO_MANIFEST uses_flags segment/execution attribute bits (bits 0..29 mirror cap_mask64) */
+#define LN_MANIFEST_FLAG_W_X     (1u << 30) /* Strict W^X 4 KiB Stage-2 segment mapping */
+#define LN_MANIFEST_FLAG_NEON    (1u << 31) /* Guest enables EL1 FP/NEON (CPTR_EL2) */
+
+static inline int ln_silo_manifest_has_flag(uint32_t uses_flags, uint32_t flag) {
+    return (uses_flags & flag) != 0u;
+}
 
 struct silo_tlv_hdr {
     uint16_t type;
