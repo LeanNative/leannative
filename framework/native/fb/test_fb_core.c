@@ -488,6 +488,92 @@ static void test_glyph_cache_parity_and_perf(void) {
     harness_free(&tiny);
 }
 
+static void test_nav_clip_and_modal_scroll(void) {
+    harness_t t;
+    CHECK(harness_init(&t, 1080, 2424, 2.75f, 152, 2388, 1) == 0, "nav/modal harness_init");
+
+    const char *longTitleWire =
+        "{"
+          "\"t\":\"screen\",\"title\":\"Winnow Very Long Signet Title\",\"back\":false,\"refreshable\":false,\"largeTitle\":true,\"depth\":0,"
+          "\"c\":["
+            "{\"t\":\"toolbar\",\"placement\":\"trailing\",\"c\":["
+              "{\"t\":\"button\",\"label\":\"Settings\",\"role\":\"plain\",\"enabled\":true},"
+              "{\"t\":\"button\",\"label\":\"Silo\",\"role\":\"plain\",\"enabled\":true}"
+            "]},"
+            "{\"t\":\"list\",\"c\":[{\"t\":\"section\",\"header\":\"Wallet\",\"footer\":\"\",\"c\":[{\"t\":\"text\",\"s\":\"0 sats\",\"style\":\"title\"}]}]}"
+          "]"
+        "}";
+    CHECK(ln_fb_render_wire_json(&t.ctx, longTitleWire, (int)strlen(longTitleWire)) == 0, "longTitle render");
+    int settings_idx = find_button_node(&t.ctx, "Settings");
+    CHECK(settings_idx >= 0, "found Settings toolbar button");
+    if (settings_idx >= 0) {
+        const ln_fb_node_t *sb = &t.ctx.nodes[settings_idx];
+        CHECK(ln_fb_hit_test(&t.ctx, sb->frame_px.x + sb->frame_px.w / 2,
+                             sb->frame_px.y + sb->frame_px.h / 2) == settings_idx,
+              "long nav title must not occlude Settings button");
+    }
+    check_strict_audit(&t, 152, 2388, "nav-clip");
+
+    const char *tallSheetWire =
+        "{"
+          "\"t\":\"screen\",\"title\":\"Home\",\"back\":false,\"refreshable\":false,\"largeTitle\":true,\"depth\":0,"
+          "\"c\":["
+            "{\"t\":\"list\",\"c\":[{\"t\":\"section\",\"header\":\"Bg\",\"footer\":\"\",\"c\":[{\"t\":\"text\",\"s\":\"Behind\",\"style\":\"body\"}]}]},"
+            "{\"t\":\"sheet\",\"title\":\"Receive\",\"dismissable\":true,\"c\":["
+              "{\"t\":\"qr\",\"text\":\"tb1p0123456789abcdef0123456789abcdef\"},"
+              "{\"t\":\"text\",\"s\":\"Line 1\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 2\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 3\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 4\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 5\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 6\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 7\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 8\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 9\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 10\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 11\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 12\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 13\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 14\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 15\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 16\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 17\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 18\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 19\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 20\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 21\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 22\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 23\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 24\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 25\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 26\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 27\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 28\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 29\",\"style\":\"body\"},"
+              "{\"t\":\"text\",\"s\":\"Line 30\",\"style\":\"body\"},"
+              "{\"t\":\"input\",\"kind\":\"plain\",\"label\":\"Label\",\"placeholder\":\"Their name\",\"value\":\"\",\"submits\":false}"
+            "]}"
+          "]"
+        "}";
+    CHECK(ln_fb_render_wire_json(&t.ctx, tallSheetWire, (int)strlen(tallSheetWire)) == 0, "tallSheet render");
+    check_strict_audit(&t, 152, 2388, "tall-sheet");
+    CHECK(t.ctx.modal_active == 1, "tallSheet modal_active == 1");
+    CHECK(t.ctx.modal_max_scroll_y_px > 0, "tallSheet must overflow and be scrollable");
+    int dismiss_idx = find_node_role_label(&t.ctx, "dismiss", "Close");
+    CHECK(dismiss_idx >= 0, "native modal Close button emitted");
+    if (dismiss_idx >= 0) {
+        const ln_fb_node_t *db = &t.ctx.nodes[dismiss_idx];
+        CHECK(ln_fb_hit_test(&t.ctx, db->frame_px.x + db->frame_px.w / 2,
+                             db->frame_px.y + db->frame_px.h / 2) == dismiss_idx,
+              "native modal Close button hit_test");
+    }
+    int scrolled = ln_fb_set_scroll(&t.ctx, 250);
+    CHECK(scrolled > 0 && t.ctx.scroll_y_px == 0, "ln_fb_set_scroll scrolls modal without scrolling background");
+    check_strict_audit(&t, 152, 2388, "tall-sheet-scrolled");
+
+    harness_free(&t);
+}
+
 int main(void) {
     test_ttf_glyphs();
     test_theme_audit(780, 1688, 2.0f, 0, 1688, 0, "phone-light");
@@ -496,6 +582,7 @@ int main(void) {
     test_widget_matrix();
     test_glyph_cache_parity_and_perf();
     test_negative_controls();
+    test_nav_clip_and_modal_scroll();
 
     if (g_fails != 0) {
         fprintf(stderr, "test_fb_core: %d failure(s)\n", g_fails);

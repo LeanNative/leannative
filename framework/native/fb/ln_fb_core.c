@@ -2826,15 +2826,16 @@ static void render_screen_chrome(ln_fb_ctx_t *ctx, const ln_palette_t *pal,
   int t_max_w = ln_maxi(pt(ctx, 60.0f), trail_x - title_x);
   ln_fb_pxrect_t tfr = { title_x, top_y + (nav_h - tlh) / 2,
                          ln_mini(t_max_w, measure_text_px(ctx, title, -1, &tsp) + pt(ctx, 6.0f)), tlh };
+  ln_fb_pxrect_t t_clip = rect_intersect(full_clip, (ln_fb_pxrect_t){ title_x, top_y, t_max_w, nav_h });
   int tni = alloc_node(ctx, &senv, -1, "text", title, title, tfr, 1);
   uint16_t toid = tni >= 0 ? ctx->nodes[tni].owner_id : 0u;
   if (tni >= 0) {
     ctx->nodes[tni].is_text = 1;
     set_node_colors(&ctx->nodes[tni], pal->text, pal->nav_bg);
   }
-  if (toid != 0u) stamp_owner_rect(ctx, tfr, full_clip, toid);
+  if (toid != 0u) stamp_owner_rect(ctx, tfr, t_clip, toid);
   draw_text_line(ctx, title, ln_strlen(title), tfr.x, tfr.y,
-                 &tsp, pal->text, pal->nav_bg, rect_intersect(full_clip, nav_fr), toid);
+                 &tsp, pal->text, pal->nav_bg, t_clip, toid);
 
   fill_rect(ctx, 0, top_y + nav_h - ln_maxi(1, pt(ctx, 1.0f)), W,
             ln_maxi(1, pt(ctx, 1.0f)), pal->divider, 255u, full_clip, 0u);
@@ -2985,12 +2986,39 @@ static void render_modal(ln_fb_ctx_t *ctx, const ln_palette_t *pal,
   int pad = pt(ctx, 18.0f);
   int kids = jget(ctx, modal_jid, "c");
   int nkids = jarr_len(ctx, kids);
+  int gap = pt(ctx, 10.0f);
   int inner_h = 0;
+  int first_m = 1;
   for (int i = 0; i < nkids; i++) {
-    inner_h += pt(ctx, 10.0f) + measure_node(ctx, jarr_at(ctx, kids, i), card_w - pad * 2, 1);
+    int kh = measure_node(ctx, jarr_at(ctx, kids, i), card_w - pad * 2, 1);
+    if (kh <= 0) continue;
+    inner_h = first_m ? kh : (inner_h + gap + kh);
+    first_m = 0;
   }
-  int hdr_h = pt(ctx, 34.0f) + (msg[0] ? pt(ctx, 28.0f) : 0);
-  int card_h = ln_mini(bot_y - top_y - pt(ctx, 32.0f), pad * 2 + hdr_h + inner_h);
+
+  ln_font_spec_t tsp = text_style_spec(ctx, "title3", 0);
+  int tlh = line_height_px(ctx, &tsp);
+  ln_font_spec_t csp = text_style_spec(ctx, "callout", 0);
+  csp.bold = 1;
+  int clh = line_height_px(ctx, &csp);
+  int close_w = (!is_alert && dismissable) ? (measure_text_px(ctx, "Close", -1, &csp) + pt(ctx, 22.0f)) : 0;
+  int close_h = (!is_alert && dismissable) ? ln_maxi(pt(ctx, 30.0f), clh + pt(ctx, 10.0f)) : 0;
+  int hdr_row_h = ln_maxi(tlh, close_h);
+
+  int msg_h = 0;
+  if (msg[0]) {
+    ln_font_spec_t msp = text_style_spec(ctx, "callout", 0);
+    ln_line_t mlines[6];
+    int mtr = 0;
+    int mnl = wrap_text(ctx, msg, &msp, card_w - pad * 2, mlines, 6, &mtr);
+    if (mnl < 1) mnl = 1;
+    msg_h = mnl * line_height_px(ctx, &msp) + pt(ctx, 8.0f);
+  }
+  int div_h = (!is_alert) ? pt(ctx, 8.0f) : 0;
+  int hdr_h = hdr_row_h + pt(ctx, 6.0f) + msg_h + div_h;
+
+  int max_card_h = ln_maxi(pt(ctx, 120.0f), bot_y - top_y - pt(ctx, 32.0f));
+  int card_h = ln_mini(max_card_h, pad * 2 + hdr_h + inner_h);
   int card_x = (W - card_w) / 2;
   int card_y = is_alert ? (top_y + ((bot_y - top_y) - card_h) / 2)
                         : (bot_y - card_h - pt(ctx, 10.0f));
@@ -3018,11 +3046,34 @@ static void render_modal(ln_fb_ctx_t *ctx, const ln_palette_t *pal,
                   pal->card, pal->border, ln_maxf(1.0f, ctx->cfg.scale * 0.7f), safe_clip, 0u);
 
   int cy = card_y + pad;
-  ln_font_spec_t tsp = text_style_spec(ctx, "title3", 0);
-  int tlh = line_height_px(ctx, &tsp);
-  draw_text_line(ctx, title, ln_strlen(title), card_x + pad, cy,
-                 &tsp, pal->text, pal->card, mfr, 0u);
-  cy += tlh + pt(ctx, 6.0f);
+  int title_max_w = (!is_alert && dismissable)
+                      ? ln_maxi(pt(ctx, 40.0f), card_w - pad * 2 - close_w - pt(ctx, 10.0f))
+                      : (card_w - pad * 2);
+  ln_fb_pxrect_t t_clip = rect_intersect(mfr, (ln_fb_pxrect_t){ card_x + pad, cy, title_max_w, hdr_row_h });
+  draw_text_line(ctx, title, ln_strlen(title), card_x + pad, cy + (hdr_row_h - tlh) / 2,
+                 &tsp, pal->text, pal->card, t_clip, 0u);
+
+  if (!is_alert && dismissable) {
+    int cx_btn = card_x + card_w - pad - close_w;
+    int cy_btn = cy + (hdr_row_h - close_h) / 2;
+    ln_fb_pxrect_t cfr = { cx_btn, cy_btn, close_w, close_h };
+    int cni = alloc_node(ctx, &menv, -1, "dismiss", "Close", "", cfr, 1);
+    uint16_t coid = cni >= 0 ? ctx->nodes[cni].owner_id : 0u;
+    if (cni >= 0) {
+      ctx->nodes[cni].is_interactive = 1;
+      add_action(&ctx->nodes[cni], "tap");
+      add_action(&ctx->nodes[cni], "dismiss");
+      set_node_colors(&ctx->nodes[cni], pal->secondary_btn_text, pal->secondary_btn);
+    }
+    fill_round_rect(ctx, cfr.x, cfr.y, cfr.w, cfr.h, pt(ctx, 10.0f),
+                    pal->secondary_btn, pal->secondary_btn_border,
+                    ln_maxf(1.0f, ctx->cfg.scale * 0.55f), mfr, coid);
+    int lw = measure_text_px(ctx, "Close", -1, &csp);
+    draw_text_line(ctx, "Close", 5, cfr.x + (cfr.w - lw) / 2, cfr.y + (cfr.h - clh) / 2,
+                   &csp, pal->secondary_btn_text, pal->secondary_btn,
+                   rect_intersect(mfr, cfr), coid);
+  }
+  cy += hdr_row_h + pt(ctx, 6.0f);
 
   if (msg[0]) {
     ln_font_spec_t msp = text_style_spec(ctx, "callout", 0);
@@ -3032,12 +3083,52 @@ static void render_modal(ln_fb_ctx_t *ctx, const ln_palette_t *pal,
     cy += mh + pt(ctx, 8.0f);
   }
 
+  if (!is_alert) {
+    fill_rect(ctx, card_x + pad, cy, card_w - pad * 2, ln_maxi(1, pt(ctx, 1.0f)),
+              pal->divider, 255u, mfr, 0u);
+    cy += div_h;
+  }
+
+  int body_top = cy;
+  int body_bot = ln_maxi(body_top + 1, card_y + card_h - pad);
+  int view_h = ln_maxi(1, body_bot - body_top);
+  if (!is_alert) {
+    ctx->modal_scroll_top_px = body_top;
+    ctx->modal_scroll_bot_px = body_bot;
+    ctx->modal_max_scroll_y_px = ln_maxi(0, inner_h - view_h);
+    ctx->modal_scroll_y_px = ln_clampi(ctx->modal_scroll_y_px, 0, ctx->modal_max_scroll_y_px);
+    cy -= ctx->modal_scroll_y_px;
+  } else {
+    ctx->modal_scroll_top_px = 0;
+    ctx->modal_scroll_bot_px = 0;
+    ctx->modal_max_scroll_y_px = 0;
+    ctx->modal_scroll_y_px = 0;
+  }
+
+  ln_emit_env_t body_env = menv;
+  body_env.in_scroll = !is_alert;
+  body_env.clip = rect_intersect(menv.clip, (ln_fb_pxrect_t){ card_x, body_top, card_w, view_h });
+
+  int first_r = 1;
   for (int i = 0; i < nkids; i++) {
-    ln_emit_env_t ke = menv;
+    ln_emit_env_t ke = body_env;
     if (ke.wire_path_len < LN_FB_MAX_DEPTH) ke.wire_path[ke.wire_path_len++] = i;
+    int ky = first_r ? cy : (cy + gap);
     int kh = render_node(ctx, pal, &ke, jarr_at(ctx, kids, i),
-                         card_x + pad, cy, card_w - pad * 2, 1, 0);
-    if (kh > 0) cy += kh + pt(ctx, 10.0f);
+                         card_x + pad, ky, card_w - pad * 2, 1, 0);
+    if (kh > 0) {
+      cy = ky + kh;
+      first_r = 0;
+    }
+  }
+
+  if (!is_alert && ctx->modal_max_scroll_y_px > 0) {
+    int track_x = card_x + card_w - pt(ctx, 7.0f);
+    int track_w = ln_maxi(2, pt(ctx, 3.0f));
+    int thumb_h = ln_maxi(pt(ctx, 24.0f), (view_h * view_h) / ln_maxi(1, inner_h));
+    int thumb_y = body_top + ((view_h - thumb_h) * ctx->modal_scroll_y_px) / ctx->modal_max_scroll_y_px;
+    fill_round_rect(ctx, track_x, thumb_y, track_w, thumb_h, (float)track_w * 0.5f,
+                    pal->border, 0u, 0.0f, body_env.clip, 0u);
   }
 }
 
@@ -3379,8 +3470,14 @@ int ln_fb_render_last(ln_fb_ctx_t *ctx) {
 
   if (modal_jid >= 0) {
     render_modal(ctx, &pal, modal_jid, mpath, mplen, top_y, bot_y);
-  } else if (picker_jid >= 0) {
-    render_picker_overlay(ctx, &pal, picker_jid, top_y, bot_y);
+  } else {
+    ctx->modal_scroll_y_px = 0;
+    ctx->modal_max_scroll_y_px = 0;
+    ctx->modal_scroll_top_px = 0;
+    ctx->modal_scroll_bot_px = 0;
+    if (picker_jid >= 0) {
+      render_picker_overlay(ctx, &pal, picker_jid, top_y, bot_y);
+    }
   }
 
   ctx->frame_id++;
@@ -3410,6 +3507,14 @@ int ln_fb_render_wire_json(ln_fb_ctx_t *ctx, const char *wire_json, int json_len
 
 int ln_fb_set_scroll(ln_fb_ctx_t *ctx, int delta_px) {
   if (!ctx) return 0;
+  if (ctx->modal_active) {
+    int next = ln_clampi(ctx->modal_scroll_y_px + delta_px, 0, ctx->modal_max_scroll_y_px);
+    if (next != ctx->modal_scroll_y_px) {
+      ctx->modal_scroll_y_px = next;
+      (void)ln_fb_render_last(ctx);
+    }
+    return ctx->modal_scroll_y_px;
+  }
   int next = ln_clampi(ctx->scroll_y_px + delta_px, 0, ctx->max_scroll_y_px);
   if (next != ctx->scroll_y_px) {
     ctx->scroll_y_px = next;
@@ -3422,6 +3527,24 @@ int ln_fb_scroll_into_view(ln_fb_ctx_t *ctx, int node_idx) {
   if (!ctx || node_idx < 0 || node_idx >= ctx->node_count) return 0;
   const ln_fb_node_t *n = &ctx->nodes[node_idx];
   if (!n->is_scroll_child) return 0;
+  if (n->in_modal) {
+    if (ctx->modal_max_scroll_y_px <= 0) return 0;
+    int top = ctx->modal_scroll_top_px + pt(ctx, 8.0f);
+    int bot = ctx->modal_scroll_bot_px - pt(ctx, 8.0f);
+    int delta = 0;
+    if (n->frame_px.y < top) {
+      delta = n->frame_px.y - top;
+    } else if (n->frame_px.y + n->frame_px.h > bot) {
+      delta = (n->frame_px.y + n->frame_px.h) - bot;
+    }
+    if (delta == 0) return 0;
+    int prev = ctx->modal_scroll_y_px;
+    int next = ln_clampi(prev + delta, 0, ctx->modal_max_scroll_y_px);
+    if (next == prev) return 0;
+    ctx->modal_scroll_y_px = next;
+    (void)ln_fb_render_last(ctx);
+    return 1;
+  }
   int top = ctx->scroll_area_top_px + pt(ctx, 8.0f);
   int bot = ctx->scroll_area_bot_px - pt(ctx, 8.0f);
   int delta = 0;

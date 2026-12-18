@@ -199,6 +199,11 @@ typedef struct {
   int scroll_area_top_px;
   int scroll_area_bot_px;
 
+  int modal_scroll_y_px;
+  int modal_max_scroll_y_px;
+  int modal_scroll_top_px;
+  int modal_scroll_bot_px;
+
   int has_focus;
   int focus_path[LN_FB_MAX_DEPTH];
   int focus_path_len;
