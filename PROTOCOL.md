@@ -109,7 +109,7 @@ which the shell sets as the node's `accessibilityIdentifier` (on its control, el
 image). It is not a node of its own: the object is `child`'s, with `child`'s children and events, so
 paths and events pass through it.
 
-Any node may also carry `"decor":{"tone","mono","badge","centered","symbol","chevron","swipe","selected","menu","key","pointer","selectable"}` (`Html.decorated d child`, native mode):
+Any node may also carry `"decor":{"tone","mono","badge","centered","symbol","chevron","swipe","selected","menu","key","pointer","selectable","autofocus"}` (`Html.decorated d child`, native mode):
 how it is drawn beyond its kind. `tone` is `"standard"` (the node's own colour), `"secondary"`, `"tint"`,
 `"positive"` (green), `"negative"` (red) or `"warning"` (orange); `mono` is monospaced text wrapped at any
 character; `badge` draws a text as a capsule in its tone; `centered` centres a text; `symbol` is an SF Symbols name drawn before a button's, a labeled row's or a text's
@@ -140,6 +140,11 @@ modifier key held (control counts as `cmd`; with both held, `shift`): it is not 
 `click` and the row's plain click is not sent, and a disabled one sends nothing. A finger has no modifier.
 `selectable` on a `text` lets the person select its words (a drag, a double click) and brings the platform's
 own menu on them (Copy, Look Up, Translate, Share); no event is sent, and inside a list's row it changes nothing.
+`autofocus` on an `input` or a `field` gives it the keyboard when it appears, as a tap on it would (a command
+bar's field as its sheet opens): once for each appearance, so a new tree that keeps the field at its `path` and
+marked leaves the keyboard where the person put it. It appears again when it comes back after its node was gone,
+when its `path` changes, or when a field that was not marked is marked; no event is sent, and on any other node it
+changes nothing.
 
 Events added with them: `{"k":"select","value":n}` (a tab, a picker option, a stepper value) and
 `{"k":"dismiss"}` (back from a screen, a sheet swiped away).

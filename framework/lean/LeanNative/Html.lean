@@ -124,11 +124,12 @@ structure Decor where
   selectable : Bool := false
   /-- an `input` or a `field` takes the keyboard when it appears, as if the person had tapped it: a command
   bar's field as its sheet opens, a search field as its screen is shown. Once for each appearance: a new tree
-  that keeps the field there and marked leaves the keyboard where it is, so the person can move to another
-  field, or put the keyboard away, and the next tree does not take it back. The field appears again when it
-  comes back after its node was gone (its sheet closed and opened again), or when a field that was not marked
-  is marked. Mark one field of what is on screen; of two that appear at once, which has the keyboard is not
-  said. On any other node, and in a shell that does not know the field, it changes nothing. -/
+  that keeps the field at its place and marked leaves the keyboard where it is, so the person can move to
+  another field, or put the keyboard away, and the next tree does not take it back. The field appears again
+  when it comes back after its node was gone (its sheet closed and opened again), when its place in the tree
+  changes (a node put before it in its column), and when a field that was not marked is marked. Mark one field
+  of what is on screen; of two that appear at once, which has the keyboard is not said. On any other node, and
+  in a shell that does not know the field, it changes nothing. -/
   autofocus : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
