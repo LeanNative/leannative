@@ -123,7 +123,7 @@ structure Decor where
   that does not know the field. -/
   selectable : Bool := false
   /-- an `input` or a `field` takes the keyboard when it appears, as if the person had tapped it: a command
-  bar's field as its sheet opens, a search field as its screen is shown. Once for each appearance: a new tree
+  bar's field as its sheet opens, a search field as its screen is pushed. Once for each appearance: a new tree
   that keeps the field at its place and marked leaves the keyboard where it is, so the person can move to
   another field, or put the keyboard away, and the next tree does not take it back. The field appears again
   when it comes back after its node was gone (its sheet closed and opened again), when its place in the tree
