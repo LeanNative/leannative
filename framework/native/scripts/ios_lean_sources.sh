@@ -322,9 +322,15 @@ if x86_objs:
 print(f"ios_lean_sources.sh: lean-silicon ARM64 Mach-O ({platform}): {len(ok_objs)-len(adapter_objs)}/{len(work)} modules (clang fallback: {fallbacks}){extra}")
 PY
   if [ -z "$LEANCOV_DIR" ]; then
-    /usr/bin/python3 "$HERE/build_lean_rt_silicon.py" \
-      "$APP" "$FW_LEAN" "$OUT/lib/libLeanRtSilicon.a" \
-      "$PLATFORM" "$LEAN_SILICON" "$TOOLCHAIN" "${LEAN_SILICON_STRICT:-0}"
+    # LEAN_SILICON_RT=0 keeps Lean's own runtime (libleanrt, libuv, libgmp) under the lean-silicon app and
+    # stdlib: the pure-Lean runtime has no libuv, so an app that uses Std's sockets, DNS or timers needs it
+    if [ "${LEAN_SILICON_RT:-1}" = 1 ]; then
+      /usr/bin/python3 "$HERE/build_lean_rt_silicon.py" \
+        "$APP" "$FW_LEAN" "$OUT/lib/libLeanRtSilicon.a" \
+        "$PLATFORM" "$LEAN_SILICON" "$TOOLCHAIN" "${LEAN_SILICON_STRICT:-0}"
+    else
+      rm -f "$OUT/lib/libLeanRtSilicon.a" "$OUT/lib/.rt-silicon.stamp"
+    fi
     STD_INPUTS=("$OUT/lib/libLeanAppSilicon.a")
     [ -f "$OUT/lib/libLeanRtSilicon.a" ] && STD_INPUTS+=("$OUT/lib/libLeanRtSilicon.a")
     STD_STRICT=()
