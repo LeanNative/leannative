@@ -132,7 +132,8 @@ structure Decor where
   deriving Repr, DecidableEq, Inhabited
 
 /-- Every key equivalent of the node in the order the shell takes them: `key` (when set), then `keys`, none
-written twice. (The shell also counts two spellings of one key, `cmd+shift+n` and `shift+cmd+n`, as one.) -/
+written twice. (The shell also counts two spellings of one key as one: `cmd+shift+n` and `shift+cmd+n`, `J`
+and `j`.) -/
 def Decor.allKeys (d : Decor) : List String :=
   ((if d.key.isEmpty then [] else [d.key]) ++ d.keys.filter (!·.isEmpty)).eraseDups
 
