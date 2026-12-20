@@ -88,7 +88,8 @@ def nodes : List NodeKind :=
     render := [
       .l "LNBuildInput(box, @\"plain\", @\"\", n[@\"placeholder\"], n[@\"value\"], [n[@\"submits\"] boolValue]);",
       b "box.update = ^BOOL(LNBox *b, NSDictionary *m) {" [
-          .l "return LNUpdateInput(b, @\"plain\", @\"plain\", @\"\", m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue]);"] "};"] },
+          .l "return LNUpdateInput(b, @\"plain\", @\"plain\", @\"\", m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue],",
+          .l "                     [m[@\"decor\"][@\"autofocus\"] boolValue]);"] "};"] },
   { tag := "toggle", fields := [str "label", bool "on"],
     render := [
       .l "UIStackView *s = LNStack(UILayoutConstraintAxisHorizontal, 12);",
@@ -124,7 +125,8 @@ def nodes : List NodeKind :=
     render := [
       .l "LNBuildInput(box, n[@\"kind\"], n[@\"label\"], n[@\"placeholder\"], n[@\"value\"], [n[@\"submits\"] boolValue]);",
       b "box.update = ^BOOL(LNBox *b, NSDictionary *m) {" [
-          .l "return LNUpdateInput(b, m[@\"kind\"], b.node[@\"kind\"], m[@\"label\"], m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue]);"] "};"] },
+          .l "return LNUpdateInput(b, m[@\"kind\"], b.node[@\"kind\"], m[@\"label\"], m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue],",
+          .l "                     [m[@\"decor\"][@\"autofocus\"] boolValue]);"] "};"] },
   { tag := "list", fields := [kids],
     render := [
       .l "LNBuildList(box);"] },
