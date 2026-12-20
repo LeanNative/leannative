@@ -335,9 +335,10 @@ static BOOL NDSeen(NDView v, CGRect frame, CGFloat bottom) {
 /// list and back to its top. The item list's keys choose without a touch: ↓ and ↑ the next and the previous item,
 /// cmd-↓ and cmd-↑ the last and the first (native-demo's 40 items are more than a window shows).
 - (void)testTheChosenRowIsScrolledIntoView {
-    if (!LNTap(self.app, @"openColumns") || !LNWait(self.app, @"box-0")) return;
-    // a narrow window shows the list once a box is chosen; a wide one has it already
-    if (!LNTap(self.app, @"box-0") || !LNWait(self.app, @"item-0")) return;
+    if (!LNTap(self.app, @"openColumns")) return;
+    // a wide window has the list already (an iPad held upright shows it and the item, the sidebar hidden); a narrow
+    // one shows it once a box is chosen
+    if (!LNAppears(LNElement(self.app, @"item-0"), 3) && (!LNTap(self.app, @"box-0") || !LNWait(self.app, @"item-0"))) return;
     XCUIElement *(^item)(NSUInteger) = ^XCUIElement *(NSUInteger i) {
         return LNElement(self.app, [NSString stringWithFormat:@"item-%lu", (unsigned long)i]);
     };
