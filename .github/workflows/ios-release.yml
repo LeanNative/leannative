@@ -322,7 +322,10 @@ jobs:
         env:
           LEAN_SILICON: ${{ inputs.lean-silicon }}
           LEAN_SILICON_STRICT: ${{ inputs.lean-silicon-strict && '1' || '0' }}
-        run: PREPARE_ONLY=1 "$LEANNATIVE_CI/build-ios" Release "$BUILD_PLATFORM"
+        run: |
+          if [ -n "$LEAN_SILICON" ]; then LEAN_SILICON="${LEAN_SILICON/#\~/$HOME}"; fi
+          export LEAN_SILICON LEAN_SILICON_STRICT
+          PREPARE_ONLY=1 "$LEANNATIVE_CI/build-ios" Release "$BUILD_PLATFORM"
       - name: What to Test, and the tag
         env:
           NOTES_LINE: ${{ inputs.notes-line }}

@@ -45,7 +45,7 @@ DARWIN_RT_MODS = ["Core", "Sync", "PosixIO", "StringsAndBig", "Extras"]
 def find_uniml_and_mini_print():
     uniml_dir = os.environ.get("UNIML_DIR", "").strip()
     if not uniml_dir:
-        candidate = "/Users/posix4e/.gemini/antigravity/scratch/port-4pr-stack/uniml"
+        candidate = os.path.expanduser("~/.gemini/antigravity/scratch/port-4pr-stack/uniml")
         if os.path.isdir(candidate):
             uniml_dir = candidate
     mini_print = os.environ.get("MINI_PRINT", "").strip()
