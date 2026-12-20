@@ -272,6 +272,37 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:before]; }), @"with a word selected, ↓ was not the app's key: %@", LNText(count));
 }
 
+/// A field that takes the keyboard when it appears (`decor.autofocus`): the command bar's field has it as its sheet
+/// opens, with no tap, and keeps it while it is typed in (a new tree for each key, the field still marked). Once
+/// the person moves to the other field, a new tree that changes the command field (Clear) leaves the keyboard
+/// where it is. Closed and opened again, the sheet's field has the keyboard again: a new appearance.
+- (void)testAnAutofocusFieldTakesTheKeyboardWhenItAppears {
+    if (![self openTab:@"Widgets"]) return;
+    BOOL (^focused)(NSString *) = ^BOOL(NSString *identifier) {
+        return [[LNElement(self.app, identifier) valueForKey:@"hasKeyboardFocus"] boolValue];
+    };
+    if (!LNTap(self.app, @"openCommands") || !LNWait(self.app, @"command")) return;
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return focused(@"command"); }), @"the command field did not take the keyboard as its sheet opened");
+    // typed with no tap: the keys are the field's, and the trees they make keep the keyboard there
+    [self.app typeText:@"arch"];
+    XCUIElement *echo = LNElement(self.app, @"commandEcho");
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(echo) isEqualToString:@"Command: arch"]; }), @"typed into the sheet: %@", LNText(echo));
+    XCTAssertTrue(focused(@"command"), @"the command field lost the keyboard while it was typed in");
+    // the person moves to the other field and types there; Clear makes a tree that changes the command field
+    XCTAssertNil(LNTapElement(self.app, LNElement(self.app, @"commandElsewhere"), @"the Elsewhere field"));
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return focused(@"commandElsewhere"); }), @"a tap on the Elsewhere field did not give it the keyboard");
+    [self.app typeText:@"x"];
+    if (!LNTap(self.app, @"clearCommand")) return;
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(echo) isEqualToString:@"No command yet"]; }), @"after Clear: %@", LNText(echo));
+    XCTAssertFalse(LNPoll(1.5, 0.1, ^BOOL{ return focused(@"command"); }), @"a new tree took the keyboard back to the command field");
+    XCTAssertTrue(focused(@"commandElsewhere"), @"the Elsewhere field lost the keyboard to a new tree");
+    // closed and opened again: the field appears again, and takes the keyboard again
+    if (!LNTap(self.app, @"closeCommands")) return;
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return !LNElement(self.app, @"command").exists; }), @"the command bar did not close");
+    if (!LNTap(self.app, @"openCommands") || !LNWait(self.app, @"command")) return;
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return focused(@"command"); }), @"the command field did not take the keyboard when its sheet opened again");
+}
+
 /// The columns (`Html.split`): side by side in a wide window (a Mac, an iPad), one at a time in a narrow one (a
 /// phone), where a choice shows the next column and going back from one is its screen's own `onBack`.
 - (void)testColumnsSideBySideOrOneAtATime {
