@@ -848,7 +848,11 @@ so one button can be both, and a Mac, where a row is swiped only with a trackpad
 pointer. A node's `decor.key` is a key equivalent. The shell keeps the keys of what is on top as commands of the
 main menu (`UIKeyCommand`s in a menu named Actions, built again when the keys or their labels change), so a Mac
 shows them in its menu bar and an iPad in the list it shows while command is held; a key is looked up in the view
-as it is when pressed, so a disabled button's does nothing. The shell adds cmd-[ for a screen's back and escape
+as it is when pressed, so a disabled button's does nothing. A capital letter is its small one with shift: `"G"`
+is the command of input `g` with `UIKeyModifierShift`, which Shift-G sends (input `G` with no flags would never
+match), and `"g"` is another key. Any other character typed with shift is itself, with no flags: `"#"` is input
+`#`, which UIKit matches when Shift-3 types it on a US keyboard (NativeDemoUITests' testShiftedKeysMatchTheirNodes
+presses both `#` and Shift-3). The shell adds cmd-[ for a screen's back and escape
 for a sheet's close. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
 answer an alert, and the edit keys work in a field.
 
