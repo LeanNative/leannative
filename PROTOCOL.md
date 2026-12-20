@@ -109,7 +109,7 @@ which the shell sets as the node's `accessibilityIdentifier` (on its control, el
 image). It is not a node of its own: the object is `child`'s, with `child`'s children and events, so
 paths and events pass through it.
 
-Any node may also carry `"decor":{"tone","mono","badge","centered","symbol","chevron","swipe","selected","menu","key","pointer","selectable"}` (`Html.decorated d child`, native mode):
+Any node may also carry `"decor":{"tone","mono","badge","centered","symbol","chevron","swipe","selected","menu","key","pointer","selectable","overField"}` (`Html.decorated d child`, native mode):
 how it is drawn beyond its kind. `tone` is `"standard"` (the node's own colour), `"secondary"`, `"tint"`,
 `"positive"` (green), `"negative"` (red) or `"warning"` (orange); `mono` is monospaced text wrapped at any
 character; `badge` draws a text as a capsule in its tone; `centered` centres a text; `symbol` is an SF Symbols name drawn before a button's, a labeled row's or a text's
@@ -129,7 +129,14 @@ character, or `return`, `escape`, `tab`, `space`, `delete`, `up`, `down`, `left`
 `"ctrl+cmd+a"`. Pressed, it sends the node's `click` (an enabled button's, a refreshable screen's); on an `input`
 or a `field`, which has none, it puts the cursor in the field. A key reaches what is on top: with a sheet up only
 the sheet's nodes, with an alert up none; of two nodes with one key the first in the tree has it; and a key with
-neither `cmd` nor `ctrl` does nothing while a field is being typed in. A Mac lists the keys in its menu bar under
+neither `cmd` nor `ctrl` does nothing while a field is being typed in, unless the node claims it with
+`overField`. `overField` (`Html.keyOverField`) lets the node's `key` reach it over a one-line field being typed in
+(an `input` that is not `multiline`, or a `field`), which keeps the keyboard: a command bar's `up` and `down` move
+its list's choice and `return` runs it. It takes only `up`, `down` and `return` with no modifier; on any other key it
+changes nothing, and every other key, typed letters among them, is the field's as before. A multi-line input
+keeps its own `up`, `down` and `return`, and a field with a word being composed in it (an input method's marked
+text) keeps them until the word is done. Over a field the claimed `return` is the node's click and not the field's
+`submit`; the on-screen keyboard's return is no key and is still the field's. A Mac lists the keys in its menu bar under
 each node's label, where a system command of the same key gives way. Two keys are the shell's own unless a node
 takes them: `cmd+[` sends the `dismiss` of the screen a person would go back from, and `escape` that of a
 dismissable sheet. Every field's default

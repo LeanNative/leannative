@@ -848,7 +848,12 @@ so one button can be both, and a Mac, where a row is swiped only with a trackpad
 pointer. A node's `decor.key` is a key equivalent. The shell keeps the keys of what is on top as commands of the
 main menu (`UIKeyCommand`s in a menu named Actions, built again when the keys or their labels change), so a Mac
 shows them in its menu bar and an iPad in the list it shows while command is held; a key is looked up in the view
-as it is when pressed, so a disabled button's does nothing. The shell adds cmd-[ for a screen's back and escape
+as it is when pressed, so a disabled button's does nothing. A key with neither command nor control is the field's
+while one is being typed in, unless its node claims it over the field (`Html.keyOverField`, `decor.overField`):
+then up, down and return (those three only, with no modifier) are the node's over a one-line field, which keeps the
+keyboard, as a command bar's field does while its arrows move the choice below it and return runs it. The claim is
+checked when the key is pressed (`LNKeys available:`): not over a multi-line input, whose lines and new line they
+are, nor over a field with marked text, an input method's word being composed. The shell adds cmd-[ for a screen's back and escape
 for a sheet's close. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
 answer an alert, and the edit keys work in a field.
 
