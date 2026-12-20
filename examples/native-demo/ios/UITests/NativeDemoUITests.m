@@ -275,7 +275,8 @@
 /// A field that takes the keyboard when it appears (`decor.autofocus`): the command bar's field has it as its sheet
 /// opens, with no tap, and keeps it while it is typed in (a new tree for each key, the field still marked). Once
 /// the person moves to the other field, a new tree that changes the command field (Clear) leaves the keyboard
-/// where it is. Closed and opened again, the sheet's field has the keyboard again: a new appearance.
+/// where it is. A tree that moves the mark to the other field (Mark) gives that field the keyboard: newly marked,
+/// it appears. Closed and opened again, the sheet's field has the keyboard again: a new appearance.
 - (void)testAnAutofocusFieldTakesTheKeyboardWhenItAppears {
     if (![self openTab:@"Widgets"]) return;
     BOOL (^focused)(NSString *) = ^BOOL(NSString *identifier) {
@@ -296,6 +297,12 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(echo) isEqualToString:@"No command yet"]; }), @"after Clear: %@", LNText(echo));
     XCTAssertFalse(LNPoll(1.5, 0.1, ^BOOL{ return focused(@"command"); }), @"a new tree took the keyboard back to the command field");
     XCTAssertTrue(focused(@"commandElsewhere"), @"the Elsewhere field lost the keyboard to a new tree");
+    // back in the command field, then the mark moves to the Elsewhere field: newly marked, it takes the keyboard
+    XCTAssertNil(LNTapElement(self.app, LNElement(self.app, @"command"), @"the Command field"));
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return focused(@"command"); }), @"a tap on the Command field did not give it the keyboard");
+    if (!LNTap(self.app, @"markElsewhere")) return;
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return focused(@"commandElsewhere"); }), @"the Elsewhere field, newly marked, did not take the keyboard");
+    XCTAssertFalse(LNPoll(1.5, 0.1, ^BOOL{ return focused(@"command"); }), @"the command field took the keyboard back once it was no longer marked");
     // closed and opened again: the field appears again, and takes the keyboard again
     if (!LNTap(self.app, @"closeCommands")) return;
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return !LNElement(self.app, @"command").exists; }), @"the command bar did not close");
