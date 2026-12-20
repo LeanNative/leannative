@@ -853,7 +853,9 @@ is the command of input `g` with `UIKeyModifierShift`, which Shift-G sends, and 
 a command's input `G` with no flags as plain g: Shift-G would be nobody's key). Any other character typed with
 shift is itself, with no flags: `"#"` is input `#`, which UIKit matches when Shift-3 types it on a US keyboard.
 UIKit also matches the key that was pressed with its shift, so `"shift+3"` is that press too, whatever it types
-on the keyboard's layout; of two nodes whose keys are one press, the first in the tree has it.
+on the keyboard's layout. Two nodes whose keys are written differently but are one press (`"#"` and
+`"shift+3"`) are two commands, and which of them UIKit runs is its own choice, not the tree's order: give a
+press one key.
 NativeDemoUITests' testShiftedKeysMatchTheirNodes presses `#` and Shift-3, `G` and Shift-G, and `$` and Shift-4
 for `"shift+4"`. The shell adds cmd-[ for a screen's back and escape
 for a sheet's close. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
