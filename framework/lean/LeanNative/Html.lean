@@ -103,7 +103,8 @@ structure Decor where
   `cmd`, `shift`, `alt` and `ctrl`, joined with `+`, then one key: a character, or `return`, `escape`, `tab`,
   `space`, `delete`, `up`, `down`, `left`, `right`. A capital letter is its small one with shift: `"G"` is Shift-G
   (`"shift+g"`), and `"g"` is G alone, another key; `"cmd+K"` is cmd-shift-K. A character typed with shift is
-  itself: `"#"` is what types `#` (Shift-3 on a US keyboard, another key on another layout), as `"?"` is.
+  itself: `"#"` is what types `#` (Shift-3 on a US keyboard, another key on another layout), as `"?"` is, and
+  `"shift+3"` is the 3 key with shift, whatever it types.
   Pressed, it is the node's `click`: an enabled button's, or a
   screen's pull to refresh. On an `input` or a `field`, which has no click, it puts the cursor in it. A key
   reaches what is on top: with a sheet up only the sheet's nodes, with an alert up none. A Mac lists the keys in
