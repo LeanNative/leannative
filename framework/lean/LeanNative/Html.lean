@@ -114,8 +114,9 @@ structure Decor where
   stay the field's as before, so what is typed still goes into it. A multi-line input keeps its own `up`, `down`
   and `return` (lines, and a new line), and while a word is being composed (an input method's marked text) the
   keys are the composition's. Pressed over a field, `return` is the node's and not the field's `onSubmit`; the
-  on-screen keyboard's return, which is no key, is still the field's. In a shell that does not know the field the
-  key is what it was: nobody's while a field is being typed in. -/
+  on-screen keyboard's return, which is no key, is still the field's. The claim is its key's: an outer
+  `Html.key` replaces both. In a shell that does not know the field the key is what it was: nobody's while a
+  field is being typed in. -/
   overField : Bool := false
   /-- a button inside a list's row is what a click on the row does with a modifier key held: `"cmd"` (the
   command key, or control) or `"shift"`. The click is the button's own, so `update` hears the message it
@@ -133,7 +134,8 @@ structure Decor where
   selectable : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
-/-- `outer`'s fields where they are set, else `inner`'s. -/
+/-- `outer`'s fields where they are set, else `inner`'s. A claim over a field goes with its key: an outer key
+replaces an inner one's claim with its own. -/
 def Decor.merge (inner outer : Decor) : Decor :=
   { tone := if outer.tone == .standard then inner.tone else outer.tone
     mono := inner.mono || outer.mono
@@ -145,7 +147,7 @@ def Decor.merge (inner outer : Decor) : Decor :=
     selected := inner.selected || outer.selected
     menu := inner.menu || outer.menu
     key := if outer.key.isEmpty then inner.key else outer.key
-    overField := inner.overField || outer.overField
+    overField := if outer.key.isEmpty then inner.overField || outer.overField else outer.overField
     pointer := if outer.pointer.isEmpty then inner.pointer else outer.pointer
     selectable := inner.selectable || outer.selectable }
 

@@ -163,7 +163,8 @@ def menusAndKeys : IO Unit := do
   check "an outer key replaces an inner one, and keeps the rest"
     ((both.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (menu := true) (key := "cmd+k")))
   -- a command bar's keys over its field (`Html.keyOverField`): the key and its claim in one decor, the button's
-  -- click as it was; a plain `Html.key` claims nothing, and an outer plain key keeps an inner claim
+  -- click as it was; a plain `Html.key` claims nothing, and the claim goes with its key: an outer plain key drops
+  -- an inner claim, an outer claim stands over an inner plain key, and other decor keeps it
   let next : Html Nat := Html.keyOverField "down" (.identified "next" (.button "Next" .plain (some 6)))
   same "a key over a field: the button's own keys, its id and one decor with the key and its claim" next
     (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Next"), ("role", Json.str "plain"),
@@ -172,8 +173,14 @@ def menusAndKeys : IO Unit := do
   check "a plain key does not claim it over a field"
     ((sync.toWire.toJson.getObjVal? "decor").toOption.bind (·.getObjValAs? Bool "overField" |>.toOption) == some false)
   let run : Html Nat := Html.key "return" (Html.keyOverField "up" (Html.symbol "play" (.button "Run" .primary (some 7))))
-  check "an outer key replaces an inner one's key and keeps its claim over a field"
-    ((run.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "return") (overField := true)))
+  check "an outer plain key replaces an inner one's key and its claim over a field"
+    ((run.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "return")))
+  let claimed : Html Nat := Html.keyOverField "return" (Html.key "cmd+r" (.button "Run" .primary (some 7)))
+  check "an outer key over a field replaces an inner plain key"
+    ((claimed.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (key := "return") (overField := true)))
+  let kept : Html Nat := Html.symbol "play" (Html.keyOverField "up" (.button "Run" .primary (some 7)))
+  check "decor with no key keeps an inner key's claim over a field"
+    ((kept.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "up") (overField := true)))
 
 def main : IO UInt32 := do
   composition
