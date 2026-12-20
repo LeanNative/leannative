@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Build a zero-C, zero-C++, zero-GMP, zero-libuv native ARM64 Mach-O Lean 4 runtime
 archive (`libLeanRtSilicon.a`) using `lean-silicon`.
 

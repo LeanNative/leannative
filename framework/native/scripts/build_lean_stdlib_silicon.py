@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Compile the exact transitive closure of Lean/Std/Init stdlib modules needed by a Lean
 application directly from the Lean toolchain's .lean sources into a native static archive
 (`libLeanStdSilicon.a`), eliminating prebuilt libLean.a / libStd.a / libInit.a with zero C

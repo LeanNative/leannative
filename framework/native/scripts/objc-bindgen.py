@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """
 Apple SDK Objective-C / C / CoreGraphics / UIKit / AppKit / Security binding generator
 for `lean-silicon`.
