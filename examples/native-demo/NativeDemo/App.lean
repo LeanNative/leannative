@@ -144,6 +144,10 @@ inductive Msg where
   | columns (shown : Option Nat)
   | box (i : Nat)
   | item (i : Nat)
+  /-- the next item (the previous one when not `forward`), chosen by a key: the column stays -/
+  | step (forward : Bool)
+  /-- the last item (the first when not `toEnd`), chosen by a key -/
+  | jump (toEnd : Bool)
   | details (b : Bool)
   | secret (s : String)
   | openSheet
@@ -238,6 +242,9 @@ def probes : List (String × String × Json) :=
     ("Push permission", "push.permission", Json.mkObj []),
     ("Push complete (the first notice)", "push.complete", Json.mkObj [("tag", (1 : Nat)), ("result", "newData")]) ]
 
+/-- How many items a box lists: more than a window shows, so a choice below the fold is scrolled to. -/
+def items : Nat := 40
+
 def note (m : Model) (s : String) : Model := { m with log := (s :: m.log).take 12 }
 
 /-- The command keys' commands. -/
@@ -268,6 +275,8 @@ def update : Msg → Model → Model
   -- a choice in one column shows the next (which is all a narrow window has room for)
   | .box i, m => { m with box := i, item := 0, columns := some 1 }
   | .item i, m => { m with item := i, columns := some 2 }
+  | .step forward, m => { m with item := if forward then min (m.item + 1) (items - 1) else m.item - 1 }
+  | .jump toEnd, m => { m with item := if toEnd then items - 1 else 0 }
   | .details b, m => { m with details := b }
   | .secret s, m => { m with secret := s }
   | .openSheet, m => { m with sheet := true }
@@ -453,8 +462,14 @@ def columnsView (m : Model) (shown : Nat) : Html Msg :=
         [ .list [ .section "" "" (boxes.zipIdx.map fun (l, i) =>
             Html.chosen (i == m.box) (.identified s!"box-{i}" (.button l .plain (some (.box i)))))
                 , .section "" "" [ .identified "closeColumns" (.button "Back to the tabs" .plain (some (.columns none))) ] ] ]
+    -- the keys choose another item without a touch, and the list scrolls the item it chose into view (`Html.chosen`);
+    -- the footer's count (cmd-K, the item's +1) changes the list and not its choice, which is then left where it is
     , .screen box (some (.columns (some 0)))
-        [ .list [ .section "" "" ((List.range 3).map fun i =>
+        [ .toolbar [ Html.key "cmd+up" (Html.symbol "arrow.up.to.line" (.identified "itemFirst" (.button "First" .plain (some (.jump false)))))
+                   , Html.key "up" (Html.symbol "chevron.up" (.identified "itemPrevious" (.button "Previous" .plain (some (.step false)))))
+                   , Html.key "down" (Html.symbol "chevron.down" (.identified "itemNext" (.button "Next" .plain (some (.step true)))))
+                   , Html.key "cmd+down" (Html.symbol "arrow.down.to.line" (.identified "itemLast" (.button "Last" .plain (some (.jump true))))) ]
+        , .list [ .section "" s!"{items} items, count {m.count}" ((List.range items).map fun i =>
             Html.chosen (i == m.item) (.identified s!"item-{i}" (.button s!"{box} item {i + 1}" .plain (some (.item i))))) ] ]
         (largeTitle := false)
     , .screen s!"Item {m.item + 1}" (some (.columns (some 1)))
