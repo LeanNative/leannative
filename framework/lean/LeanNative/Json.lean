@@ -53,7 +53,7 @@ def Decor.toJson (d : Decor) : Json :=
               ("centered", Json.bool d.centered), ("symbol", Json.str d.symbol), ("chevron", Json.bool d.chevron),
               ("swipe", Json.str d.swipe.str), ("selected", Json.bool d.selected), ("menu", Json.bool d.menu),
               ("key", Json.str d.key), ("keys", Json.arr (d.keys.map Json.str).toArray), ("pointer", Json.str d.pointer),
-              ("selectable", Json.bool d.selectable)]
+              ("selectable", Json.bool d.selectable), ("autofocus", Json.bool d.autofocus)]
 
 def ButtonRole.str : ButtonRole → String
   | .plain => "plain"

@@ -67,6 +67,12 @@ structure Model where
   /-- the screen the sheet's button opens, pushed over the Widgets tab's -/
   pushed : Bool := false
   alert : Bool := false
+  /-- the command bar (a sheet whose field takes the keyboard as it opens, `Decor.autofocus`), what is typed in its
+  field, and in the field beside it, and whether the mark is on that field (it stays there while the sheet is closed) -/
+  commands : Bool := false
+  command : String := ""
+  elsewhere : String := ""
+  markElsewhere : Bool := false
   name : String := ""
   /-- the selftest's lines, newest first -/
   selftest : List String := []
@@ -140,6 +146,12 @@ inductive Msg where
   | closePushed
   | openAlert
   | closeAlert
+  | openCommands
+  | closeCommands
+  | command (s : String)
+  | elsewhere (s : String)
+  | clearCommand
+  | moveMark
   | probe (i : Nat)
   | name (s : String)
   | bleState
@@ -246,6 +258,12 @@ def update : Msg → Model → Model
   | .closePushed, m => { m with pushed := false }
   | .openAlert, m => { m with alert := true }
   | .closeAlert, m => { m with alert := false }
+  | .openCommands, m => { m with commands := true }
+  | .closeCommands, m => { m with commands := false, command := "", elsewhere := "" }
+  | .command s, m => { m with command := s }
+  | .elsewhere s, m => { m with elsewhere := s }
+  | .clearCommand, m => { m with command := "" }
+  | .moveMark, m => { m with markElsewhere := !m.markElsewhere }
   | .name s, m => { m with name := s }
   | .probe i, m => note m s!"asking: {(probes[i]?.map (·.1)).getD "?"}…"
   | .host .tick, m => { m with ticks := m.ticks + 1 }
@@ -314,7 +332,7 @@ def demoView (m : Model) : Html Msg :=
 
 def widgets (m : Model) : Html Msg :=
   .screen "Widgets" none
-    [ .toolbar [.button "Alert" .plain (some .openAlert)]
+    [ .toolbar [.button "Alert" .plain (some .openAlert), .identified "openCommands" (.button "Commands" .plain (some .openCommands))]
     , .list
       [ .section "Values" "Every value below lives in the Lean model." [ .labeled "Fee priority" (["Low", "Medium", "High"][m.fee]!), .identified "copiesValue" (.labeled "Copies" s!"{m.copies}") ]
       , .section "Controls" "" [ .picker "Fee" ["Low", "Medium", "High"] m.fee Msg.fee
@@ -346,6 +364,18 @@ def widgets (m : Model) : Html Msg :=
     , (if m.sheet then .sheet "A sheet" (some .closeSheet)
         [ .text "Swipe down or tap Close." .body, .button "Close" .plain (some .closeSheet)
         , .identified "sheetPush" (.button "Open a screen" .plain (some .openPushed)) ] else .spacer)
+    -- a command bar: its field takes the keyboard as the sheet opens (`Decor.autofocus`), once each time it
+    -- opens; a new tree that changes the field (Clear) leaves the keyboard in the field the person moved to, and
+    -- one that moves the mark to the other field (Move mark) gives that field the keyboard; the mark stays where
+    -- it is while the sheet is closed, so the sheet opens with the keyboard in whichever field is marked
+    , (if m.commands then .sheet "Commands" (some .closeCommands)
+        (let marked (on : Bool) (h : Html Msg) := if on then Html.autofocus h else h
+         [ marked (!m.markElsewhere) (.identified "command" (.input .plain "Command" "Type a command" m.command Msg.command none))
+         , .identified "commandEcho" (.text (if m.command.isEmpty then "No command yet" else s!"Command: {m.command}") .body)
+         , marked m.markElsewhere (.identified "commandElsewhere" (.input .plain "Elsewhere" "Another field" m.elsewhere Msg.elsewhere none))
+         , .row [ .identified "clearCommand" (.button "Clear" .plain (some .clearCommand))
+                , .identified "moveMark" (.button "Move mark" .plain (some .moveMark)), .spacer
+                , .identified "closeCommands" (.button "Close" .plain (some .closeCommands)) ] ]) else .spacer)
     , (if m.alert then .alert "An alert" "Rendered from a Lean `alert` node." [.button "OK" .plain (some .closeAlert)] else .spacer) ]
 
 /-- The screen the sheet's button opens, pushed over the Widgets tab's (`depth`): with the newest line of the

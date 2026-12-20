@@ -129,6 +129,15 @@ structure Decor where
   the plain text it was (a row's click and menu are the row's), as it is on any other node and in a shell
   that does not know the field. -/
   selectable : Bool := false
+  /-- an `input` or a `field` takes the keyboard when it appears, as if the person had tapped it: a command
+  bar's field as its sheet opens, a search field as its screen is pushed. Once for each appearance: a new tree
+  that keeps the field at its place and marked leaves the keyboard where it is, so the person can move to
+  another field, or put the keyboard away, and the next tree does not take it back. The field appears again
+  when it comes back after its node was gone (its sheet closed and opened again), when its place in the tree
+  changes (a node put before it in its column), and when a field that was not marked is marked. Mark one field
+  of what is on screen; of two that appear at once, which has the keyboard is not said. On any other node, and
+  in a shell that does not know the field, it changes nothing. -/
+  autofocus : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
 /-- Every key equivalent of the node in the order the shell takes them: `key` (when set), then `keys`, none
@@ -151,7 +160,8 @@ def Decor.merge (inner outer : Decor) : Decor :=
     key := if outer.key.isEmpty then inner.key else outer.key
     keys := (inner.keys ++ outer.keys).eraseDups
     pointer := if outer.pointer.isEmpty then inner.pointer else outer.pointer
-    selectable := inner.selectable || outer.selectable }
+    selectable := inner.selectable || outer.selectable
+    autofocus := inner.autofocus || outer.autofocus }
 
 inductive ButtonRole where
   | plain
@@ -398,6 +408,9 @@ def keys (ks : List String) (h : Html msg) : Html msg := decor { keys := ks } h
 def onClickWith (modifier : String) (h : Html msg) : Html msg := decor { pointer := modifier } h
 /-- A text whose words can be selected and copied (`Decor.selectable`). -/
 def selectable (h : Html msg) : Html msg := decor { selectable := true } h
+/-- An input or a field that takes the keyboard when it appears (`Decor.autofocus`):
+`(input .plain "" "Type a command" m.query Msg.query none).autofocus`. -/
+def autofocus (h : Html msg) : Html msg := decor { autofocus := true } h
 
 /-- Every identifier (`Html.identified`) anywhere in the view tree, in depth-first order. -/
 def allIds : Html msg → List String

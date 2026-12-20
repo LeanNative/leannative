@@ -58,6 +58,13 @@ window. A text is selectable when its node says so (`decor.selectable`, SwiftUI'
 list's row it is a `UITextView` that is not edited and does not scroll, in the label's place, and the system gives
 the selection and its menu (Copy, Look Up, Translate, Share); a plain key (`decor.key` with neither command nor
 control) stays the app's while such a text has the keyboard, since nothing is typed in it. Any other text is a label.
+A field marked `decor.autofocus` becomes the first responder once its box reaches a window (built off screen,
+then added; a sheet's as the sheet goes up), on the next turn of the main loop and again every 0.15 s for three
+seconds while it cannot yet. It does so once for the box's life at its place: the box is kept and updated for each
+new tree, so typing, or the person moving to another field, is not undone by the next tree. A box built anew (the
+node gone and back, its sheet opened again, its path changed) or a field newly marked takes the keyboard again. One
+that left the window before it could, or never could in those three seconds, tries again when it next reaches a
+window, never at a new tree: by then the person may have put the keyboard elsewhere.
 
 The C is compiled at `-O3` in every configuration (`GCC_OPTIMIZATION_LEVEL: 3`, from the manifest):
 Lean builds its own C that way, and at Xcode's Debug `-O0` heavy Lean code (key derivation, hashing)
