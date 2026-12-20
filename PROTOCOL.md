@@ -120,7 +120,9 @@ button's label and `symbol` in its tone (else red for `destructive`, the tint fo
 `click`. An edge's actions are in the tree's order, the first nearest the edge and what a full swipe does; a
 disabled button is no action. Outside a list's row it is the button it was. `selected`, on a list's row, says
 it is the chosen one (the mailbox whose mail is listed, the message being read): it is drawn on the platform's
-selection colour and read as selected. `menu` makes a button inside a list's row an item of that row's context
+selection colour and read as selected. A row newly chosen (one that was not, told apart by its `id`, else by its
+place) is scrolled into view, by as little as it takes and not at all when it is in view already; a row that stays
+chosen stays where the person scrolled it, and several rows chosen at once move nothing. `menu` makes a button inside a list's row an item of that row's context
 menu (a right click on a Mac, a long press on a phone): like a swipe action it is not drawn in the row, and the
 item shows the button's label and `symbol`, red for `destructive` and greyed when disabled, and sends its `click`;
 the items are in the tree's order, and one button may be a swipe action and a menu item. `key` is a key

@@ -91,7 +91,9 @@ structure Decor where
   Outside a list's row, and in a shell that does not know the field, it is the button it was. -/
   swipe : Swipe := .none
   /-- a list's row is the one chosen (the mailbox whose mail is listed, the message being read): drawn as the
-  platform's selection, and read as selected. On the row's own node. -/
+  platform's selection, and read as selected. On the row's own node. A row newly chosen (told apart by its id,
+  else by its place) is scrolled into view by as little as it takes, not at all when it is in view; one that stays
+  chosen is left where the person scrolled it, and several chosen at once move nothing. -/
   selected : Bool := false
   /-- a button inside a list's row is an item of the row's context menu: a right click on a Mac, a long press on a
   phone. The item has the button's label, its `symbol` and its click, red when the button is `destructive` and
@@ -359,7 +361,7 @@ def symbol (name : String) (h : Html msg) : Html msg := decor { symbol := name }
 def navigates (h : Html msg) : Html msg := decor { chevron := true } h
 /-- A button as its list row's swipe action on `edge` (`Decor.swipe`). -/
 def swipe (edge : Swipe) (h : Html msg) : Html msg := decor { swipe := edge } h
-/-- A list's row as the chosen one when `on` (`Decor.selected`). -/
+/-- A list's row as the chosen one when `on` (`Decor.selected`): the list scrolls to a row newly chosen. -/
 def chosen (on : Bool) (h : Html msg) : Html msg := if on then decor { selected := true } h else h
 /-- A button as an item of its list row's context menu (`Decor.menu`). -/
 def inMenu (h : Html msg) : Html msg := decor { menu := true } h
