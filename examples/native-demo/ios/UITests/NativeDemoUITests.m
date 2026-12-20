@@ -225,8 +225,9 @@
 }
 
 /// Keys typed with shift on a hardware keyboard: `Html.key "#"` is what types # (Shift-3 on the simulator's US
-/// keyboard), however it is sent; `Html.key "G"` is Shift-G, and plain G is `Html.key "g"`, another key. A
-/// number without shift is neither.
+/// keyboard), however it is sent; `Html.key "G"` is Shift-G, and plain G is `Html.key "g"`, another key;
+/// `Html.key "shift+4"` is the 4 key with shift, which is also what types $ there; `Html.key "cmd+J"` is
+/// cmd-shift-J. A number without shift, and cmd-J, are none of them.
 - (void)testShiftedKeysMatchTheirNodes {
     if (!LNWait(self.app, @"keyed")) return;
     XCUIElement *keyed = LNElement(self.app, @"keyed");
@@ -244,15 +245,23 @@
         @[@"G", @(XCUIKeyModifierNone), @"Keys: # # G"],         // a capital (sent as Shift-G)
         @[@"g", @(XCUIKeyModifierShift), @"Keys: # # G G"],      // Shift-G itself
         @[@"g", @(XCUIKeyModifierNone), @"Keys: # # G G g"],     // G alone: g's key, not G's
+        @[@"4", @(XCUIKeyModifierShift), @"Keys: # # G G g $"],   // Shift-4: shift+4's key
+        @[@"$", @(XCUIKeyModifierNone), @"Keys: # # G G g $ $"],  // $ (typed as Shift-4): the same key
+        @[@"j", @(XCUIKeyModifierCommand | XCUIKeyModifierShift), @"Keys: # # G G g $ $ ⌘J"],  // cmd-shift-J
+        @[@"J", @(XCUIKeyModifierCommand), @"Keys: # # G G g $ $ ⌘J ⌘J"],                      // cmd and a capital J
     ];
     for (NSArray *p in presses) {
         LNPressKey(self.app, p[0], [p[1] unsignedIntegerValue]);
         XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(keyed) isEqualToString:p[2]]; }),
-                      @"after %@%@: %@, not %@", [p[1] unsignedIntegerValue] ? @"shift-" : @"", p[0], LNText(keyed), p[2]);
+                      @"after %@ with modifier flags %@: %@, not %@", p[0], p[1], LNText(keyed), p[2]);
     }
-    // 3 without shift is no node's key
-    LNPressKey(self.app, @"3", XCUIKeyModifierNone);
-    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(keyed) isEqualToString:@"Keys: # # G G g"]; }), @"3 alone was a key: %@", LNText(keyed));
+    // 3 and 4 without shift, and cmd-J without it, are no node's keys
+    NSArray<NSArray *> *none = @[@[@"3", @(XCUIKeyModifierNone)], @[@"4", @(XCUIKeyModifierNone)], @[@"j", @(XCUIKeyModifierCommand)]];
+    for (NSArray *p in none) {
+        LNPressKey(self.app, p[0], [p[1] unsignedIntegerValue]);
+        XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(keyed) isEqualToString:@"Keys: # # G G g $ $ ⌘J ⌘J"]; }),
+                       @"%@ with modifier flags %@ was a key: %@", p[0], p[1], LNText(keyed));
+    }
 }
 
 /// A text that can be selected (`decor.selectable`): a double click picks a word, the system's own menu on it

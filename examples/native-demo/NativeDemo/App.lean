@@ -282,12 +282,15 @@ def demoView (m : Model) : Html Msg :=
         , .row [ .identified "pasted" (Html.tone .secondary (.text (if m.pasted.isEmpty then "Nothing copied yet" else s!"Copied: {m.pasted}") .caption)), .spacer,
                  .identified "readClipboard" (.button "Read clipboard" .plain (some .readClipboard)),
                  Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc))) ]
-        -- keys typed with shift: `#` is the key that types it (Shift-3 on a US keyboard), `G` is Shift-G, and
-        -- `g` alone is another key
+        -- keys typed with shift: `#` is the key that types it (Shift-3 on a US keyboard), `G` is Shift-G, `g`
+        -- alone is another key, `shift+4` is the 4 key with shift (what types `$` on a US keyboard), and `cmd+J`
+        -- is cmd-shift-J
         , .row [ .identified "keyed" (.text (if m.keyed.isEmpty then "Keys: none yet" else "Keys: " ++ " ".intercalate m.keyed.reverse) .body), .spacer,
                  Html.key "#" (.identified "hashKey" (.button "#" .plain (some (.keyed "#")))),
                  Html.key "G" (.identified "capitalG" (.button "G" .plain (some (.keyed "G")))),
-                 Html.key "g" (.identified "smallG" (.button "g" .plain (some (.keyed "g")))) ]
+                 Html.key "g" (.identified "smallG" (.button "g" .plain (some (.keyed "g")))),
+                 Html.key "shift+4" (.identified "shift4" (.button "$" .plain (some (.keyed "$")))),
+                 Html.key "cmd+J" (.identified "cmdCapitalJ" (.button "⌘J" .plain (some (.keyed "⌘J")))) ]
         , Html.key "cmd+f" (.identified "name" (.input .plain "Name" "Who is asking" m.name Msg.name none))
         , .identified "greeting" (.text (if m.name.isEmpty then "Nobody yet" else s!"Hello, {m.name}") .body)
         , .row [.identified "faceID" (.button "Face ID" .plain (some .authenticate)), .button "TCP echo" .plain (some .echo)]
