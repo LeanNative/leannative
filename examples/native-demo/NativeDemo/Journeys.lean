@@ -89,6 +89,8 @@ def demo : Journey :=
       expect (← focused (Find.field "Command")) "the command bar's field lost the keyboard to return"
       click "Close"
       seeNo (Find.labeled "Chosen")
+      -- none of the bar's keys was +1's ↓
+      see "Count: 14"
 
     -- each refusal is waited out for the kit's time (20 s for a control to appear, 15 s for one to be enabled)
     step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do

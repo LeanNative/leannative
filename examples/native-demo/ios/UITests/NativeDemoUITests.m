@@ -307,8 +307,34 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(ran) isEqualToString:@"Reply"]; }), @"return after r: %@", LNText(ran));
     XCTAssertTrue(focused(), @"the field lost the keyboard to return");
     XCTAssertEqualObjects(LNText(field), @"r", @"return or the arrows changed the field's text");
+    // the claimed ↑ is the node's only: the field does not also take it (its ↑ would put the cursor at the start,
+    // and the next letter there)
+    [self.app typeText:@"e"];
+    LNPressKey(self.app, XCUIKeyboardKeyUpArrow, 0);
+    [self.app typeText:@"p"];
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(field) isEqualToString:@"rep"]; }), @"r, e, ↑, p: the field reads %@", LNText(field));
+    XCTAssertEqualObjects(LNText(chosen), @"Reply");
     if (!LNTap(self.app, @"closeCommands")) return;
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return !chosen.exists; }), @"the command bar did not close");
+    // none of those keys was +1's ↓ (a key reaches what is on top)
+    XCUIElement *count = LNElement(self.app, @"count");
+    XCTAssertEqualObjects(LNText(count), @"Count: 0");
+    // a key no node claims over a field is the field's: +1's plain ↓ counts with no field typed in, and not
+    // while one is. The menu is built again once the sheet is gone, so the first ↓ is pressed until it is taken
+    for (int press = 0; press < 4 && [LNText(count) isEqualToString:@"Count: 0"]; press++) {
+        LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
+        LNPoll(3, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 0"]; });
+    }
+    XCTAssertEqualObjects(LNText(count), @"Count: 1", @"↓ with no field typed in");
+    XCUIElement *name = LNElement(self.app, @"name");
+#if TARGET_OS_MACCATALYST
+    [name click];
+#else
+    [name tap];
+#endif
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [[name valueForKey:@"hasKeyboardFocus"] boolValue]; }), @"the name field did not take the keyboard");
+    LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
+    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 1"]; }), @"a plain ↓ was +1's over the name field: %@", LNText(count));
 }
 
 /// The columns (`Html.split`): side by side in a wide window (a Mac, an iPad), one at a time in a narrow one (a
