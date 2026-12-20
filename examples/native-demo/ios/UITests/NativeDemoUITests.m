@@ -272,6 +272,45 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:before]; }), @"with a word selected, ↓ was not the app's key: %@", LNText(count));
 }
 
+/// Keys over a field (`decor.overField`): in the command bar, ↓, ↑ and return are its buttons' while its field
+/// keeps the keyboard, and every other key is still typed into the field.
+- (void)testKeysClaimedOverAFieldReachTheirNodes {
+    if (!LNTap(self.app, @"openCommands") || !LNWait(self.app, @"command")) return;
+    XCUIElement *field = LNElement(self.app, @"command"), *chosen = LNElement(self.app, @"chosen"), *ran = LNElement(self.app, @"ran");
+    XCTAssertEqualObjects(LNText(chosen), @"Archive");
+#if TARGET_OS_MACCATALYST
+    [field click];
+#else
+    [field tap];
+#endif
+    BOOL (^focused)(void) = ^BOOL{ return [[field valueForKey:@"hasKeyboardFocus"] boolValue]; };
+    XCTAssertTrue(LNPoll(5, 0.1, focused), @"the command bar's field did not take the keyboard");
+    // the keys are commands of the main menu, built a moment after the sheet is drawn (see
+    // testKeysDoWhatTheirNodesDo): the first ↓ is pressed again until it is taken, and taken it moves the choice once
+    for (int press = 0; press < 4 && [LNText(chosen) isEqualToString:@"Archive"]; press++) {
+        LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
+        LNPoll(3, 0.1, ^BOOL{ return ![LNText(chosen) isEqualToString:@"Archive"]; });
+    }
+    XCTAssertEqualObjects(LNText(chosen), @"Snooze", @"after ↓ in the field");
+    LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(chosen) isEqualToString:@"Reply"]; }), @"after a second ↓: %@", LNText(chosen));
+    LNPressKey(self.app, XCUIKeyboardKeyUpArrow, 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(chosen) isEqualToString:@"Snooze"]; }), @"after ↑: %@", LNText(chosen));
+    LNPressKey(self.app, XCUIKeyboardKeyReturn, 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(ran) isEqualToString:@"Snooze"]; }), @"after return: %@", LNText(ran));
+    XCTAssertTrue(focused(), @"the field lost the keyboard to ↑, ↓ or return");
+    // a key no node claims is typed into the field, which filters the commands; return runs the one left
+    [self.app typeText:@"r"];
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(field) isEqualToString:@"r"]; }), @"typed r: the field reads %@", LNText(field));
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(chosen) isEqualToString:@"Reply"]; }), @"after r: %@", LNText(chosen));
+    LNPressKey(self.app, XCUIKeyboardKeyReturn, 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(ran) isEqualToString:@"Reply"]; }), @"return after r: %@", LNText(ran));
+    XCTAssertTrue(focused(), @"the field lost the keyboard to return");
+    XCTAssertEqualObjects(LNText(field), @"r", @"return or the arrows changed the field's text");
+    if (!LNTap(self.app, @"closeCommands")) return;
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return !chosen.exists; }), @"the command bar did not close");
+}
+
 /// The columns (`Html.split`): side by side in a wide window (a Mac, an iPad), one at a time in a narrow one (a
 /// phone), where a choice shows the next column and going back from one is its screen's own `onBack`.
 - (void)testColumnsSideBySideOrOneAtATime {

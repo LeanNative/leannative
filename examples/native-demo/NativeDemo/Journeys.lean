@@ -59,6 +59,37 @@ def demo : Journey :=
       pressKey "down"
       see "Count: 14"
 
+    -- keys over a field (`Html.keyOverField`): the command bar's field keeps the keyboard while ↑, ↓ and return
+    -- are its buttons' (and ↓ is not +1's: the bar is a sheet, and a key reaches what is on top)
+    step "In 'Commands', 'down', 'down' and 'up' choose 'Reply', then 'Snooze', and 'return' runs 'Snooze' while the field keeps the keyboard" do
+      click "Commands"
+      see "Chosen" is "Archive"
+      tap (Find.field "Command")
+      waitUntil 5 "the command bar's field has the keyboard" (focused (Find.field "Command"))
+      let keys := [Msg.openCommands, .choiceDown, .choiceDown]
+      let chosen (m : Model) := (matching m)[m.choice]?.getD "Nothing matches"
+      pressKey "down"
+      pressKey "down"
+      see "Chosen" is chosen (keys.foldl (fun m msg => update msg m) app.init)
+      expectEq "the model's choice after two downs" (chosen (keys.foldl (fun m msg => update msg m) app.init)) "Reply"
+      pressKey "up"
+      see "Chosen" is "Snooze"
+      pressKey "return"
+      let ran := (keys ++ [Msg.choiceUp, Msg.runChoice]).foldl (fun m msg => update msg m) app.init
+      see "Ran" is ran.ran
+      expectEq "the model's last run" ran.ran "Snooze"
+      expect (← focused (Find.field "Command")) "the command bar's field lost the keyboard to ↑, ↓ or return"
+
+    step "Typed keys stay the field's: 'r' is typed, leaves 'Reply' the one choice, and 'return' runs 'Reply'" do
+      pressKey "r"
+      see (Find.field "Command") is "r"
+      see "Chosen" is "Reply"
+      pressKey "return"
+      see "Ran" is "Reply"
+      expect (← focused (Find.field "Command")) "the command bar's field lost the keyboard to return"
+      click "Close"
+      seeNo (Find.labeled "Chosen")
+
     -- each refusal is waited out for the kit's time (20 s for a control to appear, 15 s for one to be enabled)
     step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do
       launch
