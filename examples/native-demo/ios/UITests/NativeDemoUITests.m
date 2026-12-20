@@ -224,9 +224,9 @@
     XCTAssertEqualObjects(LNText(count), @"Count: 3");
 }
 
-/// Several keys on one node (`decor.keys`): +1 (↓) has ↓ (`decor.key`), J and cmd-J, each its own command that
-/// counts one. While the name field is being typed in, J (no command, no control) is the field's text and counts
-/// nothing, and cmd-J still counts.
+/// Several keys on one node (`decor.keys`): +1 (↓) has ↓ (`decor.key`), J, cmd-J and #, each its own command that
+/// counts one. While the name field is being typed in, J and # (no command, no control) are the field's text and
+/// count nothing, and cmd-J still counts.
 - (void)testANodeWithSeveralKeys {
     if (!LNWait(self.app, @"incDown")) return;
     XCUIElement *count = LNElement(self.app, @"count");
@@ -241,6 +241,12 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 2"]; }), @"after cmd-J: %@", LNText(count));
     LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 3"]; }), @"after ↓: %@", LNText(count));
+    // `#` is a character typed with shift (shift-3 on a US keyboard): the key written `#` is that press, whether
+    // the character or its keys are pressed
+    LNPressKey(self.app, @"#", 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 4"]; }), @"after #: %@", LNText(count));
+    LNPressKey(self.app, @"3", XCUIKeyModifierShift);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 5"]; }), @"after shift-3: %@", LNText(count));
     // the field has the cursor: J is its text, not a key
     LNPressKey(self.app, @"f", XCUIKeyModifierCommand);
     XCTAssertTrue(LNPoll(3, 0.1, ^BOOL{ return [[LNElement(self.app, @"name") valueForKey:@"hasKeyboardFocus"] boolValue]; }),
@@ -248,11 +254,16 @@
     LNPressKey(self.app, @"j", 0);
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(LNElement(self.app, @"greeting")) isEqualToString:@"Hello, j"]; }),
                   @"J typed in the field: %@", LNText(LNElement(self.app, @"greeting")));
-    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 3"]; }), @"J counted while the field was typed in: %@", LNText(count));
+    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 5"]; }), @"J counted while the field was typed in: %@", LNText(count));
+    // shift is neither command nor control: # is text too
+    LNPressKey(self.app, @"#", 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(LNElement(self.app, @"greeting")) isEqualToString:@"Hello, j#"]; }),
+                  @"# typed in the field: %@", LNText(LNElement(self.app, @"greeting")));
+    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 5"]; }), @"# counted while the field was typed in: %@", LNText(count));
     // with command it is a key while the field is typed in
     LNPressKey(self.app, @"j", XCUIKeyModifierCommand);
-    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 4"]; }), @"after cmd-J in the field: %@", LNText(count));
-    XCTAssertEqualObjects(LNText(LNElement(self.app, @"greeting")), @"Hello, j", @"cmd-J was typed in the field");
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 6"]; }), @"after cmd-J in the field: %@", LNText(count));
+    XCTAssertEqualObjects(LNText(LNElement(self.app, @"greeting")), @"Hello, j#", @"cmd-J was typed in the field");
 }
 
 /// A text that can be selected (`decor.selectable`): a double click picks a word, the system's own menu on it

@@ -49,7 +49,7 @@ def renderBefore : List Stmt := [
     .l "@end",
     .blank,
     .l "static LNBox *LNRender(LNBox *_Nullable old, NSDictionary *node, LNPath *path, NSString *mode);",
-    .l "/// The view changed: the main menu is built again when its keys (`decor.key`) are not the ones it shows.",
+    .l "/// The view changed: the main menu is built again when its keys (`decor.key`, `decor.keys`) are not the ones it shows.",
     .l "static void LNKeysChanged(void);",
 
     .blank,
