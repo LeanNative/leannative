@@ -83,7 +83,7 @@ The native shell (framework/native/README.md) also renders these nodes:
 
 | node | JSON | children (`c`) | accepted events |
 |---|---|---|---|
-| input | `{"t":"input","kind":"plain"\|"secure"\|"multiline"\|"number"\|"decimal","label","placeholder","value","submits"}` | — | `input`; `submit` iff `submits` |
+| input | `{"t":"input","kind":"plain"\|"secure"\|"multiline"\|"number"\|"decimal"\|"email"\|"letter","label","placeholder","value","submits"}` | — | `input`; `submit` iff `submits` |
 | list | `{"t":"list","c":[…]}` | yes | — |
 | section | `{"t":"section","header","footer","c":[…]}` | yes | — |
 | labeled | `{"t":"labeled","label","value"}` | — | — |
@@ -100,6 +100,7 @@ The native shell (framework/native/README.md) also renders these nodes:
 | share | `{"t":"share","label","text","file"}` (`file`: `text` is a file path, shared as the file) | — | — |
 | link | `{"t":"link","label","url"}` | — | — |
 | page | `{"t":"page","path"}` (a bundled HTML file) | — | — |
+| document | `{"t":"document","doc","remote":bool}` (HTML from someone else, given to the shell under the name `doc` by `document.put`; `remote`: images from the web may load) | — | `input` (the address of a link that was tapped) |
 | empty | `{"t":"empty","title","icon","message","c":[actions]}` | yes | — |
 | disclosure | `{"t":"disclosure","title","expanded":bool,"c":[…]}` | yes | `toggle` |
 | stepper | `{"t":"stepper","label","value":n,"lo":n,"hi":n,"detail"}` (`detail` "" = show the number) | — | `select` |

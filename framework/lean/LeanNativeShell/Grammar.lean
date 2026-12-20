@@ -299,6 +299,13 @@ def nodes : List NodeKind :=
       .l "NSLayoutConstraint *fill = [box.heightAnchor constraintEqualToConstant:100000];",
       .l "fill.priority = 1;",
       .l "fill.active = YES;"] },
+  { tag := "document", fields := [str "doc", bool "remote"],
+    render := [
+      .l "LNLetter *letter = [LNLetter letter:n[@\"doc\"] remote:[n[@\"remote\"] boolValue] link:^(NSString *url) { LNSend(box.path, LNEventInput(url)); }];",
+      .l "box.state = letter;",
+      .l "LNPin(letter.view, box, UIEdgeInsetsZero);",
+      .l "letter.height = [box.heightAnchor constraintEqualToConstant:1];",
+      .l "letter.height.active = YES;"] },
   { tag := "empty", fields := [str "title", str "icon", str "message", kids],
     render := [
       .l "// the system's empty state (symbol, title, message), the actions under it",
@@ -387,7 +394,7 @@ def allSheetSizes : List SheetSize := [.large, .medium]
 def allTones : List Tone := [.standard, .secondary, .tint, .positive, .negative, .warning]
 def allSwipes : List Swipe := [.none, .leading, .trailing]
 def allRoles : List ButtonRole := [.plain, .primary, .destructive, .secondary, .cancel]
-def allInputKinds : List InputKind := [.plain, .secure, .multiline, .number, .decimal]
+def allInputKinds : List InputKind := [.plain, .secure, .multiline, .number, .decimal, .email, .letter]
 
 /-- (name, values) of each string enum a node field takes. -/
 def stringEnums : List (String × List String) :=

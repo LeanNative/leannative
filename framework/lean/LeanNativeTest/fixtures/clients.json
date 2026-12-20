@@ -309,6 +309,14 @@
     {"name": "push.ask", "request": "push.ask", "capability": "push.ask", "args": {"badge": false}, "reply": {"granted": true}, "expect": {"ok": true}},
     {"name": "push.ask: the person said no", "request": "push.ask", "reply": {"granted": false}, "expect": {"ok": false}},
     {"name": "push.ask: the system failed", "request": "push.ask", "reply": {"granted": false, "error": "failed", "code": 1, "detail": "?"}, "expect": {"error": {"kind": "failed", "name": "failed", "code": 1}}},
+    {"name": "pick.files", "request": "pick.files", "capability": "pick.files", "args": {"most": 3}, "reply": {"files": [{"path": "/tmp/picked-1/Plan.pdf", "name": "Plan.pdf", "type": "application/pdf", "bytes": 1200}], "failed": 1}, "expect": {"ok": {"files": [["Plan.pdf", ["application/pdf", 1200]]], "failed": 1}}},
+    {"name": "pick.files: closed", "request": "pick.files", "reply": {"files": [], "failed": 0}, "expect": {"ok": {"files": [], "failed": 0}}},
+    {"name": "pick.files: a sheet is open", "request": "pick.files", "reply": {"error": "busy"}, "expect": {"error": {"kind": "failed", "name": "busy"}}},
+    {"name": "pick.files: a file without its size", "request": "pick.files", "reply": {"files": [{"path": "/a", "name": "a", "type": "b/c"}], "failed": 0}, "expect": {"error": {"kind": "malformed"}}},
+    {"name": "pick.photos", "request": "pick.photos", "capability": "pick.photos", "args": {"most": 0, "largest": 2048}, "reply": {"files": [], "failed": 0}, "expect": {"ok": {"files": [], "failed": 0}}},
+    {"name": "calendar.add", "request": "calendar.add", "capability": "calendar.add", "args": {"title": "Walk", "start": 1797336000, "end": 1797339600, "allDay": false, "zone": "Europe/Berlin", "rule": "FREQ=WEEKLY"}, "reply": {"saved": true}, "expect": {"ok": {"saved": true, "ruleLeftOut": false}}},
+    {"name": "calendar.add: closed, and a rule that could not be said", "request": "calendar.add", "reply": {"saved": false, "ruleLeftOut": true}, "expect": {"ok": {"saved": false, "ruleLeftOut": true}}},
+    {"name": "calendar.add: its end is before its start", "request": "calendar.add", "reply": {"error": "bad-time"}, "expect": {"error": {"kind": "failed", "name": "bad-time"}}},
     {"name": "push.complete", "request": "push.complete", "capability": "push.complete", "args": {"tag": 7, "result": "newData"}, "reply": {"ok": true}, "expect": {"ok": true}},
     {"name": "push.complete: answered already", "request": "push.complete", "reply": {"ok": false, "error": "notPending"}, "expect": {"ok": false}}
   ]

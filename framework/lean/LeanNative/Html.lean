@@ -158,6 +158,10 @@ inductive InputKind where
   | number
   /-- digits and a decimal separator (a fee rate) -/
   | decimal
+  /-- an e-mail address, or a line of them: the keyboard has @ and a dot -/
+  | email
+  /-- a whole text of the person's: as tall as what is in it, scrolling with its screen, and spelled as they set it -/
+  | letter
   deriving Repr, DecidableEq, Inhabited
 
 /-- The UI language. A `view : Model → Html Msg` can only emit messages of type
@@ -222,6 +226,11 @@ inductive Html (msg : Type) where
   | link (label url : String)
   /-- A bundled HTML page (path inside the app bundle), shown with scripts and networking off. -/
   | page (path : String)
+  /-- HTML that came from someone else (a letter), as it is formatted: the document that the capability `document.put`
+  gave the shell under the name `doc`. Scripts are off. Nothing is loaded from anywhere but the parts given with it
+  (`cid:`), and images from the web only when `remote`. It is as tall as what it holds. A tapped link opens nothing:
+  its address comes as `onLink` (event `input`), for the app to show and to ask about. -/
+  | document (doc : String) (remote : Bool) (onLink : String → msg)
   /-- An empty state: title, symbol, message, and its actions as children. -/
   | empty (title icon message : String) (children : List (Html msg))
   /-- A disclosure group; expanding or collapsing is a `toggle` event. -/
@@ -267,7 +276,7 @@ def children : Html msg → List (Html msg)
   | .qr .. => []
   | .share .. => []
   | .link .. => []
-  | .page .. => []
+  | .page .. | .document .. => []
   | .empty _ _ _ cs => cs
   | .disclosure _ _ _ cs => cs
   | .stepper .. => []
@@ -286,6 +295,7 @@ def handle : Html msg → Event → Option msg
   | .field _ _ _ s, .submit => s
   | .toggle _ _ f, .toggle b => some (f b)
   | .input _ _ _ _ f _, .input s => some (f s)
+  | .document _ _ f, .input s => some (f s)
   | .input _ _ _ _ _ s, .submit => s
   | .screen _ b _ _ _ _, .dismiss => b
   | .screen _ _ _ r _ _, .click => r
@@ -337,6 +347,7 @@ inductive Sat (P : msg → Prop) : Html msg → Prop
   | share (l t : String) (f : Bool) : Sat P (.share l t f)
   | link (l u : String) : Sat P (.link l u)
   | page (p : String) : Sat P (.page p)
+  | document (d : String) (r : Bool) (f : String → msg) : (∀ str, P (f str)) → Sat P (.document d r f)
   | empty (t i m : String) (cs : List (Html msg)) : (∀ c ∈ cs, Sat P c) → Sat P (.empty t i m cs)
   | disclosure (t : String) (e : Bool) (f : Bool → msg) (cs : List (Html msg)) :
       (∀ b, P (f b)) → (∀ c ∈ cs, Sat P c) → Sat P (.disclosure t e f cs)
@@ -380,7 +391,7 @@ def allIds : Html msg → List String
   | .alert _ _ cs _ | .empty _ _ _ cs | .disclosure _ _ _ cs => allIdsList cs
   | .text .. | .button .. | .field .. | .toggle .. | .divider | .spacer
   | .input .. | .labeled .. | .picker .. | .progress .. | .icon ..
-  | .qr .. | .share .. | .link .. | .page .. | .stepper .. => []
+  | .qr .. | .share .. | .link .. | .page .. | .document .. | .stepper .. => []
 where
   allIdsList : List (Html msg) → List String
     | [] => []

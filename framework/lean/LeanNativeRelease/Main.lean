@@ -5,8 +5,9 @@ import LeanNativeRelease.Asc
 
     leannative-release policy <notes file> [tag]          a stable tag and What to Test that fits
     leannative-release append-notes <notes file> <line>   a last paragraph for What to Test, checked again
-    leannative-release verify-app <app> [--distribution]  identity, signature, iCloud, arm64, no undeclared Swift
+    leannative-release verify-app <app> [--distribution]  identity, signature, iCloud, processors, no undeclared Swift
     leannative-release verify-ipa <ipa>                   the exported package's app, its SHA-256 recorded
+    leannative-release verify-pkg <pkg>                   the same for a Mac's installer package
     leannative-release jwt                                an App Store Connect token, for a person's own calls
     leannative-release testflight <step>                  App Store Connect (LeanNativeRelease.Asc)
 
@@ -19,7 +20,7 @@ release workflow (.github/workflows/ios-release.yml) builds it from the app's Le
 open LeanNativeRelease
 
 def usage : String :=
-  "usage: leannative-release policy <notes> [tag] | append-notes <notes> <line> | verify-app <app> [--distribution] | verify-ipa <ipa> | jwt | testflight <step>"
+  "usage: leannative-release policy <notes> [tag] | append-notes <notes> <line> | verify-app <app> [--distribution] | verify-ipa <ipa> | verify-pkg <pkg> | jwt | testflight <step>"
 
 def main (args : List String) : IO UInt32 := do
   try
@@ -30,6 +31,7 @@ def main (args : List String) : IO UInt32 := do
     | ["verify-app", app] => verifyApp app (← Identity.fromEnv) false
     | ["verify-app", app, "--distribution"] => verifyApp app (← Identity.fromEnv) true
     | ["verify-ipa", ipa] => verifyIpa ipa (← Identity.fromEnv)
+    | ["verify-pkg", pkg] => verifyPkg pkg (← Identity.fromEnv)
     | ["jwt"] =>
       let keyId ← need "ASC_KEY_ID"
       let keyPath := (← env? "ASC_KEY_PATH").getD s!"{(← IO.getEnv "HOME").getD ""}/.appstoreconnect/private_keys/AuthKey_{keyId}.p8"

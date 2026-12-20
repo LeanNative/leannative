@@ -111,12 +111,24 @@ whenever another app is in front, and the Mac takes no app-switcher snapshots.
 |---|---|
 | `auth` | LocalAuthentication is available (Touch ID or the login password); not exercised by the selftest. Its sheet is another process's, and hiding the app does not dismiss it: an answer given after the app was hidden is dropped (team-signed, below) |
 | `keychain.*` | Catalyst uses the data-protection keychain: an ad-hoc build has no keychain access group, so writes answer `status: -34018` (errSecMissingEntitlement) and reads `null`; a build signed with a team identity has one. An item behind the person's presence (`access`) has not been tried on a Mac |
-| `clipboard.*`, `paths`, `documents`, `exclude-from-backup`, `open`, `build` | available (UIKit's pasteboard is the Mac's) |
+| `clipboard.*`, `document.*`, `paths`, `documents`, `exclude-from-backup`, `open`, `build` | available (UIKit's pasteboard is the Mac's) |
+| `mac.*` | only here, in an app with `menuBar := true` ("An app that goes on with its window closed") |
 | `http.get` | available, SOCKS included (the SOCKS probe answers 200 with ATYP 3) |
 | `ble.*` | CoreBluetooth is available; the app declares `NSBluetoothAlwaysUsageDescription` as on iOS |
 | `bgtask.*` | handlers register, but the Mac runs no background tasks: `bgtask.schedule` answers `unavailable` (the system's `notPermitted`, renamed), `refreshStatus` answers what UIKit says (`available`) |
 | `cloudkit.*` | available with the entitlement; the check reads it from the code signature (a Mac executable has no `__TEXT,__entitlements`), on both slices of a universal binary; ad-hoc builds cannot carry iCloud entitlements, so they answer `missingEntitlement` |
 | view nodes | UIKit as on iPad: `share` and action-sheet `alert`s present as popovers from their control; `tabs` are UITabs in the sidebar-adaptable mode, a sidebar in the window; lists keep to a 720 pt column and other content to the readable width |
+
+**A Mac app to ship.** TestFlight and the App Store take only an app in the App Sandbox. `macSandbox := some {}` puts the
+Mac build in it, with the connections it makes allowed (`incoming := true`: those made to it too), and with a `team` signs
+it, and the menu bar's bundle, with the hardened runtime. The app's files are then in
+`~/Library/Containers/<bundle id>/Data`, and what the sandbox does not give fails at run time; generation refuses
+`http.*` and `cloudkit.*` with nothing let out, and `ble.*` without `com.apple.security.device.bluetooth`. The Mac build's
+entitlements are a file of their own, `build/<name>-mac.entitlements`, written by `ios-project`: the manifest's, with
+push named `com.apple.developer.aps-environment`, then `macEntitlements` over them, where `null` takes one away. An
+ad-hoc build needs that for push and associated domains, since a Mac does not start an app that claims them without
+Apple's signature. `macCategory` is `LSApplicationCategoryType`. The release is `ios-release.yml` with `platform: macos`
+(the root README, "Releasing an app").
 
 **Headless runs.** A Debug build of any native app draws its window into the PNG named by
 `LEANNATIVE_SNAPSHOT` (launch environment) half a second after each render, for runs that cannot capture the
@@ -245,7 +257,8 @@ Where each key comes from:
   compiled, a Swift library that is not the system's, and one bundled in `Frameworks`. Generation refuses
   a `.swift` file in `nativeSources` and an entry of `swiftSources` that is not one, so Swift is always
   declared a file at a time. A tracked file matches a declared one by the end of its path
-  (`ios/Bridge.swift` is `Bridge.swift`), whole components only. An app with a hand-kept `project.yml`
+  (`ios/Bridge.swift` is `Bridge.swift`; `../../libs/x/Bridge.swift` is `libs/x/Bridge.swift`), whole components
+  only. An app with a hand-kept `project.yml`
   sets `LNSwiftSources` in its Info.plist itself. XcodeGen's default `SWIFT_VERSION` (5.0) applies unless
   `settings` says otherwise. Tried in Debug and Release for the simulator (the class survives dead-code
   stripping); not under Mac Catalyst, on a device, or through a release.
@@ -345,7 +358,7 @@ no Keychain entitlement and every write fails with -34018; items are this device
 says `synchronizable`: true, which names iCloud Keychain items instead, accessible while unlocked, and
 matches only those; `set` takes raw bytes as `hex` in place of a UTF-8 `value`, and `get` with `hex`: true
 answers `{"hex":…|null}`, for keys that are not text),
-`clipboard.get/set` (`set` takes `localOnly` and `expiresIn` seconds: kept off Universal Clipboard and
+`document.put/drop` (HTML and its images for the node `document`), `clipboard.get/set` (`set` takes `localOnly` and `expiresIn` seconds: kept off Universal Clipboard and
 cleared after that time), `paths`, `exclude-from-backup` (with `complete`: also `FileProtectionType.complete`), `documents` (the Documents path, for Lean's file I/O), `http.get` (HTTPS through
 URLSession: ephemeral; a redirect is followed only within its origin, the same scheme, host and port (the
 scheme's own port when none is written), so never https→http and never to another port of the same host, and
@@ -825,7 +838,7 @@ wrapping at characters. Absent or any other value, nothing changes.
 
 ## View nodes
 
-Native mode renders the original eight nodes plus `input` (plain / secure / multiline / number / decimal),
+Native mode renders the original eight nodes plus `input` (plain / secure / multiline / number / decimal / email, and `letter`, a whole text: as tall as what is in it, scrolling with its screen, spelled as the person has set it),
 `list`, `section`, `labeled`, `screen` (title, back, `toolbar`, pull to refresh: a `click` on the screen; the spinner stays until the next view after its reply, at most 10 s), `tabs`,
 `split` (two or three columns at the root, each a screen: `UISplitViewController`, the first column a sidebar; side
 by side in a wide window, and in a narrow one, a phone say, the column `shown` on a stack of the ones before it,
@@ -833,10 +846,33 @@ where the back button is that screen's `dismiss`; a column beside the others has
 `progress`, `icon`, `qr`, `share` (text, or a file by path), `link`, `page` (a bundled HTML file: scripts off, every
 non-file request blocked by a content rule list, `embedded` added to `<body>`; a screen or sheet holding
 a page gives it the remaining space instead of scrolling),
+`document` (HTML from someone else, below),
 `empty`, `disclosure` and `stepper` (its optional `detail`, e.g. "2 of 3", is shown as a labeled value in place of the number), with the events `select n` and `dismiss` (PROTOCOL.md). Every
 constructor has its `Sat` case, so `advertises_iff` and the `Spec`/`CmdSpec` theorems cover them.
+
+**HTML from someone else** (`Html.document`, with `Client.Document.put` and `drop`): a letter, a feed's article. The
+app gives the shell the HTML and the images it names as `cid:…` once, under a name, and the node shows them by that
+name: in the view tree they would cross the wire at every update. They are in memory only. The view is as tall as
+what it holds, on white, and scrolls with its screen. Scripts are off, and being shown it reaches nobody. Four things
+each see to that: a content policy before the document's first byte, a content rule list that blocks every load, no
+navigation but the first, and a proxy that does not exist. Images from the web load only with `remote := true`, which
+builds the view again. A tapped link opens nothing: its address is the node's `input`. There is no link preview and no
+menu on a link or an image, since their Open would go around the app. native-demo's `letter` journey opens one that
+tries the ways HTML has, against a server of the demo's own, and expects no connection at all. What that does not
+see is a name being looked up without a connection; `x-dns-prefetch-control` is off, and nothing tests it.
+
 While the scene is not active the shell covers the window (app-switcher snapshots never show it).
 A screen whose title changes is a new screen to the renderer: it starts scrolled to its top.
+
+**An app that goes on with its window closed** (a Mac; `LeanNative.Native.Client.Mac`). With `menuBar := true` and
+`mac.*` in the manifest, the Mac Catalyst build has an icon in the menu bar whose menu the app writes (`mac.menu`; a
+choice is the system event `{"menu":id}`), one window that closes and opens again while Lean goes on (`mac.window`),
+a place in the Dock always or only with a window (`mac.dock`), and start at login (`mac.login`), where it opens with
+no window. The icon is drawn by a small AppKit bundle in the app's PlugIns (`mac/LNMenuBar.m`), since Catalyst has no call
+for one: Objective-C, in the app's own process. The iOS build has none of it, and there each capability answers
+`unsupported`. A test asks `mac.state` what there is (the icon's `label`, its `menu`, the `keys` that the menu bar's
+"Actions" lists), and in a Debug build chooses an item of the icon's menu with `press` and one of "Actions" with
+`choose`, reads the window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
 
 **A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or

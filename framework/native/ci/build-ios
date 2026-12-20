@@ -56,8 +56,88 @@ else
   LEAN_INCLUDE="$(cd "$APP_DIR" && dirname "$(dirname "$(elan which lean)")")/include"
   case "$LEAN_INCLUDE" in "$HOME"/*) LEAN_INCLUDE="\$(HOME)/${LEAN_INCLUDE#"$HOME"/}" ;; esac
   OUT_ABS="$(cd "$OUT" && pwd)"
+  AUDIT_C="$OUT_ABS/lean-c"
+  [ -d "$OUT_ABS/lean-c-audit" ] && AUDIT_C="$OUT_ABS/lean-c-audit"
   (cd "$APP_DIR" && lake exe ios-project "$OUT_ABS/project.json" --native "$(rel "$NATIVE")" --build "$(rel "$OUT_ABS")" \
-    --lean-include "$LEAN_INCLUDE" --lean-c "$OUT_ABS/lean-c")
+    --lean-include "$LEAN_INCLUDE" --lean-c "$AUDIT_C")
+  if [ -f "$OUT_ABS/lib/libLeanAppSilicon.a" ]; then
+    /usr/bin/python3 - "$OUT_ABS/project.json" "$SCHEME" "$PLATFORM" "$OUT_ABS" "$IOS_DIR" <<'PY'
+import json, os, subprocess, sys
+p, scheme, platform, out_abs, ios_dir = sys.argv[1:6]
+d = json.load(open(p))
+target = d["targets"][scheme]
+base = target["settings"]["base"]
+flags = base.get("OTHER_LDFLAGS", [])
+lib_path = os.path.join(out_abs, "lib", "libLeanAppSilicon.a")
+std_path = os.path.join(out_abs, "lib", "libLeanStdSilicon.a")
+rt_path = os.path.join(out_abs, "lib", "libLeanRtSilicon.a")
+archs = subprocess.check_output(["lipo", "-archs", lib_path], text=True, stderr=subprocess.DEVNULL).split()
+if platform == "maccatalyst" and "x86_64" not in archs:
+    base["EXCLUDED_ARCHS[sdk=macosx*]"] = "x86_64"
+
+if os.path.isfile(std_path) and os.path.isfile(rt_path):
+    drop = ("-lLeanAppSilicon", "-lLeanStdSilicon", "-lLeanRtSilicon",
+            "-lLean", "-lStd", "-lInit", "-lleanrt", "-luv", "-lgmp", "-lc++")
+    rest = [f for f in flags if f not in drop]
+    if platform == "maccatalyst" and "x86_64" in archs:
+        base["OTHER_LDFLAGS"] = ["-lLeanAppSilicon"] + rest
+        base["OTHER_LDFLAGS[arch=arm64]"] = ["$(inherited)", "-lLeanStdSilicon", "-lLeanRtSilicon"]
+        base["OTHER_LDFLAGS[arch=x86_64]"] = [
+            "$(inherited)", "-lLean", "-lStd", "-lInit", "-lleanrt", "-luv", "-lgmp", "-lc++"
+        ]
+    else:
+        base["OTHER_LDFLAGS"] = ["-lLeanAppSilicon", "-lLeanStdSilicon", "-lLeanRtSilicon"] + rest
+elif os.path.isfile(std_path):
+    rest = [f for f in flags if f not in ("-lLeanAppSilicon", "-lLeanStdSilicon", "-lLean", "-lStd", "-lInit")]
+    if platform == "maccatalyst" and "x86_64" in archs:
+        base["OTHER_LDFLAGS"] = ["-lLeanAppSilicon"] + rest
+        base["OTHER_LDFLAGS[arch=arm64]"] = ["$(inherited)", "-lLeanStdSilicon"]
+        base["OTHER_LDFLAGS[arch=x86_64]"] = ["$(inherited)", "-lLean", "-lStd", "-lInit"]
+    else:
+        base["OTHER_LDFLAGS"] = ["-lLeanAppSilicon", "-lLeanStdSilicon"] + rest
+else:
+    if "-lLeanAppSilicon" not in flags:
+        base["OTHER_LDFLAGS"] = ["-lLeanAppSilicon"] + flags
+
+# Detect native bridge symbols in libLeanAppSilicon.a (arm64 slice) and drop superseded C sources
+syms = subprocess.check_output(["nm", "-g", "-arch", "arm64", lib_path], text=True, stderr=subprocess.DEVNULL)
+has_ln_bridge = " T _leannative_boot" in syms
+has_ck_bridge = " T _cryptokit_sha256" in syms
+lean_c_dir = os.path.join(out_abs, "lean-c")
+lean_c_empty = not any(f.endswith(".c") for f in os.listdir(lean_c_dir)) if os.path.isdir(lean_c_dir) else True
+
+new_sources = []
+for src in target.get("sources", []):
+    if isinstance(src, dict):
+        name = src.get("name", "")
+        path = src.get("path", "")
+        if lean_c_empty and name == "LeanC":
+            continue
+        if has_ln_bridge and name == "LeanNativeShim":
+            src = dict(src)
+            src["excludes"] = list(set(src.get("excludes", []) + ["leannative.c"]))
+        if has_ck_bridge and path.endswith("cryptokit_lean.c"):
+            continue
+    new_sources.append(src)
+target["sources"] = new_sources
+
+# Replace LNMenuBar.m (109 LOC) in the AppKit PlugIn bundle with our native ld64-linked MH_BUNDLE!
+mb_bin = os.path.join(out_abs, "lib", "LNMenuBar")
+if os.path.isfile(mb_bin) and "LNMenuBar" in d.get("targets", {}):
+    mb = d["targets"]["LNMenuBar"]
+    rel_mb = os.path.relpath(mb_bin, ios_dir)
+    mb["sources"] = [{
+        "path": rel_mb,
+        "buildPhase": {"copyFiles": {"destination": "executables"}},
+    }]
+    mb_base = mb.setdefault("settings", {}).setdefault("base", {})
+    mb_archs = subprocess.check_output(["lipo", "-archs", mb_bin], text=True, stderr=subprocess.DEVNULL).split()
+    if "x86_64" not in mb_archs:
+        mb_base["EXCLUDED_ARCHS[sdk=macosx*]"] = "x86_64"
+
+json.dump(d, open(p, "w"), indent=2)
+PY
+  fi
   "$XCODEGEN" generate --quiet --spec "$OUT_ABS/project.json" --project-root "$IOS_DIR" --project "$IOS_DIR"
 fi
 [ "${PREPARE_ONLY:-0}" = 1 ] && exit 0

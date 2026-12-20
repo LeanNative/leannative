@@ -17,6 +17,13 @@ def appFile : List Stmt := [
         b "@autoreleasepool {" [
             .l "return UIApplicationMain(argc, argv, nil, NSStringFromClass(LNAppDelegate.class));"]],
     .blank,
+    .l "// `LNMac` is only in an app that uses `mac.*`; these are the names it is asked by",
+    .l "@interface NSObject (LNMac)",
+    .l "- (void)registerLaunch;",
+    .l "- (BOOL)keepsScene:(UIWindowScene *)scene;",
+    .l "- (void)sceneGone;",
+    .l "@end",
+    .blank,
     .l "@implementation LNAppDelegate",
     .blank,
     b "- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {" [
@@ -26,6 +33,9 @@ def appFile : List Stmt := [
         .l "// delegate, so a tap on a notice that starts the app is not lost",
         .l "id push = [NSClassFromString(@\"LNPush\") performSelector:@selector(shared)];",
         .l "[push performSelector:@selector(registerLaunch)];",
+        .l "// and, in an app that uses `mac.*` (likewise), whether the login opened it, which can be asked only now",
+        .l "id mac = [NSClassFromString(@\"LNMac\") performSelector:@selector(shared)];",
+        .l "[mac performSelector:@selector(registerLaunch)];",
         .l "// a scene saved by an earlier build of the app (a SwiftUI shell) comes back with that build's delegate",
         .l "// (SwiftUI.AppSceneDelegate, which the system still provides) and would stay an empty window: it gets",
         .l "// the shell's delegate instead",
@@ -50,7 +60,9 @@ def appFile : List Stmt := [
     .l "// The view's keys (`decor.key`, `LNKeys`) are commands of the main menu, and this delegate is their target.",
     b "- (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder {" [
         .l "[super buildMenuWithBuilder:builder];",
-        .l "if (builder.system == UIMenuSystem.mainSystem) [LNKeys build:builder];"],
+        .l "if (builder.system == UIMenuSystem.mainSystem) [LNKeys build:builder];",
+        .l "// an app with `mac.*` has one window",
+        .l "if (NSClassFromString(@\"LNMac\")) [builder removeMenuForIdentifier:UIMenuNewScene];"],
     .blank,
     .l "- (void)lnKey:(UICommand *)command { [LNKeys perform:command.propertyList]; }",
     .blank,
@@ -70,6 +82,8 @@ def appFile : List Stmt := [
         .l "UIView *_cover;"],
     .blank,
     b "- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {" [
+        .l "id mac = [NSClassFromString(@\"LNMac\") performSelector:@selector(shared)];",
+        .l "if (mac && ![mac keepsScene:(UIWindowScene *)scene]) return;",
         .l "LNApplyFontAppearance();",
         .l "self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];",
         .l "// the appearance the app last chose, from the first frame",
@@ -91,6 +105,14 @@ def appFile : List Stmt := [
     .l "- (void)sceneWillResignActive:(UIScene *)scene { [self phase:@\"inactive\"]; }",
     .l "- (void)sceneWillEnterForeground:(UIScene *)scene { [self phase:@\"inactive\"]; }",
     .l "- (void)sceneDidEnterBackground:(UIScene *)scene { [self phase:@\"background\"]; }",
+    b "- (void)sceneDidDisconnect:(UIScene *)scene {" [
+        .l "// an app with `mac.*` goes on without its window: the next one draws the view again. A scene that was sent away",
+        .l "// as it came has no window, and the one that is there keeps its view",
+        .l "id mac = [NSClassFromString(@\"LNMac\") performSelector:@selector(shared)];",
+        .l "if (!mac) return;",
+        .l "if (self.window) LNStore.shared.onChange = nil;",
+        .l "self.window = nil;",
+        .l "[mac performSelector:@selector(sceneGone)];"],
     .blank,
     b "- (void)phase:(NSString *)name {" [
         .pp "#if TARGET_OS_MACCATALYST",

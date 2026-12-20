@@ -16,6 +16,11 @@ name = "LeanNative"
 [[lean_lib]]
 name = "LeanNativeShell"
 
+# Native ARM64 Objective-C bindings and pure-Lean shell/bridge adapters compiled via `lean-silicon`
+# (not a default target: built on demand when `LEAN_SILICON` is set).
+[[lean_lib]]
+name = "LeanNativeObjC"
+
 [[lean_exe]]
 name = "leannative-shell"
 root = "LeanNativeShell.Main"

@@ -29,6 +29,7 @@ def Html.toWire {msg : Type} : Html msg → Wire
   | .share l t f => .share l t f
   | .link l u => .link l u
   | .page p => .page p
+  | .document d r _ => .document d r
   | .empty t i m cs => .empty t i m (cs.map toWire)
   | .disclosure t e _ cs => .disclosure t e (cs.map toWire)
   | .stepper l v lo hi _ d => .stepper l v lo hi d

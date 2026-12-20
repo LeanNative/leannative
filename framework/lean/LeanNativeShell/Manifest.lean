@@ -63,6 +63,14 @@ def TaskKind.mode : TaskKind → Option String
   | .processing => some "processing"
   | .continued => none
 
+/-- What the Mac app may do from inside its App Sandbox, which the Mac App Store and TestFlight ask of every app. Its
+files are then in a container of its own, and it opens no connection this does not give it. -/
+structure Sandbox where
+  /-- connections it makes (`com.apple.security.network.client`) -/
+  outgoing : Bool := true
+  /-- connections made to it (`com.apple.security.network.server`) -/
+  incoming : Bool := false
+
 /-- The app's UI-test target (Objective-C XCUITest), which alone compiles the framework's test kit. -/
 structure UITests where
   /-- its sources, relative to the app's `ios/` directory -/
@@ -113,6 +121,16 @@ structure Manifest where
   notice that carries `content-available` wakes the app. The App ID needs Push Notifications turned on at
   Apple, which automatic signing does not do. -/
   push : Bool := false
+  /-- An app that keeps working on a Mac with its window closed (`mac.*`): a menu bar icon, start at login, and one
+  window that closes and opens again. It puts the framework's AppKit bundle (framework/native/mac) into the Mac
+  build's PlugIns, and needs `mac := .catalyst`. -/
+  menuBar : Bool := false
+  /-- The Mac build's App Sandbox; none: it has none, and neither TestFlight nor the App Store takes it. An iOS app is
+  always in one, and none of this reaches it: the Mac build is signed with entitlements of its own
+  (`macEntitlementsPlist`). -/
+  macSandbox : Option Sandbox := none
+  /-- `LSApplicationCategoryType` (`public.app-category.…`), which App Store Connect asks of a Mac app -/
+  macCategory : Option String := none
   /-- iCloud containers for CloudKit (`com.apple.developer.icloud-container-identifiers`) -/
   iCloudContainers : List String := []
   /-- `keychain-access-groups`; none: the app's default group -/
@@ -122,6 +140,9 @@ structure Manifest where
   info : List (String × Json) := []
   /-- any other entitlements, over the generated ones -/
   entitlements : List (String × Json) := []
+  /-- the Mac build's own entitlements, over the ones it shares with iOS; `null` takes one away (a Mac runs no app
+  that claims, without Apple's signature, what only Apple's signature gives) -/
+  macEntitlements : List (String × Json) := []
   /-- any other build settings of the app target, over the generated ones -/
   settings : List (String × Json) := []
   /-- any other build settings of the UI-test target, over the generated ones -/
@@ -177,12 +198,14 @@ def Manifest.infoPlist (m : Manifest) : Json :=
     [("CFBundleDisplayName", Json.str m.displayName)] ++ version ++ [("UILaunchScreen", Json.mkObj [])] ++
     -- the shell's scene delegate (LeanNativeShell.h)
     [("UIApplicationSceneManifest", Json.mkObj [
-        ("UIApplicationSupportsMultipleScenes", false),
+        -- without it the system neither closes the app's window for it nor opens one
+        ("UIApplicationSupportsMultipleScenes", Json.bool m.menuBar),
         ("UISceneConfigurations", Json.mkObj [("UIWindowSceneSessionRoleApplication", Json.arr #[Json.mkObj [
             ("UISceneConfigurationName", "Default"), ("UISceneDelegateClassName", "LNSceneDelegate")]])])])] ++
     orientations ++ m.usage.map (fun (k, v) => (k, Json.str v)) ++ tasks ++
     -- the Swift the app means to have, for the checks that otherwise refuse any (check-no-swift, verify-app)
-    (if m.swiftSources.isEmpty then [] else [(swiftSourcesKey, strs m.swiftSources)])
+    (if m.swiftSources.isEmpty then [] else [(swiftSourcesKey, strs m.swiftSources)]) ++
+    (m.macCategory.toList.map fun c => ("LSApplicationCategoryType", Json.str c))
   deepMerge generated (Json.mkObj m.info)
 
 def Manifest.entitlementsPlist (m : Manifest) : Json :=
@@ -193,11 +216,44 @@ def Manifest.entitlementsPlist (m : Manifest) : Json :=
   let push := if m.push then [("aps-environment", Json.str "development")] else []
   deepMerge (Json.mkObj (icloud ++ keychain ++ push)) (Json.mkObj m.entitlements)
 
+/-- Apple's push entitlement: its name on iOS, and on a Mac. -/
+def apsKey : String := "aps-environment"
+def macApsKey : String := "com.apple.developer.aps-environment"
+
+/-- The Mac build's entitlements: the app's, push under the name it has on a Mac, the sandbox, and the manifest's own
+for the Mac over them. -/
+def Manifest.macEntitlementsPlist (m : Manifest) : Json :=
+  let shared := match m.entitlementsPlist with
+    | .obj o => o.toList.map fun (k, v) => (if k == apsKey then macApsKey else k, v)
+    | _ => []
+  let sandbox := match m.macSandbox with
+    | some s => [("com.apple.security.app-sandbox", Json.bool true)] ++
+        (if s.outgoing then [("com.apple.security.network.client", Json.bool true)] else []) ++
+        (if s.incoming then [("com.apple.security.network.server", Json.bool true)] else [])
+    | none => []
+  let all := deepMerge (Json.mkObj (shared ++ sandbox)) (Json.mkObj m.macEntitlements)
+  match all with
+  | .obj o => Json.mkObj (o.toList.filter (!·.2.isNull))
+  | j => j
+
+/-- The Mac build is signed with a file of its own only when it says something else than iOS's. -/
+def Manifest.ownMacEntitlements (m : Manifest) : Bool :=
+  (m.mac matches .catalyst) && m.macEntitlementsPlist != m.entitlementsPlist
+
+/-- The Mac build's entitlements file, in the build directory. XcodeGen writes one file for a target, iOS's, so
+`Manifest.main` writes this one. -/
+def Manifest.macEntitlementsFile (m : Manifest) : String := s!"{m.name}-mac.entitlements"
+
 /-- Ad-hoc signed in the simulator: an unsigned app has no Keychain entitlement (errSecMissingEntitlement);
 and arm64 only there, as Lean's retargeted libraries are. -/
 def simulatorSettings : List (String × Json) :=
   [("CODE_SIGN_IDENTITY[sdk=iphonesimulator*]", "-"), ("CODE_SIGNING_REQUIRED[sdk=iphonesimulator*]", "NO"),
    ("EXCLUDED_ARCHS[sdk=iphonesimulator*]", "x86_64")]
+
+/-- The hardened runtime, for a Mac app signed by a team that is to be shipped. Not ad hoc: that runtime loads only a
+bundle of the app's own team, and an ad-hoc signature has none, so the menu bar's bundle would be refused. -/
+def hardened (m : Manifest) : List (String × Json) :=
+  if m.macSandbox.isSome && m.team.isSome then [("ENABLE_HARDENED_RUNTIME[sdk=macosx*]", yes true)] else []
 
 def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
   let mac : List (String × Json) := match m.mac with
@@ -205,14 +261,19 @@ def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
     | .designedForiPad => [("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes true)]
     | .catalyst => [("SUPPORTS_MACCATALYST", yes true), ("DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER", yes false),
                     ("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD", yes false)] ++
-                   (if m.team.isNone then [("CODE_SIGN_IDENTITY[sdk=macosx*]", Json.str "-")] else [])
+                   (if m.team.isNone then [("CODE_SIGN_IDENTITY[sdk=macosx*]", Json.str "-")] else []) ++
+                   hardened m ++
+                   (if m.ownMacEntitlements then [("CODE_SIGN_ENTITLEMENTS[sdk=macosx*]", Json.str s!"{p.build}/{m.macEntitlementsFile}")] else [])
   let team := match m.team with
     | some t => [("DEVELOPMENT_TEAM", Json.str t), ("CODE_SIGN_STYLE", "Automatic")]
     | none => []
   let version := match m.version with
     | .settings marketing current => [("MARKETING_VERSION", Json.str marketing), ("CURRENT_PROJECT_VERSION", Json.str current)]
     | .fixed _ _ => []
-  let icon := if m.icon.isSome then [("ASSETCATALOG_COMPILER_APPICON_NAME", Json.str "AppIcon")] else []
+  let icon := if m.icon.isSome then [("ASSETCATALOG_COMPILER_APPICON_NAME", Json.str "AppIcon"),
+    -- Xcode's constants for the catalog's names, which nothing here uses: in an app with a Swift source they are a
+    -- Swift file of Xcode's own, compiled and not declared (check-no-swift)
+    ("ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS", yes false)] else []
   let entitlements := if m.entitlementsPlist == Json.mkObj [] then []
     else [("CODE_SIGN_ENTITLEMENTS", Json.str s!"{p.build}/{m.name}.entitlements")]
   let ldflags :=
@@ -261,9 +322,31 @@ def Manifest.project (m : Manifest) (p : Paths) : Json :=
     ([("type", "application"), ("platform", "iOS"), ("sources", Json.arr sources.toArray),
      ("info", Json.mkObj [("path", Json.str s!"{p.build}/Info.plist"), ("properties", m.infoPlist)]),
      ("settings", Json.mkObj [("base", m.appSettings p)])] : List (String × Json)) ++
+    (if m.menuBar then
+      -- XcodeGen's `macOS` filter of an iOS target is its Mac Catalyst build
+      [("dependencies", Json.arr #[Json.mkObj [("target", "LNMenuBar"), ("platformFilter", "macOS"), ("embed", true), ("link", false),
+        ("codeSign", true), ("copy", Json.mkObj [("destination", "plugins")])]])] else []) ++
     (if entitlements == Json.mkObj [] then [] else
       [("entitlements", Json.mkObj [("path", Json.str s!"{p.build}/{m.name}.entitlements"), ("properties", entitlements)])])
-  let targets := [(m.name, app)] ++ tests.toList.map fun (n, t) => (n, m.testTarget p t)
+  let team : List (String × Json) := match m.team with
+    | some t => [("DEVELOPMENT_TEAM", Json.str t), ("CODE_SIGN_STYLE", "Automatic")]
+    | none => [("CODE_SIGN_IDENTITY", Json.str "-")]
+  -- the bundle's version is the app's
+  let (short, build) : Json × Json := match m.version with
+    | .fixed short build => (short, build)
+    | .settings _ _ => ("$(MARKETING_VERSION)", "$(CURRENT_PROJECT_VERSION)")
+  let version : List (String × Json) := match m.version with
+    | .fixed _ _ => []
+    | .settings marketing current => [("MARKETING_VERSION", marketing), ("CURRENT_PROJECT_VERSION", current)]
+  let menuBar := if !m.menuBar then [] else [("LNMenuBar", Json.mkObj [
+    ("type", "bundle"), ("platform", "macOS"), ("deploymentTarget", "14.0"),
+    ("sources", Json.arr #[Json.mkObj [("path", Json.str s!"{p.native}/mac"), ("name", "LNMenuBar")]]),
+    ("info", Json.mkObj [("path", Json.str s!"{p.build}/LNMenuBar-Info.plist"), ("properties", Json.mkObj [("NSPrincipalClass", "LNMenuBar"),
+      -- XcodeGen names no executable in a bundle's Info.plist, and who checks an app for a release looks there
+      ("CFBundleExecutable", "$(EXECUTABLE_NAME)"), ("CFBundleShortVersionString", short), ("CFBundleVersion", build)])]),
+    ("settings", Json.mkObj [("base", Json.mkObj ([("PRODUCT_BUNDLE_IDENTIFIER", Json.str (m.bundleId ++ ".menubar")), ("PRODUCT_NAME", "LNMenuBar"),
+      ("SKIP_INSTALL", yes true), ("GENERATE_INFOPLIST_FILE", yes false)] ++ team ++ version ++ hardened m))])])]
+  let targets := [(m.name, app)] ++ menuBar ++ tests.toList.map fun (n, t) => (n, m.testTarget p t)
   let scheme := Json.mkObj <|
     [("build", Json.mkObj [("targets", Json.mkObj <|
         [(m.name, Json.str "all")] ++ tests.toList.map fun (n, _) => (n, strs ["test"]))])] ++
@@ -324,7 +407,10 @@ def requirements : List (String × (Json → Json → List String)) := [
     (if nonEmptyStr ent "aps-environment" || nonEmptyStr ent "com.apple.developer.aps-environment" then []
      else ["uses push.*, but the entitlements have no aps-environment (push := true)"]) ++
     (if (strList info "UIBackgroundModes").contains "remote-notification" then []
-     else ["uses push.*, but Info.plist's UIBackgroundModes has no remote-notification (push := true)"]))]
+     else ["uses push.*, but Info.plist's UIBackgroundModes has no remote-notification (push := true)"])),
+  ("mac", fun info _ =>
+    if ((info.getObjValD "UIApplicationSceneManifest").getObjValAs? Bool "UIApplicationSupportsMultipleScenes").toOption == some true then []
+    else ["uses mac.*, but the app has no menu bar bundle and cannot open its window again (menuBar := true)"])]
 
 /-- `ble.connect` and `ble.*` are both family `ble`. -/
 def family (use : String) : String := (use.splitOn ".").headD use
@@ -333,6 +419,17 @@ def family (use : String) : String := (use.splitOn ".").headD use
 def known (use : String) : Bool :=
   if use.endsWith ".*" then capabilities.any (family ·.name == family use)
   else capabilities.any (·.name == use)
+
+/-- What a capability needs of the Mac build's sandbox, when it has one: the sandbox refuses it at run time, with an
+error that does not say so. -/
+def sandboxProblems (families : List String) (mac : Json) : List String :=
+  let has (k : String) : Bool := (mac.getObjValAs? Bool k).toOption == some true
+  if !has "com.apple.security.app-sandbox" then [] else
+  (["http", "cloudkit"].filter families.contains).flatMap (fun f =>
+    if has "com.apple.security.network.client" then [] else
+    [s!"uses {f}.*, but the Mac's sandbox lets nothing out: com.apple.security.network.client (macSandbox's outgoing)"]) ++
+  (if families.contains "ble" && !has "com.apple.security.device.bluetooth"
+    then ["uses ble.*, but the Mac's sandbox has no com.apple.security.device.bluetooth (macEntitlements)"] else [])
 
 def Manifest.problems (m : Manifest) : List String :=
   let ident (s : String) := !s.isEmpty && s.all fun c => c.isAlphanum || c == '_' || c == '-'
@@ -344,6 +441,12 @@ def Manifest.problems (m : Manifest) : List String :=
   (m.uses.filter (!known ·) |>.map fun u => s!"uses {u}: the shell has no such capability (LeanNativeShell.capabilities)") ++
   (m.unlisted.filter (!known ·) |>.map fun u => s!"unlisted {u}: the shell has no such capability (LeanNativeShell.capabilities)") ++
   (m.backgroundTasks.filter (·.1.isEmpty) |>.map fun _ => "backgroundTasks: an empty identifier") ++
+  (if m.menuBar && !(m.mac matches .catalyst) then ["menuBar: only a Mac Catalyst app has one (mac := .catalyst)"] else []) ++
+  (if m.macSandbox.isSome && !(m.mac matches .catalyst) then ["macSandbox: only a Mac Catalyst app has one (mac := .catalyst)"] else []) ++
+  (match m.macCategory with
+    | some c => if c.startsWith "public.app-category." then [] else [s!"macCategory {repr c}: one of Apple's, public.app-category.…"]
+    | none => []) ++
+  sandboxProblems families m.macEntitlementsPlist ++
   -- Swift is declared, a file at a time: a directory or a `.swift` among the other sources would be Swift
   -- the checks were not told of
   (m.nativeSources.filter (·.endsWith ".swift") |>.map fun s =>
@@ -454,6 +557,26 @@ partial def render (indent : String := "") : Json → String
     "[\n" ++ ",\n".intercalate (a.toList.map fun v => inner ++ render inner v) ++ "\n" ++ indent ++ "]"
   | j => j.compress
 
+/-- JSON as a property list's XML: strings, booleans, whole numbers, arrays and dictionaries, which is what an
+entitlement is. -/
+partial def plistValue (indent : String) : Json → Except String String
+  | .str s => .ok s!"{indent}<string>{escape s}</string>"
+  | .bool b => .ok s!"{indent}<{if b then "true" else "false"}/>"
+  | .num n => if n.exponent == 0 then .ok s!"{indent}<integer>{n.mantissa}</integer>" else .error s!"{n} is not a whole number"
+  | .null => .error "a property list has no null"
+  | .arr a => do
+    let inner ← a.toList.mapM (plistValue (indent ++ "  "))
+    return "\n".intercalate ([indent ++ "<array>"] ++ inner ++ [indent ++ "</array>"])
+  | .obj o => do
+    let inner ← o.toList.mapM fun (k, v) => do return s!"{indent}  <key>{escape k}</key>\n{← plistValue (indent ++ "  ") v}"
+    return "\n".intercalate ([indent ++ "<dict>"] ++ inner ++ [indent ++ "</dict>"])
+where
+  escape (s : String) : String := ((s.replace "&" "&amp;").replace "<" "&lt;").replace ">" "&gt;"
+
+def plist (j : Json) : Except String String := do
+  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n" ++
+    "<plist version=\"1.0\">\n" ++ (← plistValue "" j) ++ "\n</plist>\n"
+
 /-- The spec as XcodeGen reads it (JSON), or the manifest's problems. -/
 def Manifest.generate (m : Manifest) (p : Paths) : Except (List String) String :=
   match m.problems with
@@ -494,9 +617,16 @@ def Manifest.main (m : Manifest) (args : List String) : IO UInt32 := do
       if !ps.isEmpty then return 1
       for u in m.unusedUses calls do
         IO.eprintln s!"{m.name} manifest: warning: uses lists {u}, but the app's C names no such capability"
-    if let some dir := (System.FilePath.mk out).parent then IO.FS.createDirAll dir
-    let old ← (try IO.FS.readFile out catch _ => pure "")
-    if old != text then IO.FS.writeFile out text
+    let dir := (System.FilePath.mk out).parent.getD "."
+    IO.FS.createDirAll dir
+    let put (path : System.FilePath) (text : String) : IO Unit := do
+      let old ← (try IO.FS.readFile path catch _ => pure "")
+      if old != text then IO.FS.writeFile path text
+    put out text
+    if m.ownMacEntitlements then
+      match plist m.macEntitlementsPlist with
+      | .ok text => put (dir / m.macEntitlementsFile) text
+      | .error e => IO.eprintln s!"{m.name} manifest: the Mac's entitlements: {e}"; return 1
     -- leannative-shell printed every capability into native-shell/ beside the spec (or under --build); strip
     -- LNCapabilities.m to only `uses` ++ `unlisted` (none at all when both are empty) so pure-UI apps do not
     -- link unused system frameworks.

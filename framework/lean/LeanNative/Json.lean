@@ -67,6 +67,8 @@ def InputKind.str : InputKind → String
   | .multiline => "multiline"
   | .number => "number"
   | .decimal => "decimal"
+  | .email => "email"
+  | .letter => "letter"
 
 def strs (xs : List String) : Json := Json.arr (xs.map Json.str).toArray
 
@@ -123,6 +125,7 @@ partial def Wire.toJson : Wire → Json
   | .share l t f => Json.mkObj [("t", Json.str "share"), ("label", Json.str l), ("text", Json.str t), ("file", Json.bool f)]
   | .link l u => Json.mkObj [("t", Json.str "link"), ("label", Json.str l), ("url", Json.str u)]
   | .page p => Json.mkObj [("t", Json.str "page"), ("path", Json.str p)]
+  | .document d r => Json.mkObj [("t", Json.str "document"), ("doc", Json.str d), ("remote", Json.bool r)]
   | .empty t i m cs =>
     Json.mkObj [("t", Json.str "empty"), ("title", Json.str t), ("icon", Json.str i), ("message", Json.str m),
                 ("c", Json.arr (cs.map Wire.toJson).toArray)]

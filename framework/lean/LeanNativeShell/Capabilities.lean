@@ -1,7 +1,10 @@
+import LeanNativeShell.Pick
+import LeanNativeShell.Calendar
 import LeanNativeShell.ObjC
 import LeanNativeShell.BackgroundTasks
 import LeanNativeShell.CloudKit
 import LeanNativeShell.Push
+import LeanNativeShell.Mac
 
 /-! # LeanNativeShell.Capabilities: `LNCapabilities.m`
 
@@ -217,9 +220,11 @@ def capabilities : List Capability :=
       .l "id accessible = attributes[(__bridge id)kSecAttrAccessible];",
       .l "answer(@{@\"status\": @(status), @\"accessible\": [accessible isKindOfClass:NSString.class] ? (names[accessible] ?: accessible) : NSNull.null,",
       .l "         @\"userPresence\": @((BOOL)[self marked:attributes]), @\"synchronizable\": @((BOOL)[attributes[(__bridge id)kSecAttrSynchronizable] boolValue])});"] },
-  { name := "timezone", args := "`at`?", result := "`{\"id\":…,\"offset\":…}` the device's time zone: its identifier (`Europe/Paris`) and its seconds east of UTC, now or at `at` (Unix seconds), so an app can say a time as the person's clock does",
+  { name := "timezone", args := "`at`?, `zone`?", result := "`{\"id\":…,\"offset\":…}` the device's time zone: its identifier (`Europe/Paris`) and its seconds east of UTC, now or at `at` (Unix seconds), so an app can say a time as the person's clock does. With `zone`, that one instead, by its identifier; `{\"error\":\"unknown\"}` when the device does not know it",
     body := [
-      .l "NSTimeZone *zone = NSTimeZone.localTimeZone;",
+      .l "NSString *name = LNArgString(args, @\"zone\");",
+      .l "NSTimeZone *zone = name ? [NSTimeZone timeZoneWithName:name] : NSTimeZone.localTimeZone;",
+      .l "if (!zone) { answer(@{@\"error\": @\"unknown\"}); return; }",
       .l "id at = args[@\"at\"];",
       .l "NSDate *when = [at isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[at doubleValue]] : [NSDate date];",
       .l "answer(@{@\"id\": zone.name ?: @\"\", @\"offset\": @([zone secondsFromGMTForDate:when])});"] },
@@ -290,6 +295,49 @@ def capabilities : List Capability :=
   { name := "clipboard.get", args := "—", result := "`{\"text\":…}`",
     body := [
       .l "answer(@{@\"text\": UIPasteboard.generalPasteboard.string ?: NSNull.null});"] },
+  { name := "document.put", args := "`doc`, `html`, `parts`? (`[{\"cid\",\"type\",\"hex\"}]`)",
+    result := "`{\"ok\":…}`: keeps the HTML, and the images it may show as `cid:…`, under the name `doc` for the node `document`, in memory only and until `document.drop`; another of the same name replaces it for the views made afterwards. `ok` is false for a name or HTML that is missing, or a part that is no image",
+    body := [
+      .l "NSString *doc = LNArgString(args, @\"doc\"), *html = LNArgString(args, @\"html\");",
+      .l "id given = args[@\"parts\"];",
+      .l "NSMutableDictionary *parts = [NSMutableDictionary dictionary];",
+      .l "BOOL good = doc.length > 0 && html != nil;",
+      b "for (id p in [given isKindOfClass:NSArray.class] ? given : @[]) {" [
+          .l "NSDictionary *part = [p isKindOfClass:NSDictionary.class] ? p : @{};",
+          .l "NSString *cid = LNArgString(part, @\"cid\"), *type = LNArgString(part, @\"type\").lowercaseString;",
+          .l "NSData *data = LNDataOf(LNArgString(part, @\"hex\") ?: @\"-\");",
+          .l "// an image and nothing else: an HTML or SVG part would be a page of its own",
+          .l "BOOL image = [type hasPrefix:@\"image/\"] && ![type hasPrefix:@\"image/svg\"];",
+          .l "if (!cid || !data || !image) { good = NO; continue; }",
+          .l "parts[cid] = @{@\"type\": type, @\"data\": data};"],
+      .l "if (good) LNDocuments.all[doc] = @{@\"html\": html, @\"parts\": parts};",
+      .l "answer(@{@\"ok\": @(good)});"] },
+  { name := "document.drop", args := "`doc`", result := "`{\"ok\":true}`: forgets it; a view that shows it goes on showing it",
+    body := [
+      .l "NSString *doc = LNArgString(args, @\"doc\");",
+      .l "if (doc) [LNDocuments.all removeObjectForKey:doc];",
+      .l "answer(@{@\"ok\": @YES});"] },
+  { name := "mac.menu", args := "`symbol`, `label`, `items`: `[{\"id\",\"title\",\"enabled\"?,\"checked\"?}]`", result := "`{\"ok\":true}`: the app's icon in the menu bar with this menu, made or changed; an item without an `id` is a line. A choice is the system event `{\"menu\":id}`. Like every `mac.*`, `unsupported` but under Mac Catalyst",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.window", args := "`shown`", result := "`{\"ok\":true}`: opens the app's one window and brings it to the front, or closes it; the app goes on without one",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.dock", args := "`always`", result := "`{\"ok\":true}`: whether the app is in the Dock always, or only while it has a window",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.login", args := "`enable`?", result := "`{\"ok\",\"status\":\"enabled\"|\"notRegistered\"|\"requiresApproval\"|\"notFound\",\"started\"}`: starts the app at login, or no longer, or only says; `status` is the system's, `started` whether the login opened the app this time",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.quit", args := "—", result := "ends the app",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "mac.state", args := "—", result := "`{\"ok\",\"icon\",\"items\",\"dock\",\"windows\"}`: what there is, for a test; in a Debug build also `words`, the texts in the window, and `press`, an item's `id`, chooses it as a click would",
+    body := [.l "[LNMac.shared run:name args:args answer:answer];"] },
+  { name := "pick.files", args := "`most`? (0: as many as the person likes)",
+    result := "`{\"files\":[{\"path\",\"name\",\"type\",\"bytes\"}],\"failed\":n}`: the files the person chose in the system's sheet, each copied into a folder of its own in the app's temporary folder; none when they closed it. `failed` counts those that could not be read. `{\"error\":\"busy\"}` while a sheet is open. No permission is asked, and the app sees nothing but what was chosen. In a Debug build started with `LEANNATIVE_PICK`, that file and no sheet",
+    body := [.l "[LNPick.shared files:args answer:answer];"] },
+  { name := "pick.photos", args := "`most`? (0: as many as the person likes), `largest`? (pixels of the longer side)",
+    result := "as `pick.files`, from the person's pictures. With `largest`, each is a JPEG of at most that size that says nothing of where or when it was taken",
+    body := [.l "[LNPick.shared photos:args answer:answer];"] },
+  { name := "calendar.add", args := "`title`, `start`, `end` (Unix seconds), `allDay`?, `zone`?, `place`?, `notes`?, `url`?, `rule`? (an RRULE's value, RFC 5545)",
+    result := "`{\"saved\":bool}`: the system's own event editor with this in it, for the person to look at, change and save in a calendar of theirs, or to close. The app sees no calendar and asks for no permission. A `rule` it cannot say (more than a frequency, an interval, days, and an end) is left out, and then `{\"saved\",\"ruleLeftOut\":true}`",
+    body := [.l "[LNCalendar.shared add:args answer:answer];"] },
   { name := "documents", args := "—", result := "`{\"path\":…}` the app's Documents directory",
     body := [
       .l "NSURL *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;",
@@ -466,6 +514,14 @@ def capsBefore : List Stmt := [
     .pp "#import <BackgroundTasks/BackgroundTasks.h>",
     .pp "#import <CloudKit/CloudKit.h>",
     .pp "#import <UserNotifications/UserNotifications.h>",
+    .pp "#if TARGET_OS_MACCATALYST // ServiceManagement",
+    .pp "#import <ServiceManagement/ServiceManagement.h>",
+    .pp "#endif // ServiceManagement",
+    .pp "#import <PhotosUI/PhotosUI.h> // pick",
+    .pp "#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h> // pick",
+    .pp "#import <ImageIO/ImageIO.h> // pick",
+    .pp "#import <EventKit/EventKit.h> // calendar",
+    .pp "#import <EventKitUI/EventKitUI.h> // calendar",
     .pp "#import <mach-o/dyld.h>",
     .pp "#import <mach-o/getsect.h>",
     .pp "#import <mach-o/loader.h>",
@@ -1232,13 +1288,16 @@ def capsFileFor (uses : Option (List String)) : List Stmt :=
   let webauth := chosen.any (·.name == "webauth")
   let ble := has "ble"
   let push := has "push"
+  let mac := has "mac"
+  let pick := has "pick"
+  let calendar := has "calendar"
   let imports := (capsBefore.take capsImports).filter fun
     | .pp t => (auth || keychain || !t.contains "LocalAuthentication") && (ble || !t.contains "CoreBluetooth")
-        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications")
+        && (webauth || !t.contains "AuthenticationServices") && (push || !t.contains "UserNotifications") && (mac || !t.contains "ServiceManagement") && (pick || !t.endsWith "// pick") && (calendar || !t.endsWith "// calendar")
     | _ => true
   imports ++ argHelpers ++ (if ble then bluetoothClass ++ [.blank] else []) ++ (if webauth then webAuthClass ++ [.blank] else []) ++
   backgroundTasksClass ++ [.blank] ++
-  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
+  cloudKitClass ++ [.blank] ++ (if push then pushClass ++ [.blank] else []) ++ (if mac then macClass ++ [.blank] else []) ++ (if pick then pickClass ++ [.blank] else []) ++ (if calendar then calendarClass ++ [.blank] else []) ++ (if auth then authErrorName else []) ++ capsBefore.drop capsImports ++
   (if auth || keychain then keptContexts else []) ++ (if keychain then keychainAccess else []) ++
   [ b "- (void)run:(NSString *)name args:(NSDictionary *)args answer:(void (^)(NSDictionary *))answer {"
       [ ifChain "" (chosen.map (fun c => (s!"[name isEqualToString:{lit c.name}]", c.body)) ++ [("", unknownCapability)]) ] ] ++

@@ -34,3 +34,19 @@ A person opens and closes the sheet, pulls it down to close it, answers the aler
 ### Visual Checkpoints
 
 - `journey-widgets` — The Widgets tab shows 'Fee priority' and 'Copies'
+
+## 3. A hostile letter: formatted, reaching nobody, its pictures only when asked for
+
+A person opens a letter that tries every way HTML has to reach the network. It shows formatted and whole and nothing is asked for; a tapped link only says where it goes; and 'Show images' fetches its images and nothing else.
+
+### Steps
+
+- ✓ 'Letter' shows 'Formatted words.' down to 'The last line.', and 'Under the letter.' after it
+- ✓ Ten seconds later it has still asked for nothing: 'Requests: none'
+- ✓ Tapping 'Open the offer' says where it goes, 'link?who=me', and opens nothing: 'Requests: none'
+- ✓ 'Show images' fetches its images, 'img-plain' among them, and images alone
+
+### Visual Checkpoints
+
+- `journey-letter` — The letter reads 'Formatted words.' under 'Requests: none'
+- `journey-letter-images` — The requests name 'img-plain'

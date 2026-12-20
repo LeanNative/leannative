@@ -153,6 +153,7 @@ def main : IO UInt32 := do
     (toJson ["UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft"]))
   check "team, signed automatically" (is p (set ++ ["DEVELOPMENT_TEAM"]) "TEAM123" && is p (set ++ ["CODE_SIGN_STYLE"]) "Automatic")
   check "the icon" (is p (set ++ ["ASSETCATALOG_COMPILER_APPICON_NAME"]) "AppIcon")
+  check "the icon's catalog makes no source of Xcode's own" (is p (set ++ ["ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS"]) "NO")
   check "Mac Catalyst, both targets" (is p (set ++ ["SUPPORTS_MACCATALYST"]) "YES"
     && is p ["targets", "AppUITests", "settings", "base", "SUPPORTS_MACCATALYST"] "YES")
   check "entitlements: iCloud and keychain groups" (is p (app ++ ["entitlements", "properties", "com.apple.developer.icloud-services"]) (toJson ["CloudKit"])
@@ -204,6 +205,56 @@ def main : IO UInt32 := do
   let plain := caps (some ["http.request", "open"])
   check "neither auth nor keychain: no LocalAuthentication, and none of its contexts" (!plain.contains "LocalAuthentication"
     && !plain.contains "LAContext" && !plain.contains "kSecUseAuthenticationContext")
+  -- an app that uses no capability: every name is an unknown one, and each brace that closes was opened
+  let none' := caps (some [])
+  check "no capability: no row, and its braces balance" (!none'.contains "isEqualToString:@\"open\"" && !none'.contains "} else {\n        answer"
+    && (none'.splitOn "{").length == (none'.splitOn "}").length)
+  -- an app that keeps working with its window closed: the AppKit bundle, two scenes allowed, and the shell's part
+  let bar : Manifest := { base with mac := .catalyst, menuBar := true, uses := ["mac.*"] }
+  let bp := bar.project paths
+  check "menuBar: the bundle is a Mac target of its own, in the app's PlugIns and only in its Mac build" (
+    is bp ["targets", "LNMenuBar", "platform"] "macOS"
+    && (at? bp ["targets", "App", "dependencies"]).map (·.compress) == some "[{\"codeSign\":true,\"copy\":{\"destination\":\"plugins\"},\"embed\":true,\"link\":false,\"platformFilter\":\"macOS\",\"target\":\"LNMenuBar\"}]")
+  check "menuBar: the bundle names its executable, and has the app's version" (
+    let of (m : Manifest) (k : String) : Option Json := at? (m.project paths) ["targets", "LNMenuBar", "info", "properties", k]
+    of bar "CFBundleExecutable" == some "$(EXECUTABLE_NAME)" && of bar "CFBundleVersion" == some "1"
+    && of { bar with version := .settings "1.2.3" "45" } "CFBundleShortVersionString" == some "$(MARKETING_VERSION)"
+    && is ({ bar with version := .settings "1.2.3" "45" }.project paths) ["targets", "LNMenuBar", "settings", "base", "CURRENT_PROJECT_VERSION"] "45")
+  check "menuBar: the window can be closed and opened" (is bp ["targets", "App", "info", "properties", "UIApplicationSceneManifest", "UIApplicationSupportsMultipleScenes"] (toJson true))
+  check "no menuBar: no such target, and one scene" (at? (base.project paths) ["targets", "LNMenuBar"] == none
+    && is (base.project paths) ["targets", "App", "info", "properties", "UIApplicationSceneManifest", "UIApplicationSupportsMultipleScenes"] (toJson false))
+  refused "mac.* without menuBar" { base with mac := .catalyst, uses := ["mac.*"] } "menuBar := true"
+  refused "menuBar in an app with no Mac build" { base with menuBar := true } "mac := .catalyst"
+  check "mac.*: LNMac and ServiceManagement only in an app that uses it" ((caps (some ["mac.*"])).contains "SMAppService"
+    && !(caps (some ["open"])).contains "LNMac" && !(caps (some ["open"])).contains "ServiceManagement")
+  -- the Mac build's own entitlements: the sandbox and Apple's push under its Mac name, and nothing of either on iOS
+  let mac : Manifest := { base with mac := .catalyst, macSandbox := some {}, push := true, uses := ["push.*", "http.*"],
+                                    team := some "TEAM123", macCategory := some "public.app-category.productivity" }
+  let mp := mac.project paths
+  check "macSandbox: the Mac's entitlements" (mac.macEntitlementsPlist == Json.mkObj [("com.apple.security.app-sandbox", true),
+    ("com.apple.security.network.client", true), ("com.apple.developer.aps-environment", "development")]) mac.macEntitlementsPlist.compress
+  check "macSandbox: none of it on iOS" (is mp (app ++ ["entitlements", "properties"]) (Json.mkObj [("aps-environment", "development")])
+    && is mp (set ++ ["CODE_SIGN_ENTITLEMENTS"]) "build/App.entitlements" && is mp (set ++ ["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]) "build/App-mac.entitlements")
+  check "macSandbox: the hardened runtime, with a team" (is mp (set ++ ["ENABLE_HARDENED_RUNTIME[sdk=macosx*]"]) "YES"
+    && at? ({ mac with team := none }.project paths) (set ++ ["ENABLE_HARDENED_RUNTIME[sdk=macosx*]"]) == none)
+  check "macCategory: in Info.plist" (is mp (app ++ ["info", "properties", "LSApplicationCategoryType"]) "public.app-category.productivity")
+  check "no macSandbox: no file and no setting of the Mac's own" (
+    let p := { base with mac := .catalyst, keychainGroups := ["g"] }.project paths
+    at? p (set ++ ["CODE_SIGN_ENTITLEMENTS[sdk=macosx*]"]) == none && at? p (set ++ ["ENABLE_HARDENED_RUNTIME[sdk=macosx*]"]) == none
+    && at? p (app ++ ["info", "properties", "LSApplicationCategoryType"]) == none)
+  check "macSandbox: connections to the app, only when asked for" (
+    { mac with macSandbox := some { incoming := true } }.macEntitlementsPlist.getObjVal? "com.apple.security.network.server" |>.toOption |>.isSome)
+  check "macEntitlements: null takes one away" (
+    { mac with macEntitlements := [("com.apple.developer.aps-environment", .null)] }.macEntitlementsPlist ==
+      Json.mkObj [("com.apple.security.app-sandbox", true), ("com.apple.security.network.client", true)])
+  accepted "a Mac app with all of it" mac
+  refused "macSandbox in an app with no Mac build" { mac with mac := .none } "mac := .catalyst"
+  refused "http.* in a sandbox that lets nothing out" { mac with macSandbox := some { outgoing := false } } "com.apple.security.network.client"
+  refused "ble.* in a sandbox without Bluetooth" { mac with uses := ["ble.*"], usage := [("NSBluetoothAlwaysUsageDescription", "Talks.")] } "com.apple.security.device.bluetooth"
+  refused "a category that is none of Apple's" { mac with macCategory := some "productivity" } "public.app-category."
+  check "plist: escaped, nested, whole numbers" ((plist (Json.mkObj [("a", Json.arr #["x<&>y", true, (3 : Nat)])])).toOption.any
+    (·.contains "<dict>\n  <key>a</key>\n  <array>\n    <string>x&lt;&amp;&gt;y</string>\n    <true/>\n    <integer>3</integer>\n  </array>\n</dict>"))
+  check "plist: null refused" ((plist (Json.mkObj [("a", .null)])) matches .error _)
   -- an item behind the person's presence: the access control and its marker, made by `add` and `protect`
   let between (text first last : String) : String := (((text.splitOn first).getD 1 "").splitOn last).headD ""
   let row (name : String) : String := between http s!"[name isEqualToString:@\"{name}\"]" "} else if"
