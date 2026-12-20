@@ -224,6 +224,37 @@
     XCTAssertEqualObjects(LNText(count), @"Count: 3");
 }
 
+/// Keys typed with shift on a hardware keyboard: `Html.key "#"` is what types # (Shift-3 on the simulator's US
+/// keyboard), however it is sent; `Html.key "G"` is Shift-G, and plain G is `Html.key "g"`, another key. A
+/// number without shift is neither.
+- (void)testShiftedKeysMatchTheirNodes {
+    if (!LNWait(self.app, @"keyed")) return;
+    XCUIElement *keyed = LNElement(self.app, @"keyed");
+    XCTAssertEqualObjects(LNText(keyed), @"Keys: none yet");
+    // the main menu, whose commands the keys are, is built a moment after the first screen (see
+    // testKeysDoWhatTheirNodesDo): the first key is pressed again until it is taken
+    for (int press = 0; press < 4 && ![LNText(keyed) isEqualToString:@"Keys: #"]; press++) {
+        LNPressKey(self.app, @"#", 0);
+        LNPoll(3, 0.1, ^BOOL{ return ![LNText(keyed) isEqualToString:@"Keys: none yet"]; });
+    }
+    XCTAssertEqualObjects(LNText(keyed), @"Keys: #", @"after # (typed as Shift-3)");
+    // each press, and what the row reads after it
+    NSArray<NSArray *> *presses = @[
+        @[@"3", @(XCUIKeyModifierShift), @"Keys: # #"],          // Shift-3 itself
+        @[@"G", @(XCUIKeyModifierNone), @"Keys: # # G"],         // a capital (sent as Shift-G)
+        @[@"g", @(XCUIKeyModifierShift), @"Keys: # # G G"],      // Shift-G itself
+        @[@"g", @(XCUIKeyModifierNone), @"Keys: # # G G g"],     // G alone: g's key, not G's
+    ];
+    for (NSArray *p in presses) {
+        LNPressKey(self.app, p[0], [p[1] unsignedIntegerValue]);
+        XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(keyed) isEqualToString:p[2]]; }),
+                      @"after %@%@: %@, not %@", [p[1] unsignedIntegerValue] ? @"shift-" : @"", p[0], LNText(keyed), p[2]);
+    }
+    // 3 without shift is no node's key
+    LNPressKey(self.app, @"3", XCUIKeyModifierNone);
+    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(keyed) isEqualToString:@"Keys: # # G G g"]; }), @"3 alone was a key: %@", LNText(keyed));
+}
+
 /// A text that can be selected (`decor.selectable`): a double click picks a word, the system's own menu on it
 /// copies it, and a key with no command is still the app's while that text has the keyboard (nothing is typed
 /// in it). The text reads as it did when it was a label.

@@ -73,6 +73,8 @@ structure Model where
   bleService : Option String := none
   /-- in the background since the last time the app was active -/
   away : Bool := false
+  /-- the keys typed with shift (and plain g) pressed so far, newest first -/
+  keyed : List String := []
   deriving Inhabited
 
 inductive Host where
@@ -106,6 +108,7 @@ inductive Host where
 
 inductive Msg where
   | inc
+  | keyed (key : String)
   | startTicks
   | authenticate
   | echo
@@ -202,6 +205,7 @@ def note (m : Model) (s : String) : Model := { m with log := (s :: m.log).take 1
 
 def update : Msg → Model → Model
   | .inc, m => { m with count := m.count + 1 }
+  | .keyed k, m => { m with keyed := k :: m.keyed }
   | .startTicks, m => { m with ticking := true }
   | .authenticate, m => note m "asking for Face ID or the passcode…"
   | .echo, m => note m "sending ping over TCP…"
@@ -278,6 +282,12 @@ def demoView (m : Model) : Html Msg :=
         , .row [ .identified "pasted" (Html.tone .secondary (.text (if m.pasted.isEmpty then "Nothing copied yet" else s!"Copied: {m.pasted}") .caption)), .spacer,
                  .identified "readClipboard" (.button "Read clipboard" .plain (some .readClipboard)),
                  Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc))) ]
+        -- keys typed with shift: `#` is the key that types it (Shift-3 on a US keyboard), `G` is Shift-G, and
+        -- `g` alone is another key
+        , .row [ .identified "keyed" (.text (if m.keyed.isEmpty then "Keys: none yet" else "Keys: " ++ " ".intercalate m.keyed.reverse) .body), .spacer,
+                 Html.key "#" (.identified "hashKey" (.button "#" .plain (some (.keyed "#")))),
+                 Html.key "G" (.identified "capitalG" (.button "G" .plain (some (.keyed "G")))),
+                 Html.key "g" (.identified "smallG" (.button "g" .plain (some (.keyed "g")))) ]
         , Html.key "cmd+f" (.identified "name" (.input .plain "Name" "Who is asking" m.name Msg.name none))
         , .identified "greeting" (.text (if m.name.isEmpty then "Nobody yet" else s!"Hello, {m.name}") .body)
         , .row [.identified "faceID" (.button "Face ID" .plain (some .authenticate)), .button "TCP echo" .plain (some .echo)]

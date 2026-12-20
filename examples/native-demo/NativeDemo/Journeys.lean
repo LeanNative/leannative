@@ -59,6 +59,16 @@ def demo : Journey :=
       pressKey "down"
       see "Count: 14"
 
+    -- keys typed with shift: '#' is the key that types it (Shift-3 here), 'G' is Shift-G, and 'g' is another key
+    step "The keys '#' and 'G', typed with shift, are their buttons': 'Keys: #', then 'Keys: # G'; 'g' is another: 'Keys: # G g'" do
+      let keys := Find.text "^Keys: "
+      pressKey "#"
+      see keys is "Keys: #"
+      pressKey "G"
+      see keys is "Keys: # G"
+      pressKey "g"
+      see keys is "Keys: # G g"
+
     -- each refusal is waited out for the kit's time (20 s for a control to appear, 15 s for one to be enabled)
     step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do
       launch
