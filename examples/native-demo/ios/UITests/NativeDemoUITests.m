@@ -307,22 +307,33 @@
     XCTAssertEqualObjects(LNText(LNElement(self.app, @"count")), @"Count: 1");
 }
 
-/// Whether the whole of the element is seen: nothing over its middle (hittable), inside the window, and under no
-/// bar (a navigation bar, a toolbar, a tab bar).
-static BOOL NDInView(XCUIApplication *app, XCUIElement *element) {
-    if (!element.exists || !element.hittable) return NO;
-    CGRect frame = element.frame;
-    if (!CGRectContainsRect(app.windows.firstMatch.frame, frame)) return NO;
+/// What a list's rows are seen in: the window, less the bars over it (a navigation bar, a toolbar, a tab bar; not
+/// one as tall as the window, which iOS 26 reports for the containers of hidden ones). The bars stay put while
+/// a list scrolls, so they are read once.
+typedef struct { CGRect window; CGRect bars[16]; NSUInteger count; } NDView;
+
+static NDView NDViewOf(XCUIApplication *app) {
+    NDView v = {app.windows.firstMatch.frame, {}, 0};
     for (XCUIElementQuery *bars in @[app.navigationBars, app.toolbars, app.tabBars])
         for (XCUIElement *bar in bars.allElementsBoundByIndex)
-            if (bar.exists && CGRectIntersectsRect(CGRectInset(bar.frame, 0, 0.5), frame)) return NO;
+            if (v.count < 16 && bar.exists && bar.frame.size.height < v.window.size.height / 2) v.bars[v.count++] = bar.frame;
+    return v;
+}
+
+/// Whether the whole of `frame` is seen: inside the window less `bottom` points (the home indicator's room, where
+/// a list's last row is not taken to be in view), and under no bar.
+static BOOL NDSeen(NDView v, CGRect frame, CGFloat bottom) {
+    CGRect window = v.window;
+    window.size.height -= bottom;
+    if (CGRectIsEmpty(frame) || !CGRectContainsRect(window, frame)) return NO;
+    for (NSUInteger i = 0; i < v.count; i++) if (CGRectIntersectsRect(CGRectInset(v.bars[i], 0, 0.5), frame)) return NO;
     return YES;
 }
 
 /// A list's chosen row (`Html.chosen`) is scrolled into view when the app chooses another, by as little as it takes:
-/// not at all while the row chosen is in view, about a row when it is the next one below the fold, to the end of
-/// the list and back to its top. The item list's keys choose without a touch: ↓ and ↑ the next and the previous
-/// item, cmd-↓ and cmd-↑ the last and the first (native-demo's 40 items are more than a window shows).
+/// not at all while the row chosen is in view, about a row for the first one below the fold, then to the end of the
+/// list and back to its top. The item list's keys choose without a touch: ↓ and ↑ the next and the previous item,
+/// cmd-↓ and cmd-↑ the last and the first (native-demo's 40 items are more than a window shows).
 - (void)testTheChosenRowIsScrolledIntoView {
     if (!LNTap(self.app, @"openColumns") || !LNWait(self.app, @"box-0")) return;
     // a narrow window shows the list once a box is chosen; a wide one has it already
@@ -331,8 +342,12 @@ static BOOL NDInView(XCUIApplication *app, XCUIElement *element) {
         return LNElement(self.app, [NSString stringWithFormat:@"item-%lu", (unsigned long)i]);
     };
     BOOL (^chosen)(NSUInteger) = ^BOOL(NSUInteger i) { return LNPoll(5, 0.1, ^BOOL{ return item(i).selected; }); };
-    BOOL (^seen)(NSUInteger) = ^BOOL(NSUInteger i) { return LNPoll(5, 0.2, ^BOOL{ return NDInView(self.app, item(i)); }); };
-    XCTAssertTrue(chosen(0) && seen(0), @"the first item is not chosen and in view");
+    NDView view = NDViewOf(self.app);
+    // seen wholly, and nothing over its middle
+    BOOL (^seen)(NSUInteger) = ^BOOL(NSUInteger i) {
+        return LNPoll(5, 0.2, ^BOOL{ return NDSeen(view, item(i).frame, 0) && item(i).hittable; });
+    };
+    XCTAssertTrue(chosen(0) && seen(0), @"the first item is not chosen and in view: %@", NSStringFromCGRect(item(0).frame));
     CGRect top = item(0).frame;
     CGFloat step = item(1).frame.origin.y - top.origin.y;
     // the keys are the main menu's commands, which the system builds again a moment after the columns came: ↓ is
@@ -343,27 +358,34 @@ static BOOL NDInView(XCUIApplication *app, XCUIElement *element) {
         taken = LNPoll(1, 0.1, ^BOOL{ return item(1).selected; });
     }
     if (!taken) { XCTFail(@"↓ never chose the second item"); return; }
-    // the first item not wholly in view, where the window ends
+    // ↓ item by item: the list stays put while the item chosen is in view (well above the window's bottom edge:
+    // there either is right), and the first that is not is scrolled into view by about a row, not a page
     NSUInteger fold = 0;
-    for (NSUInteger i = 2; i < 40 && !fold; i++) if (!NDInView(self.app, item(i))) fold = i;
-    if (!fold) { XCTFail(@"the window shows all 40 items"); return; }
-    // down to the last item wholly in view: the list does not move
-    for (NSUInteger i = 2; i < fold; i++) {
+    for (NSUInteger i = 2; i < 40 && !fold; i++) {
+        CGRect before = item(i).frame;
         LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
         if (!chosen(i)) { XCTFail(@"↓ did not choose item-%lu", (unsigned long)i); return; }
+        BOOL clear = NDSeen(view, before, 60);
+        BOOL moved = clear ? !CGRectEqualToRect(item(0).frame, top)
+                           : LNPoll(NDSeen(view, before, 0) ? 1 : 5, 0.1, ^BOOL{ return !CGRectEqualToRect(item(0).frame, top); });
+        if (!moved) {
+            XCTAssertTrue(NDSeen(view, before, 0), @"item-%lu, chosen below the fold, was not scrolled into view: %@", (unsigned long)i,
+                          NSStringFromCGRect(before));
+            continue;
+        }
+        XCTAssertFalse(clear, @"the list moved for item-%lu, in view at %@: item-0 went from %@ to %@", (unsigned long)i,
+                       NSStringFromCGRect(before), NSStringFromCGRect(top), NSStringFromCGRect(item(0).frame));
+        fold = i;
     }
-    XCTAssertTrue(CGRectEqualToRect(item(0).frame, top), @"the list moved while the chosen item was in view: %@ then %@",
-                  NSStringFromCGRect(top), NSStringFromCGRect(item(0).frame));
-    // the next one, below the fold: the list scrolls it into view by about a row, not a page
-    LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
-    if (!chosen(fold)) { XCTFail(@"↓ did not choose item-%lu", (unsigned long)fold); return; }
-    XCTAssertTrue(seen(fold), @"item-%lu, chosen, is not scrolled into view", (unsigned long)fold);
+    if (!fold) { XCTFail(@"the window shows all 40 items"); return; }
+    XCTAssertTrue(seen(fold), @"item-%lu, chosen, is not scrolled into view: %@", (unsigned long)fold, NSStringFromCGRect(item(fold).frame));
     CGFloat moved = top.origin.y - item(0).frame.origin.y;
+    NSLog(@"chosen item-%lu, the first below the fold: the list moved %.1f points (a row is %.1f)", (unsigned long)fold, moved, step);
     XCTAssertTrue(moved > 0 && moved <= 2 * step, @"the list moved %.1f points for a row of %.1f", moved, step);
     // the last item, far below: in view; then the one above it, in view already: no jump
     LNPressKey(self.app, XCUIKeyboardKeyDownArrow, XCUIKeyModifierCommand);
     if (!chosen(39)) { XCTFail(@"cmd-↓ did not choose the last item"); return; }
-    XCTAssertTrue(seen(39), @"the last item, chosen, is not scrolled into view");
+    XCTAssertTrue(seen(39), @"the last item, chosen, is not scrolled into view: %@", NSStringFromCGRect(item(39).frame));
     CGRect last = item(39).frame;
     LNPressKey(self.app, XCUIKeyboardKeyUpArrow, 0);
     if (!chosen(38)) { XCTFail(@"↑ did not choose item-38"); return; }
@@ -372,7 +394,7 @@ static BOOL NDInView(XCUIApplication *app, XCUIElement *element) {
     // and back to the first, far above
     LNPressKey(self.app, XCUIKeyboardKeyUpArrow, XCUIKeyModifierCommand);
     if (!chosen(0)) { XCTFail(@"cmd-↑ did not choose the first item"); return; }
-    XCTAssertTrue(seen(0), @"the first item, chosen, is not scrolled into view");
+    XCTAssertTrue(seen(0), @"the first item, chosen, is not scrolled into view: %@", NSStringFromCGRect(item(0).frame));
 }
 
 /// A sheet's button that opens a screen: the sheet goes, the screen is pushed, and it stays. UIKit keeps a push
