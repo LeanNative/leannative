@@ -224,6 +224,37 @@
     XCTAssertEqualObjects(LNText(count), @"Count: 3");
 }
 
+/// Several keys on one node (`decor.keys`): +1 (↓) has ↓ (`decor.key`), J and cmd-J, each its own command that
+/// counts one. While the name field is being typed in, J (no command, no control) is the field's text and counts
+/// nothing, and cmd-J still counts.
+- (void)testANodeWithSeveralKeys {
+    if (!LNWait(self.app, @"incDown")) return;
+    XCUIElement *count = LNElement(self.app, @"count");
+    // the main menu, which holds the keys, is built a moment after the first screen (testKeysDoWhatTheirNodesDo):
+    // the first key is pressed again until it is taken
+    for (int press = 0; press < 4 && ![LNText(count) isEqualToString:@"Count: 1"]; press++) {
+        LNPressKey(self.app, @"j", 0);
+        LNPoll(3, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 0"]; });
+    }
+    XCTAssertEqualObjects(LNText(count), @"Count: 1", @"after J");
+    LNPressKey(self.app, @"j", XCUIKeyModifierCommand);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 2"]; }), @"after cmd-J: %@", LNText(count));
+    LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 3"]; }), @"after ↓: %@", LNText(count));
+    // the field has the cursor: J is its text, not a key
+    LNPressKey(self.app, @"f", XCUIKeyModifierCommand);
+    XCTAssertTrue(LNPoll(3, 0.1, ^BOOL{ return [[LNElement(self.app, @"name") valueForKey:@"hasKeyboardFocus"] boolValue]; }),
+                  @"cmd-F did not put the cursor in the name field");
+    LNPressKey(self.app, @"j", 0);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(LNElement(self.app, @"greeting")) isEqualToString:@"Hello, j"]; }),
+                  @"J typed in the field: %@", LNText(LNElement(self.app, @"greeting")));
+    XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 3"]; }), @"J counted while the field was typed in: %@", LNText(count));
+    // with command it is a key while the field is typed in
+    LNPressKey(self.app, @"j", XCUIKeyModifierCommand);
+    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(count) isEqualToString:@"Count: 4"]; }), @"after cmd-J in the field: %@", LNText(count));
+    XCTAssertEqualObjects(LNText(LNElement(self.app, @"greeting")), @"Hello, j", @"cmd-J was typed in the field");
+}
+
 /// A text that can be selected (`decor.selectable`): a double click picks a word, the system's own menu on it
 /// copies it, and a key with no command is still the app's while that text has the keyboard (nothing is typed
 /// in it). The text reads as it did when it was a label.
