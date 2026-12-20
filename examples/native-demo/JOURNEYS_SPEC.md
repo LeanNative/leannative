@@ -11,6 +11,8 @@ A person counts with '+1' as the Lean model does, types names into the greeting,
 - ✓ Typing replaces the name: 'Hello, Ada', then 'Hello, Grace Hopper', and an empty name is 'Nobody yet'
 - ✓ Patterns: 'Count: 12' has two digits, and the caption ends in 'inside the iOS app.'
 - ✓ The keys 'cmd+k' and 'down' each count one: 'Count: 13', then 'Count: 14'
+- ✓ In 'Command keys', 'down', 'down' and 'up' choose 'Reply', then 'Snooze', and 'return' runs 'Snooze' while the field keeps the keyboard
+- ✓ Typed keys stay the field's: 'r' is typed, leaves 'Reply' the one choice, and 'return' runs 'Reply'
 - ✓ The keys 'j' and 'cmd+j' each count one: 'Count: 15', then 'Count: 16'; after 'cmd+f', 'j' is typed: 'Hello, j', and 'Count: 16' stays
 - ✓ Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was
 - ✓ The Home button and back: the log says 'went to the background' and 'back in the foreground'

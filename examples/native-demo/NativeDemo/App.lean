@@ -74,6 +74,12 @@ structure Model where
   elsewhere : String := ""
   markElsewhere : Bool := false
   name : String := ""
+  /-- the command keys' sheet (`Html.keyOverField`): what is typed in its field, which of the commands that match
+  it is chosen, and the last one run -/
+  keyBar : Bool := false
+  keyCommand : String := ""
+  choice : Nat := 0
+  ran : String := "Nothing yet"
   /-- the selftest's lines, newest first -/
   selftest : List String := []
   /-- `NATIVEDEMO_BLE_SERVICE`, when set at launch -/
@@ -154,6 +160,12 @@ inductive Msg where
   | moveMark
   | probe (i : Nat)
   | name (s : String)
+  | openKeyBar
+  | closeKeyBar
+  | keyCommand (s : String)
+  | choiceUp
+  | choiceDown
+  | runChoice
   | bleState
   | bleConnect
   | host (h : Host)
@@ -228,6 +240,13 @@ def probes : List (String × String × Json) :=
 
 def note (m : Model) (s : String) : Model := { m with log := (s :: m.log).take 12 }
 
+/-- The command keys' commands. -/
+def commandNames : List String := ["Archive", "Snooze", "Reply"]
+
+/-- The commands whose name begins with what is typed in the command keys' field, case aside. -/
+def matching (m : Model) : List String :=
+  commandNames.filter (fun c => c.toLower.startsWith m.keyCommand.toLower)
+
 def update : Msg → Model → Model
   | .inc, m => { m with count := m.count + 1 }
   | .startTicks, m => { m with ticking := true }
@@ -265,6 +284,13 @@ def update : Msg → Model → Model
   | .clearCommand, m => { m with command := "" }
   | .moveMark, m => { m with markElsewhere := !m.markElsewhere }
   | .name s, m => { m with name := s }
+  | .openKeyBar, m => { m with keyBar := true, keyCommand := "", choice := 0 }
+  | .closeKeyBar, m => { m with keyBar := false }
+  -- typing filters the commands, and the first that matches is chosen
+  | .keyCommand s, m => { m with keyCommand := s, choice := 0 }
+  | .choiceUp, m => { m with choice := m.choice - 1 }
+  | .choiceDown, m => { m with choice := min (m.choice + 1) ((matching m).length - 1) }
+  | .runChoice, m => { m with ran := (matching m)[m.choice]?.getD "Nothing matches" }
   | .probe i, m => note m s!"asking: {(probes[i]?.map (·.1)).getD "?"}…"
   | .host .tick, m => { m with ticks := m.ticks + 1 }
   | .host (.authed ok d), m => note m (if ok then s!"authenticated {d}" else s!"not authenticated: {d}")
@@ -306,6 +332,21 @@ def cmds : Msg → Model → List Cmd
   | .host .authCue, _ => [.auth]
   | _, _ => []
 
+/-- The command keys' bar (`Html.keyOverField`): its field keeps the keyboard while ↑ and ↓ move the choice among the
+commands that match what is typed and return runs it; every other key is typed into the field. On the on-screen
+keyboard, whose return is no key, the field's own submit runs it. In a sheet, so no key of the Demo tab (↓ is +1
+there) is in the way. -/
+def commandKeys (m : Model) : Html Msg :=
+  .sheet "Command keys" (some .closeKeyBar)
+    ([ .identified "keyCommand" (.input .plain "Command" "Type to filter" m.keyCommand Msg.keyCommand (some .runChoice)) ]
+    ++ (matching m).map (fun c => .text c .caption)
+    ++ [ .row [ Html.keyOverField "up" (.identified "choiceUp" (.button "Previous" .plain (some .choiceUp)))
+              , Html.keyOverField "down" (.identified "choiceDown" (.button "Next" .plain (some .choiceDown)))
+              , Html.keyOverField "return" (.identified "runChoice" (.button "Run" .primary (some .runChoice))) ]
+       , .identified "chosen" (.labeled "Chosen" ((matching m)[m.choice]?.getD "Nothing matches"))
+       , .identified "ran" (.labeled "Ran" m.ran)
+       , .identified "closeKeyBar" (.button "Close" .plain (some .closeKeyBar)) ])
+
 def demoView (m : Model) : Html Msg :=
   .col ([ .text "Native mode" .title
         , .text "This screen is Lean compiled to C, running inside the iOS app." .caption
@@ -325,7 +366,9 @@ def demoView (m : Model) : Html Msg :=
         , .identified "greeting" (.text (if m.name.isEmpty then "Nobody yet" else s!"Hello, {m.name}") .body)
         , .row [.identified "faceID" (.button "Face ID" .plain (some .authenticate)), .button "TCP echo" .plain (some .echo)]
         , .identified "openColumns" (.button "Columns" .plain (some (.columns (some 0))))
-        , .identified "openLetter" (.button "Letter" .plain (some .openLetter)) ]
+        , .identified "openLetter" (.button "Letter" .plain (some .openLetter))
+        , .identified "openKeyBar" (.button "Command keys" .plain (some .openKeyBar))
+        , (if m.keyBar then commandKeys m else .spacer) ]
         -- one element a line (an accessibility label has no line breaks): selftest-0, selftest-1, …
         ++ m.selftest.reverse.zipIdx.map (fun (l, i) => .identified s!"selftest-{i}" (.text l .caption))
         ++ [.divider] ++ m.log.map (fun s => .text s .caption))

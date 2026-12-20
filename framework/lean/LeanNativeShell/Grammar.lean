@@ -63,7 +63,7 @@ def decorFields : List Field :=
    { key := "centered", ty := .bool }, { key := "symbol", ty := .str }, { key := "chevron", ty := .bool },
    { key := "swipe", ty := .enum "Swipe" "none" }, { key := "selected", ty := .bool }, { key := "menu", ty := .bool },
    { key := "key", ty := .str }, { key := "keys", ty := .strs }, { key := "pointer", ty := .str }, { key := "selectable", ty := .bool },
-   { key := "autofocus", ty := .bool }]
+   { key := "autofocus", ty := .bool }, { key := "overField", ty := .bool }]
 
 set_option maxRecDepth 8000 in
 def nodes : List NodeKind :=

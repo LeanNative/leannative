@@ -20,12 +20,12 @@ def wire (h : Html Nat) : Json := h.toWire.toJson
 def decorJson (tone : String := "standard") (mono badge centered : Bool := false) (symbol : String := "")
     (chevron : Bool := false) (swipe : String := "none") (selected : Bool := false) (menu : Bool := false)
     (key : String := "") (pointer : String := "") (selectable : Bool := false) (keys : List String := [])
-    (autofocus : Bool := false) : Json :=
+    (autofocus : Bool := false) (overField : Bool := false) : Json :=
   Json.mkObj [("tone", Json.str tone), ("mono", Json.bool mono), ("badge", Json.bool badge),
               ("centered", Json.bool centered), ("symbol", Json.str symbol), ("chevron", Json.bool chevron),
               ("swipe", Json.str swipe), ("selected", Json.bool selected), ("menu", Json.bool menu),
               ("key", Json.str key), ("keys", Json.arr (keys.map Json.str).toArray), ("pointer", Json.str pointer),
-              ("selectable", Json.bool selectable), ("autofocus", Json.bool autofocus)]
+              ("selectable", Json.bool selectable), ("autofocus", Json.bool autofocus), ("overField", Json.bool overField)]
 
 def label : Html Nat := .text "1,000 sats" .body
 
@@ -177,6 +177,25 @@ def menusAndKeys : IO Unit := do
   let both : Html Nat := Html.key "cmd+k" (Html.key "cmd+j" (Html.inMenu (.button "B" .plain (some 1))))
   check "an outer key replaces an inner one, and keeps the rest"
     ((both.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (menu := true) (key := "cmd+k")))
+  -- a command bar's keys over its field (`Html.keyOverField`): the key and its claim in one decor, the button's
+  -- click as it was; a plain `Html.key` claims nothing, and the claim goes with its key: an outer plain key drops
+  -- an inner claim, an outer claim stands over an inner plain key, and other decor keeps it
+  let next : Html Nat := Html.keyOverField "down" (.identified "next" (.button "Next" .plain (some 6)))
+  same "a key over a field: the button's own keys, its id and one decor with the key and its claim" next
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Next"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("id", Json.str "next"), ("decor", decorJson (key := "down") (overField := true))])
+  check "a key over a field changes nothing a click does" (next.dispatch [] .click == some 6)
+  check "a plain key does not claim it over a field"
+    ((sync.toWire.toJson.getObjVal? "decor").toOption.bind (·.getObjValAs? Bool "overField" |>.toOption) == some false)
+  let run : Html Nat := Html.key "return" (Html.keyOverField "up" (Html.symbol "play" (.button "Run" .primary (some 7))))
+  check "an outer plain key replaces an inner one's key and its claim over a field"
+    ((run.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "return")))
+  let claimed : Html Nat := Html.keyOverField "return" (Html.key "cmd+r" (.button "Run" .primary (some 7)))
+  check "an outer key over a field replaces an inner plain key"
+    ((claimed.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (key := "return") (overField := true)))
+  let kept : Html Nat := Html.symbol "play" (Html.keyOverField "up" (.button "Run" .primary (some 7)))
+  check "decor with no key keeps an inner key's claim over a field"
+    ((kept.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "up") (overField := true)))
 
 /-- Several keys on one node (`Decor.keys`, `Html.keys`): a letter beside a command key for the same button. The
 node, its click and its place in the tree are what they were; on the wire `"keys"` lists them, `"key"` keeps the
