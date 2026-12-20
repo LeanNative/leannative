@@ -874,14 +874,15 @@ for one: Objective-C, in the app's own process. The iOS build has none of it, an
 "Actions" lists), and in a Debug build chooses an item of the icon's menu with `press` and one of "Actions" with
 `choose`, reads the window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
 
-**A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
+**A mouse and a keyboard.** Three kinds of decoration are for them (`Html.inMenu`, `Html.key` and `Html.keys`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or
 shift held: the table reads the keys from the touch that selects the row (`touchesEnded:withEvent:`), and a row
 that has one is clicked as a row, its own button letting the touch through, since that button would do the plain
 click whatever key is held. A list row's buttons with `decor.menu` are its context menu, a right click on a Mac and a long press
 on a phone (`tableView:contextMenuConfigurationForRowAtIndexPath:`): the same buttons a swipe action is made of,
 so one button can be both, and a Mac, where a row is swiped only with a trackpad, has every action under the
-pointer. A node's `decor.key` is a key equivalent. The shell keeps the keys of what is on top as commands of the
+pointer. A node's `decor.key` is a key equivalent, and `decor.keys` more of them for the same node (`Html.keys
+["e", "cmd+e"]`): one command a key, each under the node's label. The shell keeps the keys of what is on top as commands of the
 main menu (`UIKeyCommand`s in a menu named Actions, built again when the keys or their labels change), so a Mac
 shows them in its menu bar and an iPad in the list it shows while command is held; a key is looked up in the view
 as it is when pressed, so a disabled button's does nothing. The shell adds cmd-[ for a screen's back and escape

@@ -59,6 +59,20 @@ def demo : Journey :=
       pressKey "down"
       see "Count: 14"
 
+    -- several keys on one node (`Html.keys`): '+1 (↓)' has J and cmd-J too; J, with no command, is the field's
+    -- text once cmd-F has put the cursor in it, and does not count
+    step "The keys 'j' and 'cmd+j' each count one: 'Count: 15', then 'Count: 16'; after 'cmd+f', 'j' is typed: 'Hello, j', and 'Count: 16' stays" do
+      pressKey "j"
+      see "Count: 15"
+      pressKey "cmd+j"
+      see "Count: 16"
+      pressKey "cmd+f"
+      -- the field is being typed in before 'j' is pressed, or 'j' would be +1 (↓)'s key
+      waitUntil 5 "'cmd+f' puts the cursor in the name field" (focused "name")
+      pressKey "j"
+      see "Hello, j"
+      see "Count: 16"
+
     -- each refusal is waited out for the kit's time (20 s for a control to appear, 15 s for one to be enabled)
     step "Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was" do
       launch
