@@ -92,6 +92,8 @@ structure Model where
   linked : String := "none"
   /-- what the letter asked the demo's own server for -/
   asked : List String := []
+  /-- the keys typed with shift (and plain g) pressed so far, newest first -/
+  keyed : List String := []
   deriving Inhabited
 
 inductive Host where
@@ -133,6 +135,7 @@ inductive Msg where
   | letterImages
   | letterLink (url : String)
   | inc
+  | keyed (key : String)
   | startTicks
   | authenticate
   | echo
@@ -256,6 +259,7 @@ def matching (m : Model) : List String :=
 
 def update : Msg → Model → Model
   | .inc, m => { m with count := m.count + 1 }
+  | .keyed k, m => { m with keyed := k :: m.keyed }
   | .startTicks, m => { m with ticking := true }
   | .authenticate, m => note m "asking for Face ID or the passcode…"
   | .echo, m => note m "sending ping over TCP…"
@@ -365,12 +369,22 @@ def demoView (m : Model) : Html Msg :=
         -- keys (`Decor.key`): cmd-K is +1's click, and cmd-F, the system's Find, puts the cursor in the field
         -- a text that can be selected (`Decor.selectable`): the system's menu on it copies, and a key with no
         -- command (↓ is +1 too) is still the app's while the text has the keyboard, nothing being typed in it
-        -- several keys on one node (`Decor.keys`): J, cmd-J and # (shift-3) are +1 (↓)'s as well; J and #, with no
-        -- command, are text while the field is being typed in
+        -- several keys on one node (`Decor.keys`): J, cmd-J and ! (shift-1) are +1 (↓)'s as well; J and !, with no
+        -- command, are text while the field is being typed in (# is the shifted keys' row's, below)
         , Html.selectable (.identified "words" (.text "Select these words." .body))
         , .row [ .identified "pasted" (Html.tone .secondary (.text (if m.pasted.isEmpty then "Nothing copied yet" else s!"Copied: {m.pasted}") .caption)), .spacer,
                  .identified "readClipboard" (.button "Read clipboard" .plain (some .readClipboard)),
-                 Html.keys ["j", "cmd+j", "#"] (Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc)))) ]
+                 Html.keys ["j", "cmd+j", "!"] (Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc)))) ]
+        -- keys typed with shift: `#` is the key that types it (Shift-3 on a US keyboard), `G` is Shift-G, `g`
+        -- alone is another key, `shift+4` is the 4 key with shift (what types `$` on a US keyboard), and `cmd+J`
+        -- is cmd-shift-J. The keys pressed so far are on a line of their own: beside five buttons a phone's text
+        -- would be a letter wide
+        , .identified "keyed" (.text (if m.keyed.isEmpty then "Keys: none yet" else "Keys: " ++ " ".intercalate m.keyed.reverse) .body)
+        , .row [ Html.key "#" (.identified "hashKey" (.button "#" .plain (some (.keyed "#")))),
+                 Html.key "G" (.identified "capitalG" (.button "G" .plain (some (.keyed "G")))),
+                 Html.key "g" (.identified "smallG" (.button "g" .plain (some (.keyed "g")))),
+                 Html.key "shift+4" (.identified "shift4" (.button "$" .plain (some (.keyed "$")))),
+                 Html.key "cmd+J" (.identified "cmdCapitalJ" (.button "⌘J" .plain (some (.keyed "⌘J")))) ]
         , Html.key "cmd+f" (.identified "name" (.input .plain "Name" "Who is asking" m.name Msg.name none))
         , .identified "greeting" (.text (if m.name.isEmpty then "Nobody yet" else s!"Hello, {m.name}") .body)
         , .row [.identified "faceID" (.button "Face ID" .plain (some .authenticate)), .button "TCP echo" .plain (some .echo)]

@@ -92,6 +92,16 @@ def demo : Journey :=
       -- none of the bar's keys was +1's ↓
       see "Count: 14"
 
+    -- keys typed with shift: '#' is the key that types it (Shift-3 here), 'G' is Shift-G, and 'g' is another key
+    step "The keys '#' and 'G', typed with shift, are their buttons': 'Keys: #', then 'Keys: # G'; 'g' is another: 'Keys: # G g'" do
+      let keys := Find.text "^Keys: "
+      pressKey "#"
+      see keys is "Keys: #"
+      pressKey "G"
+      see keys is "Keys: # G"
+      pressKey "g"
+      see keys is "Keys: # G g"
+
     -- several keys on one node (`Html.keys`): '+1 (↓)' has J and cmd-J too; J, with no command, is the field's
     -- text once cmd-F has put the cursor in it, and does not count
     step "The keys 'j' and 'cmd+j' each count one: 'Count: 15', then 'Count: 16'; after 'cmd+f', 'j' is typed: 'Hello, j', and 'Count: 16' stays" do

@@ -130,8 +130,12 @@ swipe action it is not drawn in the row, and the item shows the button's label a
 may be a swipe action and a menu item. `key` is a key
 equivalent, for a keyboard: the modifiers `cmd`, `shift`, `alt` and `ctrl` joined with `+`, then one key (a
 character, or `return`, `escape`, `tab`, `space`, `delete`, `up`, `down`, `left`, `right`), as in `"cmd+r"` or
-`"ctrl+cmd+a"`. Pressed, it sends the node's `click` (an enabled button's, a refreshable screen's); on an `input`
-or a `field`, which has none, it puts the cursor in the field. A key reaches what is on top: with a sheet up only
+`"ctrl+cmd+a"`. The modifiers and a named key are read in any case. A capital letter is its small one with
+`shift`: `"G"` is `"shift+g"`, another key than `"g"`, and `"cmd+K"` is cmd-shift-K. Any other character is
+itself, also one typed with shift: `"#"` is the key that types `#` (Shift-3 on a US keyboard), as `"?"` is; and
+`"shift+3"` is the 3 key with shift, whatever that types (on a US keyboard the same press as `"#"`).
+Pressed, it sends the node's `click` (an enabled button's, a refreshable screen's); on an `input` or a `field`,
+which has none, it puts the cursor in the field. A key reaches what is on top: with a sheet up only
 the sheet's nodes, with an alert up none; of two nodes with one key the first in the tree has it; and a key with
 neither `cmd` nor `ctrl` does nothing while a field is being typed in, unless the node claims it with
 `overField`. `overField` (`Html.keyOverField`) lets the node's `key` reach it over a one-line field being typed in

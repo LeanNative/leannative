@@ -103,7 +103,11 @@ structure Decor where
   menu : Bool := false
   /-- a key equivalent, for a keyboard: `"cmd+r"`, `"cmd+shift+n"`, `"ctrl+cmd+a"`, `"escape"`. The modifiers
   `cmd`, `shift`, `alt` and `ctrl`, joined with `+`, then one key: a character, or `return`, `escape`, `tab`,
-  `space`, `delete`, `up`, `down`, `left`, `right`. Pressed, it is the node's `click`: an enabled button's, or a
+  `space`, `delete`, `up`, `down`, `left`, `right`. A capital letter is its small one with shift: `"G"` is Shift-G
+  (`"shift+g"`), and `"g"` is G alone, another key; `"cmd+K"` is cmd-shift-K. A character typed with shift is
+  itself: `"#"` is what types `#` (Shift-3 on a US keyboard, another key on another layout), as `"?"` is, and
+  `"shift+3"` is the 3 key with shift, whatever it types.
+  Pressed, it is the node's `click`: an enabled button's, or a
   screen's pull to refresh. On an `input` or a `field`, which has no click, it puts the cursor in it. A key
   reaches what is on top: with a sheet up only the sheet's nodes, with an alert up none. A Mac lists the keys in
   its menu bar, each under its node's label. A key with neither `cmd` nor `ctrl` is text while a field is being
@@ -153,8 +157,8 @@ structure Decor where
   deriving Repr, DecidableEq, Inhabited
 
 /-- Every key equivalent of the node in the order the shell takes them: `key` (when set), then `keys`, none
-written twice. (The shell also counts two spellings of one key as one: `cmd+shift+n` and `shift+cmd+n`, `J`
-and `j`.) -/
+written twice. (The shell also counts two spellings of one key as one: `cmd+shift+n` and `shift+cmd+n`, `G`
+and `shift+g`.) -/
 def Decor.allKeys (d : Decor) : List String :=
   ((if d.key.isEmpty then [] else [d.key]) ++ d.keys.filter (!·.isEmpty)).eraseDups
 

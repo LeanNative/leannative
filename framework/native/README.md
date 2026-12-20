@@ -898,7 +898,16 @@ while one is being typed in, unless its node claims it over the field (`Html.key
 then up, down and return (those three only, with no modifier) are the node's over a one-line field, which keeps the
 keyboard, as a command bar's field does while its arrows move the choice below it and return runs it. The claim is
 checked when the key is pressed (`LNKeys available:`): not over a multi-line input, whose lines and new line they
-are, nor over a field with marked text, an input method's word being composed. The shell adds cmd-[ for a screen's back and escape
+are, nor over a field with marked text, an input method's word being composed. A capital letter is its small one with shift: `"G"`
+is the command of input `g` with `UIKeyModifierShift`, which Shift-G sends, and `"g"` is another key (UIKit reads
+a command's input `G` with no flags as plain g: Shift-G would be nobody's key). Any other character typed with
+shift is itself, with no flags: `"#"` is input `#`, which UIKit matches when Shift-3 types it on a US keyboard.
+UIKit also matches the key that was pressed with its shift, so `"shift+3"` is that press too, whatever it types
+on the keyboard's layout. Two nodes whose keys are written differently but are one press (`"#"` and
+`"shift+3"`) are two commands, and which of them UIKit runs is its own choice, not the tree's order: give a
+press one key.
+NativeDemoUITests' testShiftedKeysMatchTheirNodes presses `#` and Shift-3, `G` and Shift-G, and `$` and Shift-4
+for `"shift+4"`. The shell adds cmd-[ for a screen's back and escape
 for a sheet's close. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
 answer an alert, and the edit keys work in a field.
 
