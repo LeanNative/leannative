@@ -124,6 +124,14 @@ on:
         description: With upload, a preview (MAJOR.MINOR.PATCH) uploaded under this version, with no tag, no GitHub release and no CI run looked for; empty for a release, whose version is its tag's
         type: string
         default: ''
+      lean-silicon:
+        description: Optional path to a lean-silicon compiler binary on the runner (when set, compiles ARM64 Lean modules, stdlib, runtime, and native ObjC adapters via lean-silicon)
+        type: string
+        default: ''
+      lean-silicon-strict:
+        description: Fail closed if lean-silicon falls back to Clang on any module
+        type: boolean
+        default: false
 
     secrets:
       ASC_KEY_ID:
@@ -311,6 +319,9 @@ jobs:
           "$LEANNATIVE_CI/../scripts/fetch_lean_x86_64.sh" "$to" "$version"
           echo "LEAN_X86_64_PREFIX=$to/lean-$version-darwin" >> "$GITHUB_ENV"
       - name: The Xcode project
+        env:
+          LEAN_SILICON: ${{ inputs.lean-silicon }}
+          LEAN_SILICON_STRICT: ${{ inputs.lean-silicon-strict && '1' || '0' }}
         run: PREPARE_ONLY=1 "$LEANNATIVE_CI/build-ios" Release "$BUILD_PLATFORM"
       - name: What to Test, and the tag
         env:
