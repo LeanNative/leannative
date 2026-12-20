@@ -838,14 +838,15 @@ constructor has its `Sat` case, so `advertises_iff` and the `Spec`/`CmdSpec` the
 While the scene is not active the shell covers the window (app-switcher snapshots never show it).
 A screen whose title changes is a new screen to the renderer: it starts scrolled to its top.
 
-**A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
+**A mouse and a keyboard.** Three kinds of decoration are for them (`Html.inMenu`, `Html.key` and `Html.keys`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or
 shift held: the table reads the keys from the touch that selects the row (`touchesEnded:withEvent:`), and a row
 that has one is clicked as a row, its own button letting the touch through, since that button would do the plain
 click whatever key is held. A list row's buttons with `decor.menu` are its context menu, a right click on a Mac and a long press
 on a phone (`tableView:contextMenuConfigurationForRowAtIndexPath:`): the same buttons a swipe action is made of,
 so one button can be both, and a Mac, where a row is swiped only with a trackpad, has every action under the
-pointer. A node's `decor.key` is a key equivalent. The shell keeps the keys of what is on top as commands of the
+pointer. A node's `decor.key` is a key equivalent, and `decor.keys` more of them for the same node (`Html.keys
+["e", "cmd+e"]`): one command a key, each under the node's label. The shell keeps the keys of what is on top as commands of the
 main menu (`UIKeyCommand`s in a menu named Actions, built again when the keys or their labels change), so a Mac
 shows them in its menu bar and an iPad in the list it shows while command is held; a key is looked up in the view
 as it is when pressed, so a disabled button's does nothing. The shell adds cmd-[ for a screen's back and escape

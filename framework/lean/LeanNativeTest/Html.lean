@@ -19,11 +19,12 @@ def wire (h : Html Nat) : Json := h.toWire.toJson
 /-- The node's `"decor"` on the wire, with any field not given its default. -/
 def decorJson (tone : String := "standard") (mono badge centered : Bool := false) (symbol : String := "")
     (chevron : Bool := false) (swipe : String := "none") (selected : Bool := false) (menu : Bool := false)
-    (key : String := "") (pointer : String := "") (selectable : Bool := false) : Json :=
+    (key : String := "") (pointer : String := "") (selectable : Bool := false) (keys : List String := []) : Json :=
   Json.mkObj [("tone", Json.str tone), ("mono", Json.bool mono), ("badge", Json.bool badge),
               ("centered", Json.bool centered), ("symbol", Json.str symbol), ("chevron", Json.bool chevron),
               ("swipe", Json.str swipe), ("selected", Json.bool selected), ("menu", Json.bool menu),
-              ("key", Json.str key), ("pointer", Json.str pointer), ("selectable", Json.bool selectable)]
+              ("key", Json.str key), ("keys", Json.arr (keys.map Json.str).toArray), ("pointer", Json.str pointer),
+              ("selectable", Json.bool selectable)]
 
 def label : Html Nat := .text "1,000 sats" .body
 
@@ -162,12 +163,43 @@ def menusAndKeys : IO Unit := do
   check "an outer key replaces an inner one, and keeps the rest"
     ((both.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (menu := true) (key := "cmd+k")))
 
+/-- Several keys on one node (`Decor.keys`, `Html.keys`): a letter beside a command key for the same button. The
+node, its click and its place in the tree are what they were; on the wire `"keys"` lists them, `"key"` keeps the
+single-key API's, and the shell makes one command a key (`Decor.allKeys`: `key` first, none twice). -/
+def severalKeys : IO Unit := do
+  let done : Html Nat := Html.keys ["e", "cmd+e"] (.identified "done" (.button "Done" .plain (some 7)))
+  same "a button with several keys: the button's own keys, its id and one decor with the list" done
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Done"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("id", Json.str "done"), ("decor", decorJson (keys := ["e", "cmd+e"]))])
+  check "several keys change nothing a click does" (done.dispatch [] .click == some 7 && done.toWire.advertises [] .click)
+  -- the single-key API is unchanged, and the two compose whichever is outside
+  let next : Html Nat := Html.keys ["j"] (Html.key "down" (.button "Next" .plain (some 1)))
+  same "keys over a key: both on the wire" next
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Next"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("decor", decorJson (key := "down") (keys := ["j"]))])
+  let next' : Html Nat := Html.key "down" (Html.keys ["j"] (.button "Next" .plain (some 1)))
+  check "a key over keys: the same decor" (next'.toWire.toJson.compress == next.toWire.toJson.compress)
+  -- chained `keys` add up, inner first, none twice
+  let chained : Html Nat := Html.keys ["k", "j"] (Html.keys ["j", "up"] (Html.inMenu (.button "Prev" .plain (some 2))))
+  check "chained keys add up, inner first, none twice"
+    ((chained.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (menu := true) (keys := ["j", "up", "k"])))
+  check "allKeys: the key, then the list, none twice"
+    (({ key := "e", keys := ["cmd+e", "e", "", "#"] } : Decor).allKeys == ["e", "cmd+e", "#"])
+  check "allKeys of a node with neither is empty" ((default : Decor).allKeys == [])
+  check "allKeys of the single-key API is that key" (({ key := "cmd+r" } : Decor).allKeys == ["cmd+r"])
+  -- an empty list is no decoration's business: a node with none has the default
+  let plain : Html Nat := Html.keys [] (.button "Plain" .plain (some 3))
+  same "an empty list of keys is the default decor" plain
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Plain"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("decor", decorJson)])
+
 def main : IO UInt32 := do
   composition
   controls
   swipes
   columns
   menusAndKeys
+  severalKeys
   let n ← failures.get
   IO.println (if n == 0 then "html: all passed" else s!"html: {n} FAILED")
   return if n == 0 then 0 else 1

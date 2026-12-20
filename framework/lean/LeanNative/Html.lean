@@ -108,6 +108,13 @@ structure Decor where
   typed in, and does nothing then. The shell has two keys of its own, which an app's same key replaces: `cmd+[`
   goes back from a screen and `escape` closes a sheet. -/
   key : String := ""
+  /-- more key equivalents for the same node, each written as `key` is and each doing what `key` does: a
+  letter beside a command key (`["e", "cmd+e"]` for Done), or two keys for one move (`["j", "down"]`). Each is
+  a key of its own: its own command, listed in a Mac's menu bar and in the keyboard's list of shortcuts under
+  the node's label, and taken while a field is being typed in only when it has `cmd` or `ctrl`, as `key` is.
+  `key`, when set, comes first, then these in order; a key the node already has is not repeated. A key that
+  is another node's earlier in the tree is that node's. -/
+  keys : List String := []
   /-- a button inside a list's row is what a click on the row does with a modifier key held: `"cmd"` (the
   command key, or control) or `"shift"`. The click is the button's own, so `update` hears the message it
   already has for it; a disabled one does nothing, and the row's plain click is not done then. Such a button
@@ -124,7 +131,11 @@ structure Decor where
   selectable : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
-/-- `outer`'s fields where they are set, else `inner`'s. -/
+/-- Every key equivalent of the node, as the shell takes them: `key` (when set), then `keys`, none twice. -/
+def Decor.allKeys (d : Decor) : List String :=
+  ((if d.key.isEmpty then [] else [d.key]) ++ d.keys.filter (!·.isEmpty)).eraseDups
+
+/-- `outer`'s fields where they are set, else `inner`'s; the keys of both (`keys`), inner's first. -/
 def Decor.merge (inner outer : Decor) : Decor :=
   { tone := if outer.tone == .standard then inner.tone else outer.tone
     mono := inner.mono || outer.mono
@@ -136,6 +147,7 @@ def Decor.merge (inner outer : Decor) : Decor :=
     selected := inner.selected || outer.selected
     menu := inner.menu || outer.menu
     key := if outer.key.isEmpty then inner.key else outer.key
+    keys := (inner.keys ++ outer.keys).eraseDups
     pointer := if outer.pointer.isEmpty then inner.pointer else outer.pointer
     selectable := inner.selectable || outer.selectable }
 
@@ -365,6 +377,9 @@ def chosen (on : Bool) (h : Html msg) : Html msg := if on then decor { selected 
 def inMenu (h : Html msg) : Html msg := decor { menu := true } h
 /-- A node with a key equivalent (`Decor.key`): `(button …).key "cmd+r"`. -/
 def key (k : String) (h : Html msg) : Html msg := decor { key := k } h
+/-- A node with several key equivalents, each its node's click as `key`'s is (`Decor.keys`):
+`(button "Done" …).keys ["e", "cmd+e"]`. Added to the keys the node has already, `Html.key`'s among them. -/
+def keys (ks : List String) (h : Html msg) : Html msg := decor { keys := ks } h
 /-- A button in a list's row as the row's click with a modifier key held (`Decor.pointer`): `"cmd"` or
 `"shift"`. -/
 def onClickWith (modifier : String) (h : Html msg) : Html msg := decor { pointer := modifier } h
