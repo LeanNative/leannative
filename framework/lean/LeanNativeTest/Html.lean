@@ -19,11 +19,12 @@ def wire (h : Html Nat) : Json := h.toWire.toJson
 /-- The node's `"decor"` on the wire, with any field not given its default. -/
 def decorJson (tone : String := "standard") (mono badge centered : Bool := false) (symbol : String := "")
     (chevron : Bool := false) (swipe : String := "none") (selected : Bool := false) (menu : Bool := false)
-    (key : String := "") (pointer : String := "") (selectable : Bool := false) : Json :=
+    (key : String := "") (pointer : String := "") (selectable : Bool := false) (autofocus : Bool := false) : Json :=
   Json.mkObj [("tone", Json.str tone), ("mono", Json.bool mono), ("badge", Json.bool badge),
               ("centered", Json.bool centered), ("symbol", Json.str symbol), ("chevron", Json.bool chevron),
               ("swipe", Json.str swipe), ("selected", Json.bool selected), ("menu", Json.bool menu),
-              ("key", Json.str key), ("pointer", Json.str pointer), ("selectable", Json.bool selectable)]
+              ("key", Json.str key), ("pointer", Json.str pointer), ("selectable", Json.bool selectable),
+              ("autofocus", Json.bool autofocus)]
 
 def label : Html Nat := .text "1,000 sats" .body
 
@@ -154,6 +155,20 @@ def menusAndKeys : IO Unit := do
     (Json.mkObj [("t", Json.str "text"), ("s", Json.str "Select me"), ("style", Json.str "body"),
       ("id", Json.str "words"), ("decor", decorJson (selectable := true))])
   check "a selectable text has no click" (words.dispatch [] .click == none)
+  -- a field that takes the keyboard when it appears is the input it was, with one decor: typing is its own input,
+  -- and it composes with a key (cmd-F puts the cursor in it later as well)
+  let command : Html Nat := Html.autofocus (.identified "command" (.input .plain "" "Type a command" "" (fun s => s.length) none))
+  same "an autofocus input: the input's own keys, its id and one decor" command
+    (Json.mkObj [("t", Json.str "input"), ("kind", Json.str "plain"), ("label", Json.str ""),
+      ("placeholder", Json.str "Type a command"), ("value", Json.str ""), ("submits", Json.bool false),
+      ("id", Json.str "command"), ("decor", decorJson (autofocus := true))])
+  check "an autofocus input's typing is its own input" (command.dispatch [] (.input "arch") == some 4)
+  check "an autofocus input has no click" (command.dispatch [] .click == none)
+  check "autofocus and a key chained: one decor with both"
+    (((Html.key "cmd+f" command).toWire.toJson.getObjVal? "decor").toOption == some (decorJson (key := "cmd+f") (autofocus := true)))
+  let field : Html Nat := Html.autofocus (.field "Search" "" (fun _ => 0) none)
+  check "an autofocus field: one decor on the field"
+    ((field.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (autofocus := true)))
   -- on a screen the key is its pull to refresh, the screen's own click; on an input it is the cursor, no event
   let screen : Html Nat := Html.key "cmd+shift+n" (.screen "Inbox" none [Html.key "cmd+f" (.input .plain "" "Search" "" (fun _ => 1) none)] (onRefresh := some 5))
   check "a screen with a key: its click is its refresh" (screen.dispatch [] .click == some 5)
