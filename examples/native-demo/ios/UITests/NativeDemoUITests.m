@@ -418,13 +418,15 @@ static BOOL NDSettled(XCUIElement *e) {
     if (!chosen(39)) { XCTFail(@"cmd-↓ did not choose the last item"); return; }
     XCTAssertTrue(seen(39), @"the last item, chosen, is not scrolled into view: %@", NSStringFromCGRect(item(39).frame));
     CGRect end = item(39).frame;
-    // the person scrolls back up, the last item still chosen: a new tree that chooses it again (↓ on the last item)
-    // leaves the list where the person put it
+    // the person scrolls back up, the last item still chosen: a new list that chooses it again (cmd-K counts in the
+    // list's footer) leaves it where the person put it
     NDScrollBy(self.app, item(39), -1);
     if (!NDSettled(item(0))) { XCTFail(@"the list does not stop after a scroll"); return; }
     if (NDSeen(view, item(38).frame, 0)) { XCTFail(@"scrolling up left item-38 in view: %@", NSStringFromCGRect(item(38).frame)); return; }
     CGRect scrolled = item(0).frame;
-    LNPressKey(self.app, XCUIKeyboardKeyDownArrow, 0);
+    LNPressKey(self.app, @"k", XCUIKeyModifierCommand);
+    XCUIElement *footer = self.app.staticTexts[@"40 items, count 1"];
+    if (!LNAppears(footer, 5)) { XCTFail(@"cmd-K did not count in the list's footer"); return; }
     XCTAssertFalse(LNPoll(1.5, 0.1, ^BOOL{ return !CGRectEqualToRect(item(0).frame, scrolled); }),
                    @"the list moved for a row that stayed chosen: item-0 went from %@ to %@", NSStringFromCGRect(scrolled),
                    NSStringFromCGRect(item(0).frame));
