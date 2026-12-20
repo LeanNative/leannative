@@ -67,6 +67,8 @@ def demo : Journey :=
       pressKey "cmd+j"
       see "Count: 16"
       pressKey "cmd+f"
+      -- the field is being typed in before 'j' is pressed, or 'j' would be +1 (↓)'s key
+      waitUntil 5 "'cmd+f' puts the cursor in the name field" (focused "name")
       pressKey "j"
       see "Hello, j"
       see "Count: 16"
