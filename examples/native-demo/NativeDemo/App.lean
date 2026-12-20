@@ -284,9 +284,10 @@ def demoView (m : Model) : Html Msg :=
                  Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc))) ]
         -- keys typed with shift: `#` is the key that types it (Shift-3 on a US keyboard), `G` is Shift-G, `g`
         -- alone is another key, `shift+4` is the 4 key with shift (what types `$` on a US keyboard), and `cmd+J`
-        -- is cmd-shift-J
-        , .row [ .identified "keyed" (.text (if m.keyed.isEmpty then "Keys: none yet" else "Keys: " ++ " ".intercalate m.keyed.reverse) .body), .spacer,
-                 Html.key "#" (.identified "hashKey" (.button "#" .plain (some (.keyed "#")))),
+        -- is cmd-shift-J. The keys pressed so far are on a line of their own: beside five buttons a phone's text
+        -- would be a letter wide
+        , .identified "keyed" (.text (if m.keyed.isEmpty then "Keys: none yet" else "Keys: " ++ " ".intercalate m.keyed.reverse) .body)
+        , .row [ Html.key "#" (.identified "hashKey" (.button "#" .plain (some (.keyed "#")))),
                  Html.key "G" (.identified "capitalG" (.button "G" .plain (some (.keyed "G")))),
                  Html.key "g" (.identified "smallG" (.button "g" .plain (some (.keyed "g")))),
                  Html.key "shift+4" (.identified "shift4" (.button "$" .plain (some (.keyed "$")))),
