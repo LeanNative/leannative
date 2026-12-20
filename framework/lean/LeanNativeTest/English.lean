@@ -284,6 +284,9 @@ def keysAndDragJourney : Journey :=
       enter "200" into "Budget in sats"
       pressKey "cmd+return"
       see "Vault ready for co-signing"
+      -- keys typed with shift: a capital goes as its small letter with shift, `#` as itself
+      pressKey "G"
+      pressKey "#"
     step "Dragging the banner down by 400 points clears the form to '0 of 250'" do
       let some r ← frame (.labeled "Window spend") | failure "Window spend has no frame"
       expectEq "Window spend's frame" r { x := 16, y := 120.5, width := 358, height := 44 }
@@ -703,6 +706,16 @@ def testKeyAndFrameParsing : IO Unit := do
   ok "cmd++" ("+", ["cmd"])
   ok "+" ("+", [])
   ok "[" ("[", [])
+  -- a capital is its small letter with shift, as the shell reads Html.key; a shifted character is itself
+  ok "G" ("g", ["shift"])
+  ok "g" ("g", [])
+  ok "shift+g" ("g", ["shift"])
+  ok "shift+G" ("g", ["shift"])
+  ok "cmd+G" ("g", ["cmd", "shift"])
+  ok "#" ("#", [])
+  ok "?" ("?", [])
+  ok "shift+3" ("3", ["shift"])
+  ok "Return" ("return", [])
   for bad in ["", "cmd+", "hyper+k", "cmd+pageup", "kk"] do
     check s!"parseKey refuses {(Json.str bad).compress}" (parseKey bad).toOption.isNone
   check "Rect.parse reads NSStringFromCGRect"
@@ -718,9 +731,11 @@ def testDragAndKeys (selfExe : System.FilePath) : IO Unit := do
     #[("LEANNATIVE_DRIVER", none)]
   check "pressKey and drag journey passes against the stand-in" (rc == 0) printed
   let keys := commands.filter (opOf · == "key")
+  let sent := keys.map fun k => ((k.getObjValAs? String "key").toOption.getD "", (k.getObjValAs? (List String) "modifiers").toOption.getD [])
   check "pressKey sends the key and its modifiers"
-    (keys.size == 1 && (keys[0]!.getObjValAs? String "key").toOption == some "return" &&
-     (keys[0]!.getObjValAs? (List String) "modifiers").toOption == some ["cmd"]) s!"{keys}"
+    (sent.toList.head? == some ("return", ["cmd"])) s!"{keys}"
+  check "pressKey \"G\" sends g with shift, and \"#\" sends # alone (the driver types the keys that make it)"
+    (sent.toList == [("return", ["cmd"]), ("g", ["shift"]), ("#", [])]) s!"{keys}"
   let drags := commands.filter (opOf · == "drag")
   check "drag sends the element and the offset in points"
     (drags.size == 1 && (drags[0]!.getObjVal? "find").toOption == some (Find.text "^Vault ready").toJson &&
@@ -735,7 +750,8 @@ def testDragAndKeys (selfExe : System.FilePath) : IO Unit := do
   let steps := ((arr[0]?.map fun j => (j.getObjValAs? (Array Json) "steps").toOption.getD #[]).getD #[])
   let actsOf (i : Nat) := ((steps[i]?.map fun s => (s.getObjValAs? (Array String) "actions").toOption.getD #[]).getD #[])
   check "pressKey is recorded as the step's action, with the key as written"
-    ((actsOf 0).contains "pressKey \"cmd+return\"") s!"{actsOf 0}"
+    ((actsOf 0).contains "pressKey \"cmd+return\"" && (actsOf 0).contains "pressKey \"G\"" &&
+     (actsOf 0).contains "pressKey \"#\"") s!"{actsOf 0}"
   check "drag is recorded as the step's action, with its offset"
     ((actsOf 1).contains "drag a text matching ^Vault ready by (0, 400)") s!"{actsOf 1}"
   let badDir := dir / "bad-key"
