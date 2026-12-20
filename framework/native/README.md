@@ -49,8 +49,9 @@ of lines and blocks (`LeanNativeShell/ObjC.lean`).
 **The renderer** keeps UIKit views in step with each new tree: the view of a node (an `LNBox`) is reused
 at the same place for a node of the same kind and updated in place where it can be (containers, text
 inputs, switches, sheets), rebuilt otherwise, and left alone when its node did not change, so typing keeps
-the caret and a sync in progress does not reset scrolling. A screen whose only content is a `list` is a
-grouped list of cards; `sheet` and `alert` present themselves while their node exists (a sheet swiped
+the caret and a sync in progress does not reset scrolling. A list's row newly chosen (`decor.selected`) is
+scrolled into view by as little as it takes, and not at all when it is in view. A screen whose only content is a
+`list` is a grouped list of cards; `sheet` and `alert` present themselves while their node exists (a sheet swiped
 away sends `dismiss`); `tabs` use the platform's tab bar and only the selected tab is built. The app is
 scene-based (`UIApplicationSceneManifest` names `LNSceneDelegate`); a scene saved by an earlier SwiftUI
 build of an app comes back with SwiftUI's own scene delegate, which draws nothing, and is adopted, so an update does not open on an empty
@@ -625,8 +626,8 @@ expected and the test checks nothing was tapped), the last button of a list belo
 that always needs scrolling (down to the oldest log row, back up to the first probe), Face ID in the
 session's EffectScope ended by going to the background (the system's dismissal or a dropped stale answer),
 the selftest through the shell (two BackgroundRuns, an EffectScope drain, the typed clients),
-screenshots written and refused, a row's swipe actions and its context menu, and keys (a button's, a bar
-button's, an input's, and cmd-[ back from a screen).
+screenshots written and refused, a row's swipe actions and its context menu, keys (a button's, a bar
+button's, an input's, and cmd-[ back from a screen), and a chosen row scrolled into view by as little as it takes.
 
 ### Journeys: UI tests as Lean programs on the host
 
