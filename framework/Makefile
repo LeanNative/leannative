@@ -6,8 +6,15 @@
 PY   := /opt/homebrew/bin/python3
 FAKE := $(PY) scripts/fake_cli.py
 BIN  := lean/.lake/build/bin
+# The executables each check runs: a check made alone builds its own, and `check` builds them all at once.
+PROTOCOL_EXES := cli-test-app cmdcli-test-app
+NATIVE_EXES   := background-run-test clients-test effect-scope-test manifest-test regex-test html-test \
+                 native-runtime-test english-journey-test
+RELEASE_EXES  := leannative-release release-test
+# The checks `check` runs side by side, once their executables are built.
+SIDE_BY_SIDE  := run-protocol run-native-support run-release scripts
 
-.PHONY: build axioms protocol native-support release scripts check
+.PHONY: build axioms protocol run-protocol native-support run-native-support release run-release scripts check
 
 build:
 	cd lean && lake build && lake build LeanNative.Journey LeanNative.Journey.English LeanNative.Journey.Regex
@@ -20,7 +27,9 @@ axioms:
 # LeanNative.Cli and the same with commands on LeanNative.CmdCli (LeanNativeTest/CliApp.lean), each after its own
 # `selftest`. The harness waits 0.1 s after every reply, so the three runs go side by side, printed in turn.
 protocol:
-	cd lean && lake build cli-test-app cmdcli-test-app
+	cd lean && lake build $(PROTOCOL_EXES)
+	@$(MAKE) --no-print-directory run-protocol
+run-protocol:
 	$(BIN)/cli-test-app selftest && $(BIN)/cmdcli-test-app selftest
 	@out="$$(mktemp -d)"; \
 	$(PY) -I scripts/protocol_test.py --shape list "$(FAKE)" > "$$out/fake_cli.py" 2>&1 & fake=$$!; \
@@ -36,9 +45,10 @@ protocol:
 # runtime itself (Native.runtime) with a `perform` that throws; and the English journey DSL against a stand-in
 # for the simulator's driver.
 native-support:
-	cd lean && lake build background-run-test clients-test effect-scope-test manifest-test regex-test html-test \
-	  native-runtime-test english-journey-test \
-	  && .lake/build/bin/background-run-test && .lake/build/bin/clients-test && .lake/build/bin/effect-scope-test \
+	cd lean && lake build $(NATIVE_EXES)
+	@$(MAKE) --no-print-directory run-native-support
+run-native-support:
+	cd lean && .lake/build/bin/background-run-test && .lake/build/bin/clients-test && .lake/build/bin/effect-scope-test \
 	  && .lake/build/bin/manifest-test && .lake/build/bin/regex-test && .lake/build/bin/html-test \
 	  && .lake/build/bin/native-runtime-test && .lake/build/bin/english-journey-test
 
@@ -46,11 +56,30 @@ native-support:
 # policy, a small signed app through the bundle checks, and every App Store Connect step but `upload` against
 # scripts/fake_asc.py, a local stand-in for the API.
 release:
-	cd lean && lake build leannative-release release-test && .lake/build/bin/release-test $(PY) ../scripts/fake_asc.py
+	cd lean && lake build $(RELEASE_EXES)
+	@$(MAKE) --no-print-directory run-release
+run-release:
+	cd lean && .lake/build/bin/release-test $(PY) ../scripts/fake_asc.py
 
 # framework/native/ci's scripts, against fixtures: export-evidence and the others' Python, and check-no-swift
 # against small apps clang links here (scripts/tests).
 scripts:
 	$(PY) -I -m unittest discover -s scripts/tests
 
-check: build axioms protocol native-support release scripts
+# The build and the axiom gate, then every executable the checks run in one lake build (lake builds side by side
+# in one package would race over the same outputs), then the four checks side by side, each one's output printed
+# whole, in turn, once all are done. protocol is mostly its 0.1 s waits and scripts mostly ffmpeg, so side by side
+# they take about as long as the longer of the two, where one after another they took the sum of all four.
+check: build axioms
+	cd lean && lake build $(PROTOCOL_EXES) $(NATIVE_EXES) $(RELEASE_EXES)
+	@out="$$(mktemp -d)"; \
+	for t in $(SIDE_BY_SIDE); do \
+	  { $(MAKE) --no-print-directory $$t > "$$out/$$t" 2>&1; echo $$? > "$$out/$$t.status"; } & \
+	done; \
+	wait; status=0; \
+	for t in $(SIDE_BY_SIDE); do \
+	  code="$$(cat "$$out/$$t.status" 2>/dev/null || echo 1)"; \
+	  if [ "$$code" = 0 ]; then echo "make $$t: passed"; else echo "make $$t: FAILED (exit $$code)"; status=1; fi; \
+	  cat "$$out/$$t"; rm -f "$$out/$$t" "$$out/$$t.status"; \
+	done; \
+	rmdir "$$out"; exit $$status
