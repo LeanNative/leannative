@@ -454,6 +454,9 @@ static BOOL LNShowsAt(LNNode n, CGPoint point) {
 
 // -- readiness ---------------------------------------------------------------------------------------------
 
+/// The longest the `scroll` command scrolls for: its 24 steps at 5 s a step.
+static const NSTimeInterval LNScrollTimeout = 120;
+
 static void LNSleep(NSTimeInterval s) { [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:s]]; }
 
 /// Snapshots until `find` names an element or the deadline passes; the hit, in the current snapshot.
@@ -787,7 +790,11 @@ static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags 
         return [self describe:h];
     }
     if ([op isEqualToString:@"scroll"]) {
-        LNHit *h = [self intoView:find name:&name until:[NSDate dateWithTimeIntervalSinceNow:LNAppearTimeout]];
+        // its limit is intoView's steps, not the time an element is given to appear: a long page is many drags,
+        // and a drag with its look takes several seconds on a slow Mac (a GitHub-hosted one gave up six drags
+        // down a page a faster Mac reaches the end of in the same 20 s). The host waits longer than this
+        // (Journey.lean's answerMarginSecs).
+        LNHit *h = [self intoView:find name:&name until:[NSDate dateWithTimeIntervalSinceNow:MAX(LNAppearTimeout, LNScrollTimeout)]];
         CGPoint p;
         return @{@"ok": @YES, @"hittable": LNBool(h && [self hitPointOf:h point:&p] && ![self coverOf:h at:p])};
     }

@@ -499,7 +499,16 @@
     // system's dismissal delivered while the session lived (a cancellation, or on some simulators an error the
     // shell names `unknown`: CI's iOS 26.5 gave one; the log keeps its code and domain), or a stale answer
     // dropped: never a success, and never reported as the person's denial.
-    if (!LNTap(self.app, @"faceID")) return;
+    // The first tap after launch is not always taken: on a GitHub-hosted Mac the button was pressed and the app
+    // logged nothing at all, not even that it was asking, so nothing was there to end. A tap that is not taken
+    // asks nobody, so the button is tapped again until the app says it is asking.
+    NSPredicate *asking = [NSPredicate predicateWithFormat:@"label BEGINSWITH 'asking for Face ID'"];
+    XCUIElement *asked = [[self.app descendantsMatchingType:XCUIElementTypeAny] matchingPredicate:asking].firstMatch;
+    for (int tap = 0; tap < 4 && !asked.exists; tap++) {
+        if (!LNTap(self.app, @"faceID")) return;
+        [asked waitForExistenceWithTimeout:5];
+    }
+    XCTAssertTrue(asked.exists, @"Face ID was tapped and the app never said it was asking");
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:2]];
     [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome];
     [self.app activate];
