@@ -363,21 +363,26 @@ def keyNames : List String := ["return", "escape", "tab", "space", "delete", "up
 /-- The modifiers `pressKey` takes. -/
 def keyModifiers : List String := ["cmd", "shift", "alt", "ctrl"]
 
-/-- A key as `Html.key` writes one (`"down"`, `"cmd+k"`, `"cmd+shift+n"`, `"cmd++"`), case aside: the key (one
-character, or a name of `keyNames`) and its modifiers (of `keyModifiers`), in the order written. -/
+/-- A key as `Html.key` writes one (`"down"`, `"cmd+k"`, `"cmd+shift+n"`, `"cmd++"`, `"#"`, `"G"`): the key (one
+character, or a name of `keyNames`) and its modifiers (of `keyModifiers`), in the order written. The modifiers and a
+name are read in any case. A capital letter is its small one with shift, as the shell reads it and a keyboard types
+it: `"G"` is `("g", ["shift"])`, and `"cmd+G"` is cmd-shift-G, not cmd-G. Any other character is itself, also one
+typed with shift: `"#"` is `("#", [])`, which the driver types as the keys that make it (Shift-3 on a US keyboard). -/
 def parseKey (spec : String) : Except String (String × List String) := do
-  let s := spec.toLower
   let (mods, name) :=
-    if s == "+" then ([], "+")
-    else if s.endsWith "++" then (((s.dropEnd 2).toString.splitOn "+"), "+")
-    else match (s.splitOn "+").reverse with
+    if spec == "+" then ([], "+")
+    else if spec.endsWith "++" then (((spec.dropEnd 2).toString.splitOn "+"), "+")
+    else match (spec.splitOn "+").reverse with
       | name :: mods => (mods.reverse, name)
       | [] => ([], "")
+  let mods := mods.map (·.toLower)
   if let some m := mods.find? (!keyModifiers.contains ·) then
     throw s!"{(Json.str spec).compress}: {(Json.str m).compress} is not a modifier ({", ".intercalate keyModifiers})"
-  unless keyNames.contains name || name.length == 1 do
+  let small := name.toLower
+  if keyNames.contains small then return (small, mods)
+  unless name.length == 1 do
     throw s!"{(Json.str spec).compress} is not a key: one character, or {", ".intercalate keyNames}, after any modifiers joined with +"
-  return (name, mods)
+  return (small, if small != name && !mods.contains "shift" then mods ++ ["shift"] else mods)
 
 /-- Presses a key of the hardware keyboard, with its modifiers, as `Html.key` writes it: `pressKey "down"`,
 `pressKey "cmd+k"`. It goes to whatever has the keyboard: a field being typed in takes a key with neither `cmd` nor

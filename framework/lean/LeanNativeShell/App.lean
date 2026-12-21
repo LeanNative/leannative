@@ -57,7 +57,7 @@ def appFile : List Stmt := [
         .l "config.delegateClass = LNSceneDelegate.class;",
         .l "return config;"],
     .blank,
-    .l "// The view's keys (`decor.key`, `LNKeys`) are commands of the main menu, and this delegate is their target.",
+    .l "// The view's keys (`decor.key`, `decor.keys`, `LNKeys`) are commands of the main menu, and this delegate is their target.",
     b "- (void)buildMenuWithBuilder:(id<UIMenuBuilder>)builder {" [
         .l "[super buildMenuWithBuilder:builder];",
         .l "if (builder.system == UIMenuSystem.mainSystem) [LNKeys build:builder];",

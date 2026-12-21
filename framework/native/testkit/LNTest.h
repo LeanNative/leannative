@@ -102,7 +102,8 @@ NSString *_Nullable LNOpenMenu(XCUIApplication *app, XCUIElement *element, NSStr
 XCUIElement *LNMenuItem(XCUIApplication *app, NSString *title);
 /// LNOpenMenu, then the item named `title` chosen. nil, or why it could not be done.
 NSString *_Nullable LNMenuAction(XCUIApplication *app, XCUIElement *element, NSString *name, NSString *title);
-/// A key pressed with its modifiers, as a keyboard's (`decor.key`): `LNPressKey(app, @"k", XCUIKeyModifierCommand)`.
+/// A key pressed with its modifiers, as a keyboard's (`decor.key`): `LNPressKey(app, @"k", XCUIKeyModifierCommand)`. On a
+/// simulator XCUIKeyboardKeyReturn is pressed as "\n", the Return key there.
 void LNPressKey(XCUIApplication *app, NSString *key, XCUIKeyModifierFlags flags);
 
 NS_ASSUME_NONNULL_END

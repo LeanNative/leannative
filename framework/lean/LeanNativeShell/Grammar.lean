@@ -62,7 +62,8 @@ def decorFields : List Field :=
   [{ key := "tone", ty := .enum "Tone" "standard" }, { key := "mono", ty := .bool }, { key := "badge", ty := .bool },
    { key := "centered", ty := .bool }, { key := "symbol", ty := .str }, { key := "chevron", ty := .bool },
    { key := "swipe", ty := .enum "Swipe" "none" }, { key := "selected", ty := .bool }, { key := "menu", ty := .bool },
-   { key := "key", ty := .str }, { key := "pointer", ty := .str }, { key := "selectable", ty := .bool }]
+   { key := "key", ty := .str }, { key := "keys", ty := .strs }, { key := "pointer", ty := .str }, { key := "selectable", ty := .bool },
+   { key := "autofocus", ty := .bool }, { key := "overField", ty := .bool }]
 
 set_option maxRecDepth 8000 in
 def nodes : List NodeKind :=
@@ -87,7 +88,8 @@ def nodes : List NodeKind :=
     render := [
       .l "LNBuildInput(box, @\"plain\", @\"\", n[@\"placeholder\"], n[@\"value\"], [n[@\"submits\"] boolValue]);",
       b "box.update = ^BOOL(LNBox *b, NSDictionary *m) {" [
-          .l "return LNUpdateInput(b, @\"plain\", @\"plain\", @\"\", m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue]);"] "};"] },
+          .l "return LNUpdateInput(b, @\"plain\", @\"plain\", @\"\", m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue],",
+          .l "                     [m[@\"decor\"][@\"autofocus\"] boolValue]);"] "};"] },
   { tag := "toggle", fields := [str "label", bool "on"],
     render := [
       .l "UIStackView *s = LNStack(UILayoutConstraintAxisHorizontal, 12);",
@@ -123,7 +125,8 @@ def nodes : List NodeKind :=
     render := [
       .l "LNBuildInput(box, n[@\"kind\"], n[@\"label\"], n[@\"placeholder\"], n[@\"value\"], [n[@\"submits\"] boolValue]);",
       b "box.update = ^BOOL(LNBox *b, NSDictionary *m) {" [
-          .l "return LNUpdateInput(b, m[@\"kind\"], b.node[@\"kind\"], m[@\"label\"], m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue]);"] "};"] },
+          .l "return LNUpdateInput(b, m[@\"kind\"], b.node[@\"kind\"], m[@\"label\"], m[@\"placeholder\"], m[@\"value\"], [m[@\"submits\"] boolValue],",
+          .l "                     [m[@\"decor\"][@\"autofocus\"] boolValue]);"] "};"] },
   { tag := "list", fields := [kids],
     render := [
       .l "LNBuildList(box);"] },

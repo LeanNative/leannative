@@ -345,6 +345,11 @@ NSString *_Nullable LNMenuAction(XCUIApplication *app, XCUIElement *element, NSS
 }
 
 void LNPressKey(XCUIApplication *app, NSString *key, XCUIKeyModifierFlags flags) {
+#if !TARGET_OS_MACCATALYST
+    // a simulator takes XCUIKeyboardKeyReturn ("\r") as no key at all (seen on iOS 27.2: no key command, no field's
+    // return); "\n" is its Return key
+    if ([key isEqualToString:XCUIKeyboardKeyReturn]) key = @"\n";
+#endif
     [app typeKey:key modifierFlags:flags];
 }
 

@@ -20,7 +20,10 @@
 #                   Screen Recording permission there is none, and recording.log says why.
 #   UI_OUT          the evidence directory (default $IOS_DIR/build/ui-tests); emptied first, one run at a time
 #   UI_NAME         the result bundle's and recording's name (default ui-tests)
-#   UI_SIMULATOR    (simulator) an existing simulator to use instead (a name or UDID; it is not deleted)
+#   UI_SIMULATOR    (simulator) an existing simulator to use instead (a name or UDID; it is not deleted, and its
+#                   keyboard is left as it is unless UI_KEYBOARD=1)
+#   UI_KEYBOARD=1   (simulator) UI_SIMULATOR's keyboard set for the tests' typing, as a throwaway's is: for a
+#                   simulator a CI job made for its own runs, never one someone uses
 #   UI_RUNTIME      (simulator) the iOS runtime, e.g. com.apple.CoreSimulator.SimRuntime.iOS-26-5 (default: the newest
 #                   that has UI_DEVICE_TYPE)
 #   UI_DEVICE_TYPE  (simulator) the model (default iPhone 17 Pro), so screenshots keep their size from run to run:
@@ -249,9 +252,10 @@ printf '%s\n' "$DEVICE" > "$OUT/device.json"
 # runs: one after another, these took about two and a half minutes of a CI run. `xcodebuild test` then has
 # nothing left to build.
 if [ "$PLATFORM" = iossim ]; then
-  # a throwaway's keyboard set for the tests' typing (a simulator UI_SIMULATOR names is left as it is)
+  # a throwaway's keyboard set for the tests' typing (a simulator UI_SIMULATOR names is left as it is, unless
+  # UI_KEYBOARD=1)
   { xcrun simctl boot "$UDID" 2>/dev/null || true; xcrun simctl bootstatus "$UDID" -b >/dev/null &&
-    { [ -z "$THROWAWAY" ] || "$CI/simulator" keyboard "$UDID"; }; } &
+    { { [ -z "$THROWAWAY" ] && [ "${UI_KEYBOARD:-0}" != 1 ]; } || "$CI/simulator" keyboard "$UDID"; }; } &
   BOOT_PID=$!
 fi
 [ "${UI_PREPARED:-0}" = 1 ] || PREPARE_ONLY=1 OUT="${BUILD_OUT:-$IOS_DIR/build}" "$CI/build-ios" Debug "$PLATFORM"

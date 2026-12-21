@@ -19,11 +19,13 @@ def wire (h : Html Nat) : Json := h.toWire.toJson
 /-- The node's `"decor"` on the wire, with any field not given its default. -/
 def decorJson (tone : String := "standard") (mono badge centered : Bool := false) (symbol : String := "")
     (chevron : Bool := false) (swipe : String := "none") (selected : Bool := false) (menu : Bool := false)
-    (key : String := "") (pointer : String := "") (selectable : Bool := false) : Json :=
+    (key : String := "") (pointer : String := "") (selectable : Bool := false) (keys : List String := [])
+    (autofocus : Bool := false) (overField : Bool := false) : Json :=
   Json.mkObj [("tone", Json.str tone), ("mono", Json.bool mono), ("badge", Json.bool badge),
               ("centered", Json.bool centered), ("symbol", Json.str symbol), ("chevron", Json.bool chevron),
               ("swipe", Json.str swipe), ("selected", Json.bool selected), ("menu", Json.bool menu),
-              ("key", Json.str key), ("pointer", Json.str pointer), ("selectable", Json.bool selectable)]
+              ("key", Json.str key), ("keys", Json.arr (keys.map Json.str).toArray), ("pointer", Json.str pointer),
+              ("selectable", Json.bool selectable), ("autofocus", Json.bool autofocus), ("overField", Json.bool overField)]
 
 def label : Html Nat := .text "1,000 sats" .body
 
@@ -154,6 +156,20 @@ def menusAndKeys : IO Unit := do
     (Json.mkObj [("t", Json.str "text"), ("s", Json.str "Select me"), ("style", Json.str "body"),
       ("id", Json.str "words"), ("decor", decorJson (selectable := true))])
   check "a selectable text has no click" (words.dispatch [] .click == none)
+  -- a field that takes the keyboard when it appears is the input it was, with one decor: typing is its own input,
+  -- and it composes with a key (cmd-F puts the cursor in it later as well)
+  let command : Html Nat := Html.autofocus (.identified "command" (.input .plain "" "Type a command" "" (fun s => s.length) none))
+  same "an autofocus input: the input's own keys, its id and one decor" command
+    (Json.mkObj [("t", Json.str "input"), ("kind", Json.str "plain"), ("label", Json.str ""),
+      ("placeholder", Json.str "Type a command"), ("value", Json.str ""), ("submits", Json.bool false),
+      ("id", Json.str "command"), ("decor", decorJson (autofocus := true))])
+  check "an autofocus input's typing is its own input" (command.dispatch [] (.input "arch") == some 4)
+  check "an autofocus input has no click" (command.dispatch [] .click == none)
+  check "autofocus and a key chained: one decor with both"
+    (((Html.key "cmd+f" command).toWire.toJson.getObjVal? "decor").toOption == some (decorJson (key := "cmd+f") (autofocus := true)))
+  let field : Html Nat := Html.autofocus (.field "Search" "" (fun _ => 0) none)
+  check "an autofocus field: one decor on the field"
+    ((field.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (autofocus := true)))
   -- on a screen the key is its pull to refresh, the screen's own click; on an input it is the cursor, no event
   let screen : Html Nat := Html.key "cmd+shift+n" (.screen "Inbox" none [Html.key "cmd+f" (.input .plain "" "Search" "" (fun _ => 1) none)] (onRefresh := some 5))
   check "a screen with a key: its click is its refresh" (screen.dispatch [] .click == some 5)
@@ -161,6 +177,55 @@ def menusAndKeys : IO Unit := do
   let both : Html Nat := Html.key "cmd+k" (Html.key "cmd+j" (Html.inMenu (.button "B" .plain (some 1))))
   check "an outer key replaces an inner one, and keeps the rest"
     ((both.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (menu := true) (key := "cmd+k")))
+  -- a command bar's keys over its field (`Html.keyOverField`): the key and its claim in one decor, the button's
+  -- click as it was; a plain `Html.key` claims nothing, and the claim goes with its key: an outer plain key drops
+  -- an inner claim, an outer claim stands over an inner plain key, and other decor keeps it
+  let next : Html Nat := Html.keyOverField "down" (.identified "next" (.button "Next" .plain (some 6)))
+  same "a key over a field: the button's own keys, its id and one decor with the key and its claim" next
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Next"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("id", Json.str "next"), ("decor", decorJson (key := "down") (overField := true))])
+  check "a key over a field changes nothing a click does" (next.dispatch [] .click == some 6)
+  check "a plain key does not claim it over a field"
+    ((sync.toWire.toJson.getObjVal? "decor").toOption.bind (·.getObjValAs? Bool "overField" |>.toOption) == some false)
+  let run : Html Nat := Html.key "return" (Html.keyOverField "up" (Html.symbol "play" (.button "Run" .primary (some 7))))
+  check "an outer plain key replaces an inner one's key and its claim over a field"
+    ((run.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "return")))
+  let claimed : Html Nat := Html.keyOverField "return" (Html.key "cmd+r" (.button "Run" .primary (some 7)))
+  check "an outer key over a field replaces an inner plain key"
+    ((claimed.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (key := "return") (overField := true)))
+  let kept : Html Nat := Html.symbol "play" (Html.keyOverField "up" (.button "Run" .primary (some 7)))
+  check "decor with no key keeps an inner key's claim over a field"
+    ((kept.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (symbol := "play") (key := "up") (overField := true)))
+
+/-- Several keys on one node (`Decor.keys`, `Html.keys`): a letter beside a command key for the same button. The
+node, its click and its place in the tree are what they were; on the wire `"keys"` lists them, `"key"` keeps the
+single-key API's, and the shell makes one command a key (`Decor.allKeys`: `key` first, none twice). -/
+def severalKeys : IO Unit := do
+  let done : Html Nat := Html.keys ["e", "cmd+e"] (.identified "done" (.button "Done" .plain (some 7)))
+  same "a button with several keys: the button's own keys, its id and one decor with the list" done
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Done"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("id", Json.str "done"), ("decor", decorJson (keys := ["e", "cmd+e"]))])
+  check "several keys change nothing a click does" (done.dispatch [] .click == some 7 && done.toWire.advertises [] .click)
+  -- the single-key API is unchanged, and the two compose whichever is outside
+  let next : Html Nat := Html.keys ["j"] (Html.key "down" (.button "Next" .plain (some 1)))
+  same "keys over a key: both on the wire" next
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Next"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("decor", decorJson (key := "down") (keys := ["j"]))])
+  let next' : Html Nat := Html.key "down" (Html.keys ["j"] (.button "Next" .plain (some 1)))
+  check "a key over keys: the same decor" (next'.toWire.toJson.compress == next.toWire.toJson.compress)
+  -- chained `keys` add up, inner first, none twice
+  let chained : Html Nat := Html.keys ["k", "j"] (Html.keys ["j", "up"] (Html.inMenu (.button "Prev" .plain (some 2))))
+  check "chained keys add up, inner first, none twice"
+    ((chained.toWire.toJson.getObjVal? "decor").toOption == some (decorJson (menu := true) (keys := ["j", "up", "k"])))
+  check "allKeys: the key, then the list, none twice"
+    (({ key := "e", keys := ["cmd+e", "e", "", "#"] } : Decor).allKeys == ["e", "cmd+e", "#"])
+  check "allKeys of a node with neither is empty" ((default : Decor).allKeys == [])
+  check "allKeys of the single-key API is that key" (({ key := "cmd+r" } : Decor).allKeys == ["cmd+r"])
+  -- an empty list is no decoration's business: a node with none has the default
+  let plain : Html Nat := Html.keys [] (.button "Plain" .plain (some 3))
+  same "an empty list of keys is the default decor" plain
+    (Json.mkObj [("t", Json.str "button"), ("label", Json.str "Plain"), ("role", Json.str "plain"),
+      ("enabled", Json.bool true), ("decor", decorJson)])
 
 def main : IO UInt32 := do
   composition
@@ -168,6 +233,7 @@ def main : IO UInt32 := do
   swipes
   columns
   menusAndKeys
+  severalKeys
   let n ← failures.get
   IO.println (if n == 0 then "html: all passed" else s!"html: {n} FAILED")
   return if n == 0 then 0 else 1
