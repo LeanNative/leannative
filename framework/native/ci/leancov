@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A LeanNative app's source coverage with LeanCov (github.com/LeanNative/leancov), for CI and by hand.
+"""A LeanNative app's source coverage with LeanCov (github.com/leanplusplus/leancov), for CI and by hand.
 
 The app keeps a `leancov.toml` (LeanCov's own format: `[leancov]`, `[[package]]`, `[[suite]]`; see its README) that
 names the Lake packages to instrument and, optionally, test executables to run. This script stages the
