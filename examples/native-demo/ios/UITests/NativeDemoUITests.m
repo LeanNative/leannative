@@ -369,9 +369,25 @@
     if (!LNTap(self.app, @"openCommands") || !LNWait(self.app, @"command")) return;
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return focused(@"command"); }), @"the command field did not take the keyboard as its sheet opened");
     XCTAssertFalse(focused(@"commandElsewhere"), @"the field that is not marked has the keyboard as the sheet opened");
-    // typed with no tap: the keys are the field's, and the trees they make keep the keyboard there
-    [self.app typeText:@"arch"];
-    XCUIElement *echo = LNElement(self.app, @"commandEcho");
+    // typed with no tap: the keys are the field's, and the trees they make keep the keyboard there. A person types
+    // once the keyboard is up: on a phone the test waits for it too. On a fresh hosted simulator this is the run's
+    // first keyboard, and keys typed while it was still coming were nobody's: the field had the keyboard (above),
+    // and the text stayed empty. So the word is typed again while the field is still empty; a key is not kept, so
+    // a word that is taken is typed once, and a field that never takes typing still fails here
+    XCUIElement *echo = LNElement(self.app, @"commandEcho"), *command = LNElement(self.app, @"command");
+#if !TARGET_OS_MACCATALYST
+    BOOL keyboard = LNPoll(10, 0.2, ^BOOL{ return self.app.keyboards.count > 0; });
+    NSLog(@"autofocus: the on-screen keyboard is %@ before typing", keyboard ? @"up" : @"not up (a hardware keyboard?)");
+#endif
+    BOOL (^empty)(void) = ^BOOL{
+        NSString *text = LNText(command);
+        return [LNText(echo) isEqualToString:@"No command yet"] && (text.length == 0 || [text isEqualToString:@"Type a command"]);
+    };
+    for (int typed = 0; typed < 3 && empty(); typed++) {
+        if (typed > 0) NSLog(@"autofocus: typed again (%d), the field still empty and %@ the keyboard", typed, focused(@"command") ? @"with" : @"without");
+        [self.app typeText:@"arch"];
+        LNPoll(3, 0.1, ^BOOL{ return !empty(); });
+    }
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(echo) isEqualToString:@"Command: arch"]; }), @"typed into the sheet: %@", LNText(echo));
     XCTAssertTrue(focused(@"command"), @"the command field lost the keyboard while it was typed in");
     // the person moves to the other field and types there; Clear makes a tree that changes the command field

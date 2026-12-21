@@ -898,7 +898,10 @@ while one is being typed in, unless its node claims it over the field (`Html.key
 then up, down and return (those three only, with no modifier) are the node's over a one-line field, which keeps the
 keyboard, as a command bar's field does while its arrows move the choice below it and return runs it. The claim is
 checked when the key is pressed (`LNKeys available:`): not over a multi-line input, whose lines and new line they
-are, nor over a field with marked text, an input method's word being composed. A capital letter is its small one with shift: `"G"`
+are, nor over a field with marked text, an input method's word being composed. On a Mac a claimed return over a
+one-line field is not the menu's command (the menu shows it greyed while the field is typed in): return reached the
+field there even with the command in place, and the field gave up the keyboard and submitted. The field's own return
+(`textFieldShouldReturn:`) does the node's instead (`LNKeys returnOverField`), keeps the keyboard and does not submit. A capital letter is its small one with shift: `"G"`
 is the command of input `g` with `UIKeyModifierShift`, which Shift-G sends, and `"g"` is another key (UIKit reads
 a command's input `G` with no flags as plain g: Shift-G would be nobody's key). Any other character typed with
 shift is itself, with no flags: `"#"` is input `#`, which UIKit matches when Shift-3 types it on a US keyboard.
