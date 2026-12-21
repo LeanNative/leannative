@@ -122,8 +122,11 @@ jobs:
           APP_ROOT: NativeDemo
           SCHEME: NativeDemo
         run: |
+          # without the selftest, which takes seven to eight minutes on a simulator on any Mac: ui-catalyst
+          # runs it through the Mac shell in a minute and a half, and it is still there to run by hand
           UI_OUT="$RUNNER_TEMP/native-demo/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" UI_PREPARED=1 \
-            DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" framework/native/ci/ui-tests
+            DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" framework/native/ci/ui-tests \
+            -skip-testing:NativeDemoUITests/NativeDemoUITests/testSelftestThroughTheShell
       - name: "native-demo: journeys on a simulator (Lean on the host, the kit's driver in the app), their claims and spec"
         env:
           APP_DIR: examples/native-demo

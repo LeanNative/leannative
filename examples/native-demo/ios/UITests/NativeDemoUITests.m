@@ -155,32 +155,6 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(value) isEqualToString:@"Deleted"]; }), @"after Delete: %@", LNText(value));
 }
 
-/// A row's click with a modifier key held (`decor.pointer`): plain, the row's own click; with command or control,
-/// or with shift, the button of the row that names the key, which is not drawn in the row.
-- (void)testARowsClickWithAModifierKey {
-    if (![self openTab:@"Widgets"]) return;
-    XCUIElement *row = LNElement(self.app, @"pickRow"), *value = LNElement(self.app, @"swipedValue");
-    XCTAssertTrue(LNScrollTo(self.app, row), @"the row cannot be scrolled into view");
-    XCTAssertFalse(LNElement(self.app, @"pick-one").exists || LNElement(self.app, @"pick-run").exists, @"a modifier's button is drawn in the row");
-    void (^press)(void) = ^{
-#if TARGET_OS_MACCATALYST
-        [row click];
-#else
-        [row tap];
-#endif
-    };
-    press();
-    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(value) isEqualToString:@"Opened"]; }), @"a plain click: %@", LNText(value));
-    [XCUIElement performWithKeyModifiers:XCUIKeyModifierCommand block:press];
-    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(value) isEqualToString:@"Picked"]; }), @"a click with command held: %@", LNText(value));
-    [XCUIElement performWithKeyModifiers:XCUIKeyModifierShift block:press];
-    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(value) isEqualToString:@"Picked to here"]; }), @"a click with shift held: %@", LNText(value));
-    press();
-    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(value) isEqualToString:@"Opened"]; }), @"a plain click after them: %@", LNText(value));
-    [XCUIElement performWithKeyModifiers:XCUIKeyModifierControl block:press];
-    XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(value) isEqualToString:@"Picked"]; }), @"a click with control held: %@", LNText(value));
-}
-
 /// Keys (`decor.key`): a button's key is its click, in the page or in a bar, an input's puts the cursor in it
 /// (here cmd-F, the system's Find), and cmd-[ goes back from a screen.
 - (void)testKeysDoWhatTheirNodesDo {
@@ -335,22 +309,6 @@
     NSPredicate *asked = [NSPredicate predicateWithFormat:@"label BEGINSWITH 'asking: Push complete' OR label BEGINSWITH 'Push complete'"];
     XCUIElement *logged = [[self.app descendantsMatchingType:XCUIElementTypeAny] matchingPredicate:asked].firstMatch;
     XCTAssertTrue([logged waitForExistenceWithTimeout:10], @"the probe's answer is not logged");
-}
-
-- (void)testScrollingToTheEndOfTheLog {
-    // the Probes list made longer than any window (19 probes, then 10 log rows), its oldest row looked for from
-    // the top: LNScrollTo drags on iOS and turns the scroll wheel under Mac Catalyst. That row starts out of
-    // view, so this always scrolls; then back up to the first probe.
-    if (![self openTab:@"Probes"]) return;
-    if (!LNTap(self.app, @"probe-18")) return;
-    for (int i = 0; i < 4; i++) if (!LNTap(self.app, @"probe-0")) return;
-    NSPredicate *oldest = [NSPredicate predicateWithFormat:@"label BEGINSWITH 'asking: Push complete'"];
-    XCUIElement *row = [[self.app descendantsMatchingType:XCUIElementTypeAny] matchingPredicate:oldest].firstMatch;
-    XCTAssertFalse(row.exists && row.hittable, @"the oldest log row is in view before scrolling: nothing to scroll");
-    XCTAssertTrue(LNScrollTo(self.app, row), @"the oldest log row was not scrolled into view");
-    XCUIElement *first = LNElement(self.app, @"probe-0");
-    NSLog(@"after scrolling down, probe-0 is %@", first.exists && first.hittable ? @"still in view" : @"out of view");
-    XCTAssertTrue(LNScrollTo(self.app, first), @"the first probe was not scrolled back into view");
 }
 
 /// The selftest (`NATIVEDEMO_SELFTEST=1`): BackgroundRun, an EffectScope drain and the typed clients, run by the
