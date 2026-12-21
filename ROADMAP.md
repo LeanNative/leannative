@@ -25,7 +25,7 @@ proven `Html`/`Session`/`Spec` core. Day-to-day defects and narrower tasks live 
 
 ## Planned: post-link binary checking via standalone `lean-bincheck`
 
-Status today: nothing in this section runs in LeanNative. [`lean-bincheck`](https://github.com/posix4e/lean-bincheck)
+Status today: nothing in this section runs in LeanNative. [`lean-bincheck`](https://github.com/leanplusplus/lean-bincheck)
 is an early, unproved linter over `objdump -d` text. It is not a lift into Lean and has no decoder, and it reports
 CLEAN on four functions that branch on a secret (lean-bincheck #1). ARM64 Mach-O is untested in its CI, its
 `dudect` oracle is not run in CI, and its manifest is hand-written; no compiler emits `.secret.json` yet. The
@@ -87,9 +87,9 @@ and post-link binary inspection in one application, governed by LeanNative's own
 ## Related references
 
 - **Interactive workbench preview (browser):**
-  [Lean Developer Workbench Preview](https://posix4e.github.io/lean-unique/inspector.html)
+  [Lean Developer Workbench Preview](https://leanplusplus.github.io/lean-unique/inspector.html)
 - **Cross-project compiler and verification roadmap:**
-  [Lean Uniqueness & Secrecy Roadmap](https://posix4e.github.io/lean-unique/roadmap.html)
+  [Lean Uniqueness & Secrecy Roadmap](https://leanplusplus.github.io/lean-unique/roadmap.html)
 - **Companion book (outside-in LeanNative and five-seam verification):**
   [Growing Verified Systems](https://posix4e.github.io/growing-verified-systems/)
 - **Journeys and QA guide:** [docs/JOURNEYS.md](docs/JOURNEYS.md)
