@@ -6,12 +6,11 @@ name: check
 # (and for the frameworks its manifest's `uses` decides), and reused by its UI tests and journeys, every run on one
 # simulator the job makes for them. Journeys run there only: each example's run is audited by journey-qa, strict
 # (the heuristic backend, Vision OCR over the PNGs, --require-png, never --allow-unjudged), and the SPEC.md its
-# passing run writes must be the committed JOURNEYS_SPEC.md. Then the media leannative.com publishes
-# (journey-media-<example>).
+# passing run writes must be the committed JOURNEYS_SPEC.md. Then native-demo for Mac Catalyst, and the media
+# leannative.com publishes (journey-media-<example>).
 #
-# `ui-catalyst`: native-demo for Mac Catalyst, its Debug build (checked for Swift, and that the app links no XCTest)
-# and its UI tests there. It cannot join `check`: it clicks, scrolls and types with the real mouse and keyboard of
-# the runner's logged-in session, so it always runs on GitHub's runner,
+# `ui-catalyst`: native-demo's UI tests under Mac Catalyst. It cannot join `check`: it clicks, scrolls and types
+# with the real mouse and keyboard of the runner's logged-in session, so it always runs on GitHub's runner,
 # while `check` may run on the self-hosted Mac the repository variable MACOS_RUNNER names (while GitHub's are
 # backed up; unset it before that Mac goes away, or the job waits for it), where those clicks would land on
 # someone's desktop. GitHub runs at most five macOS jobs at a time for the whole organization: these are two.
@@ -175,13 +174,30 @@ jobs:
             --evidence "$RUNNER_TEMP/native-demo/evidence-journeys" --journeys examples/native-demo/NativeDemo/Journeys.lean \
             --test-prefix test --field app=native-demo
           test -s "$RUNNER_TEMP/native-demo/journey-media/screenshots/journey-widgets.png"
-      # after the UI tests' build-for-testing, in the same derived data: the tests link XCTest, the app must not
-      # (ui-catalyst checks the Mac Catalyst app the same way)
-      - name: "native-demo: the app links no XCTest"
+      # after the simulator's runs: build-ios prepares the app's sources for the platform it builds, and the runs
+      # above took the simulator's as they were (UI_PREPARED)
+      - name: "native-demo for Mac Catalyst; the UI tests build for it; no app links XCTest"
+        env:
+          APP_DIR: examples/native-demo
+          APP_ROOT: NativeDemo
+          SCHEME: NativeDemo
         run: |
-          app="$RUNNER_TEMP/native-demo/dd/Build/Products/Debug-iphonesimulator/NativeDemo.app/NativeDemo"
-          if otool -L "$app" | grep -i xctest; then echo "::error::$app links XCTest"; exit 1; fi
-          echo "the app links no XCTest"
+          set -euo pipefail
+          framework/native/scripts/fetch_lean_x86_64.sh "$RUNNER_TEMP/lean-x86_64"
+          export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
+          dd="$RUNNER_TEMP/native-demo/dd-catalyst"
+          DERIVED_DATA="$dd" BUILD_LOG="$RUNNER_TEMP/native-demo/Debug-maccatalyst.log" framework/native/ci/build-ios Debug maccatalyst
+          framework/native/ci/check-no-swift "$RUNNER_TEMP/native-demo/Debug-maccatalyst.log" "$dd/Build/Products/Debug-maccatalyst/$SCHEME.app"
+          # the test kit's Catalyst branches compile (the ui-catalyst job runs them)
+          xcodebuild -project examples/native-demo/ios/NativeDemo.xcodeproj -scheme "$SCHEME" -configuration Debug \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath "$dd" \
+            build-for-testing > "$RUNNER_TEMP/native-demo/Debug-maccatalyst-tests.log" 2>&1 \
+            || { tail -40 "$RUNNER_TEMP/native-demo/Debug-maccatalyst-tests.log"; exit 1; }
+          for app in "$RUNNER_TEMP/native-demo/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app/$SCHEME" \
+                     "$dd/Build/Products/Debug-maccatalyst/$SCHEME.app/Contents/MacOS/$SCHEME"; do
+            if otool -L "$app" | grep -i xctest; then echo "::error::$app links XCTest"; exit 1; fi
+          done
+          echo "no app links XCTest"
 
       # simple and bluetooth-auth: the Debug simulator build (checked for Swift, and for the frameworks the
       # manifest's `uses` decides: simple links neither CoreBluetooth nor LocalAuthentication, bluetooth-auth
@@ -240,7 +256,8 @@ jobs:
         if: always() && env.UI_SIMULATOR != ''
         run: |
           xcrun simctl shutdown "$UI_SIMULATOR" >/dev/null 2>&1 || true
-          xcrun simctl delete "$UI_SIMULATOR"
+          # cleaning up, not a check: a simulator left behind fails no run and holds back no media
+          xcrun simctl delete "$UI_SIMULATOR" || echo "::warning::the simulator $UI_SIMULATOR was not deleted"
       - name: Publish simple's media (leannative.com takes them from main's runs)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -266,14 +283,14 @@ jobs:
             ${{ runner.temp }}/bluetooth-auth/
             examples/native-demo/ios/build/*.log
             !${{ runner.temp }}/*/dd/
+            !${{ runner.temp }}/*/dd-catalyst/
             !${{ runner.temp }}/*/*/*.xcresult/**/private/
           if-no-files-found: warn
           retention-days: 14
 
-  # native-demo for Mac Catalyst: its Debug build, with no Swift and no XCTest in the app, and the same UI tests
-  # there, on the runner's own logged-in session: the kit's click, scroll wheel and Command-A paths through the
-  # Mac shell; recorded as a Mac Catalyst run (run.json, device.json), which export-evidence checks against the
-  # result bundle
+  # the same UI tests under Mac Catalyst, on the runner's own logged-in session: the kit's click and Command-A
+  # paths, and the scroll wheel where a list runs past the window, through the Mac shell; recorded as a Mac
+  # Catalyst run (run.json, device.json), which export-evidence checks against the result bundle
   ui-catalyst:
     runs-on: macos-26
     timeout-minutes: 90
@@ -321,26 +338,13 @@ jobs:
           t=$(cat framework/lean/lean-toolchain)
           have=$("$ELAN" toolchain list)
           awk '{print $1}' <<< "$have" | grep -qxF "$t" || "$ELAN" toolchain install "$t"
-      # the Debug build the UI tests then reuse (UI_PREPARED), as `check` does for the simulator
-      - name: native-demo for Mac Catalyst, Debug, with no Swift
+      - name: native-demo UI tests under Mac Catalyst
         run: |
           set -euo pipefail
           framework/native/scripts/fetch_lean_x86_64.sh "$RUNNER_TEMP/lean-x86_64"
-          LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
-          export LEAN_X86_64_PREFIX
-          echo "LEAN_X86_64_PREFIX=$LEAN_X86_64_PREFIX" >> "$GITHUB_ENV"
-          DERIVED_DATA="$RUNNER_TEMP/dd" BUILD_LOG="$RUNNER_TEMP/Debug-maccatalyst.log" framework/native/ci/build-ios Debug maccatalyst
-          framework/native/ci/check-no-swift "$RUNNER_TEMP/Debug-maccatalyst.log" "$RUNNER_TEMP/dd/Build/Products/Debug-maccatalyst/$SCHEME.app"
-      - name: native-demo UI tests under Mac Catalyst
-        run: |
-          UI_PLATFORM=maccatalyst UI_OUT="$RUNNER_TEMP/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" UI_PREPARED=1 \
+          export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
+          UI_PLATFORM=maccatalyst UI_OUT="$RUNNER_TEMP/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" \
             DERIVED_DATA="$RUNNER_TEMP/dd" framework/native/ci/ui-tests
-      # after the tests' build-for-testing, in the same derived data: the tests link XCTest, the app must not
-      - name: The Mac Catalyst app links no XCTest
-        run: |
-          app="$RUNNER_TEMP/dd/Build/Products/Debug-maccatalyst/$SCHEME.app/Contents/MacOS/$SCHEME"
-          if otool -L "$app" | grep -i xctest; then echo "::error::$app links XCTest"; exit 1; fi
-          echo "the app links no XCTest"
       - name: Save the Lean builds (on main only)
         if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -360,7 +364,6 @@ jobs:
           path: |
             ${{ runner.temp }}/ui/
             ${{ runner.temp }}/evidence/
-            ${{ runner.temp }}/Debug-maccatalyst.log
             !${{ runner.temp }}/ui/*.xcresult/**/private/
           if-no-files-found: warn
           retention-days: 14

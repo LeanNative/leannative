@@ -399,8 +399,8 @@ docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-on
   ios-app.yml               the reusable CI workflow for an app
   ios-release.yml           the reusable release workflow for an app (TestFlight, GitHub release)
   check.yml                 this repository's own CI: one sequential `check` job (make check; each example's simulator
-                            build, UI tests and journeys) and `ui-catalyst` (native-demo's build for Mac Catalyst and its
-                            UI tests there)
+                            build, UI tests and journeys; native-demo for Mac Catalyst) and `ui-catalyst` (native-demo's
+                            UI tests under Mac Catalyst)
 framework/
   lean/                     Lake package `leannative`
     LeanNative/                Html, Wire, Erase, Program, Spec, Cmd (proven core); Json, Cli, CmdCli, Selftest,
