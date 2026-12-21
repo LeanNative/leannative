@@ -3,10 +3,10 @@ name: check
 #
 # `check`, one sequential job: checkout and the Lean build once; `make check` (the framework's build, proof and
 # axiom gate, protocol harness, unit suites); then each example's Debug simulator build, once, checked for Swift
-# (and for the frameworks its manifest's `uses` decides), and reused by its UI tests and journeys on a throwaway
-# simulator. Journeys run there only: each example's run is audited by journey-qa, strict (the heuristic backend,
-# Vision OCR over the PNGs, --require-png, never --allow-unjudged), and the SPEC.md its passing run writes must be
-# the committed JOURNEYS_SPEC.md. Then native-demo for Mac Catalyst, and the media leannative.com publishes
+# (and for the frameworks its manifest's `uses` decides), and reused by its UI tests and journeys, every run on one
+# simulator the job makes for them. Journeys run there only: each example's run is audited by journey-qa, strict
+# (the heuristic backend, Vision OCR over the PNGs, --require-png, never --allow-unjudged), and the SPEC.md its
+# passing run writes must be the committed JOURNEYS_SPEC.md. Then native-demo for Mac Catalyst, and the media leannative.com publishes
 # (journey-media-<example>).
 #
 # `ui-catalyst`: native-demo's UI tests under Mac Catalyst. It cannot join `check`: it clicks, scrolls and types
@@ -101,7 +101,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
       # native-demo: one Debug simulator build, reused by its UI tests (the framework's XCTest kit against real
-      # controls) and its journeys, each on a throwaway simulator. Each example's journeys are checked the same way:
+      # controls) and its journeys. Each example's journeys are checked the same way:
       # journey-qa judges each English claim against the text Vision OCR reads in its own screenshot, or its step's
       # actions, none left unjudged; the SPEC.md the passing run writes must be the committed JOURNEYS_SPEC.md
       # (regenerate one by copying a passing run's, or with UI_JOURNEY="… journeys --spec-out <path>")
@@ -116,6 +116,17 @@ jobs:
           export DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" BUILD_LOG="$RUNNER_TEMP/native-demo/Debug-iossim.log"
           framework/native/ci/build-ios Debug iossim
           framework/native/ci/check-no-swift "$BUILD_LOG" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+      # One simulator for the four runs below (native-demo's UI tests and journeys, simple's and bluetooth-auth's
+      # journeys) instead of a throwaway for each: a boot on a hosted runner is minutes of CPU, paid here once.
+      # ui-tests waits for the boot and sets the keyboard (UI_KEYBOARD) as it does a throwaway's; a run of an app
+      # the simulator already ran uninstalls it first, so each run starts from a fresh install as it did on a new
+      # simulator; and it is deleted after the last run, whatever happened.
+      - name: One simulator for the runs below
+        run: |
+          set -euo pipefail
+          udid="$(framework/native/ci/simulator create "check $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")"
+          echo "UI_SIMULATOR=$udid" >> "$GITHUB_ENV"
+          echo "UI_KEYBOARD=1" >> "$GITHUB_ENV"
       - name: "native-demo: UI tests"
         env:
           APP_DIR: examples/native-demo
@@ -132,6 +143,9 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/native-demo/journeys"
+          # the UI tests ran this app on this simulator: a fresh install, as on a new simulator
+          app="$RUNNER_TEMP/native-demo/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app"
+          xcrun simctl uninstall "$UI_SIMULATOR" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
           UI_OUT="$out" UI_NAME=journeys UI_PREPARED=1 DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" \
             UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
           test -s "$out/screenshots/journey-widgets.png"
@@ -177,7 +191,7 @@ jobs:
 
       # simple and bluetooth-auth: the Debug simulator build (checked for Swift, and for the frameworks the
       # manifest's `uses` decides: simple links neither CoreBluetooth nor LocalAuthentication, bluetooth-auth
-      # both), then the journeys on a throwaway simulator with a recording, made into journey-media-<example>.
+      # both), then the journeys on the job's simulator with a recording, made into journey-media-<example>.
       # simple's Debug app is built from a LeanCov-instrumented copy (examples/simple/leancov.toml, as ios-app.yml's
       # `leancov` input does it), so its journeys' run is a coverage profile; its Release build, from the
       # uninstrumented tree, must hold no LeanCov.
@@ -233,6 +247,11 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Delete the simulator
+        if: always() && env.UI_SIMULATOR != ''
+        run: |
+          xcrun simctl shutdown "$UI_SIMULATOR" >/dev/null 2>&1 || true
+          xcrun simctl delete "$UI_SIMULATOR"
       - name: Publish simple's media (leannative.com takes them from main's runs)
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
