@@ -712,7 +712,7 @@ xcodebuild -project examples/native-demo/ios/NativeDemo.xcodeproj -scheme Native
   -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' -derivedDataPath /tmp/dd-team "${SIGN[@]}" build
 open -n --env NATIVEDEMO_SELFTEST=1 --stdout /tmp/selftest.out /tmp/dd-team/Build/Products/Debug-maccatalyst/NativeDemo.app
 # the UI tests: they take over the pointer and keyboard; no recording of the whole screen
-TEST_RUNNER_NATIVEDEMO_KEYCHAIN=access-group UI_PLATFORM=maccatalyst UI_RECORDING=none \
+UI_PLATFORM=maccatalyst UI_RECORDING=none \
   APP_DIR=examples/native-demo APP_ROOT=NativeDemo SCHEME=NativeDemo framework/native/ci/ui-tests "${SIGN[@]}"
 ```
 
@@ -747,8 +747,6 @@ either way.
 The UI tests need macOS's Automation Mode, which a Mac that asks for authentication to enable it
 (`automationmodetool` says which) prompts for on the first run: someone at the Mac answers it, or enables
 it beforehand with `sudo automationmodetool enable-automationmode-without-authentication`.
-`TEST_RUNNER_NATIVEDEMO_KEYCHAIN=access-group` tells the selftest test to expect the real Keychain rather
-than `-34018`.
 
 **On a device: `framework/native/ci/device-run`.** What only an iPhone or iPad shows, in one run of
 native-demo, kept as evidence. A person runs it, at a Mac with the device connected and unlocked:
