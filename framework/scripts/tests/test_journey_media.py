@@ -375,6 +375,59 @@ class PrepareTests(Fixture):
         self.assertFalse(self.out.exists())
 
 
+class MadeAlreadyTests(Fixture):
+    """--evidence: an export-evidence export of the run, published without exporting the run again."""
+
+    def setUp(self):
+        super().setUp()
+        (self.journey / "journey.mp4").write_bytes(mp4(1206, 2622, 90.0, padding=1000))
+        self.made = self.base / "evidence"
+        exporter.export(self.journey, self.made, argparse.Namespace(
+            name=None, screenshots=None, video_out=None, max_video_bytes=media.MAX_BYTES, transcode="auto",
+            app_metadata=None, source_revision=None, require_passed=True))
+
+    def test_the_export_is_published_as_the_run_would_be(self):
+        self.run_prepare(video="videos/app.mp4")
+        alone = self.manifest()
+        shutil.move(self.out, self.base / "alone")
+        # nothing is exported or encoded a second time
+        self.patch(exporter, "export", mock.Mock(side_effect=AssertionError("exported again")))
+        self.run_prepare(video="videos/app.mp4", evidence=self.made)
+        made = self.manifest()
+        self.assertEqual(made["video"]["path"], "videos/app.mp4")
+        for manifest in (alone, made):
+            del manifest["normalized_at"]
+        self.assertEqual(made, alone)
+        for path in [f"screenshots/{name}.png" for name in self.shots] + ["videos/app.mp4"]:
+            self.assertEqual((self.out / path).read_bytes(), (self.base / "alone" / path).read_bytes(), path)
+
+    def test_an_export_of_another_run_is_refused(self):
+        run = json.loads((self.journey / "run.json").read_text())
+        (self.journey / "run.json").write_text(json.dumps(dict(run, started_at="2026-12-21T00:00:00+00:00")))
+        with self.assertRaisesRegex(media.Failure, r"not an export of .*run.json differs"):
+            self.run_prepare(evidence=self.made)
+        self.assertFalse(self.out.exists())
+
+    def test_a_directory_with_no_export_is_refused(self):
+        with self.assertRaisesRegex(media.Failure, "no evidence.json"):
+            self.run_prepare(evidence=self.base)
+
+    def test_a_changed_file_is_refused(self):
+        (self.made / "screenshots/03-receive.png").write_bytes(png(4, 8, b"other"))
+        with self.assertRaisesRegex(media.Failure, "03-receive.png is not the file its manifest records"):
+            self.run_prepare(evidence=self.made)
+
+    def test_a_copied_recording_is_refused_where_ffmpeg_would_encode_it(self):
+        # made with no ffmpeg (Fixture); the publishing machine has it
+        self.patch(exporter.shutil, "which", lambda name: f"/usr/bin/{name}")
+        with self.assertRaisesRegex(media.Failure, "copied, not encoded"):
+            self.run_prepare(evidence=self.made)
+
+    def test_parts_take_no_export(self):
+        with self.assertRaisesRegex(media.Failure, "one run's export"):
+            media.prepare([self.journey, self.journey], self.out, argparse.Namespace(evidence=self.made), exporter=exporter)
+
+
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg (each part's recording is made with it)")
 class PartsTests(Fixture):
     """A journeys run split across multiple output directories, published as one run."""

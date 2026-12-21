@@ -110,7 +110,7 @@ which the shell sets as the node's `accessibilityIdentifier` (on its control, el
 image). It is not a node of its own: the object is `child`'s, with `child`'s children and events, so
 paths and events pass through it.
 
-Any node may also carry `"decor":{"tone","mono","badge","centered","symbol","chevron","swipe","selected","menu","key","pointer","selectable"}` (`Html.decorated d child`, native mode):
+Any node may also carry `"decor":{"tone","mono","badge","centered","symbol","chevron","swipe","selected","menu","key","keys","pointer","selectable","autofocus","overField"}` (`Html.decorated d child`, native mode):
 how it is drawn beyond its kind. `tone` is `"standard"` (the node's own colour), `"secondary"`, `"tint"`,
 `"positive"` (green), `"negative"` (red) or `"warning"` (orange); `mono` is monospaced text wrapped at any
 character; `badge` draws a text as a capsule in its tone; `centered` centres a text; `symbol` is an SF Symbols name drawn before a button's, a labeled row's or a text's
@@ -121,26 +121,50 @@ button's label and `symbol` in its tone (else red for `destructive`, the tint fo
 `click`. An edge's actions are in the tree's order, the first nearest the edge and what a full swipe does; a
 disabled button is no action. Outside a list's row it is the button it was. `selected`, on a list's row, says
 it is the chosen one (the mailbox whose mail is listed, the message being read): it is drawn on the platform's
-selection colour and read as selected. `menu` makes a button inside a list's row an item of that row's context
-menu (a right click on a Mac, a long press on a phone): like a swipe action it is not drawn in the row, and the
-item shows the button's label and `symbol`, red for `destructive` and greyed when disabled, and sends its `click`;
-the items are in the tree's order, and one button may be a swipe action and a menu item. `key` is a key
+selection colour and read as selected. A row newly chosen (one that was not, told apart by its `id`, else by its
+place) is scrolled into view, by as little as it takes and not at all when it is in view already; a row that stays
+chosen stays where the person scrolled it, and several rows chosen at once move nothing. `menu` makes a button
+inside a list's row an item of that row's context menu (a right click on a Mac, a long press on a phone): like a
+swipe action it is not drawn in the row, and the item shows the button's label and `symbol`, red for
+`destructive` and greyed when disabled, and sends its `click`; the items are in the tree's order, and one button
+may be a swipe action and a menu item. `key` is a key
 equivalent, for a keyboard: the modifiers `cmd`, `shift`, `alt` and `ctrl` joined with `+`, then one key (a
 character, or `return`, `escape`, `tab`, `space`, `delete`, `up`, `down`, `left`, `right`), as in `"cmd+r"` or
-`"ctrl+cmd+a"`. Pressed, it sends the node's `click` (an enabled button's, a refreshable screen's); on an `input`
-or a `field`, which has none, it puts the cursor in the field. A key reaches what is on top: with a sheet up only
+`"ctrl+cmd+a"`. The modifiers and a named key are read in any case. A capital letter is its small one with
+`shift`: `"G"` is `"shift+g"`, another key than `"g"`, and `"cmd+K"` is cmd-shift-K. Any other character is
+itself, also one typed with shift: `"#"` is the key that types `#` (Shift-3 on a US keyboard), as `"?"` is; and
+`"shift+3"` is the 3 key with shift, whatever that types (on a US keyboard the same press as `"#"`).
+Pressed, it sends the node's `click` (an enabled button's, a refreshable screen's); on an `input` or a `field`,
+which has none, it puts the cursor in the field. A key reaches what is on top: with a sheet up only
 the sheet's nodes, with an alert up none; of two nodes with one key the first in the tree has it; and a key with
-neither `cmd` nor `ctrl` does nothing while a field is being typed in. A Mac lists the keys in its menu bar under
+neither `cmd` nor `ctrl` does nothing while a field is being typed in, unless the node claims it with
+`overField`. `overField` (`Html.keyOverField`) lets the node's `key` reach it over a one-line field being typed in
+(an `input` that is not `multiline`, or a `field`), which keeps the keyboard: a command bar's `up` and `down` move
+its list's choice and `return` runs it. It takes only `up`, `down` and `return` with no modifier; on any other key it
+changes nothing, and every other key, typed letters among them, is the field's as before. A multi-line input
+keeps its own `up`, `down` and `return`, and a field with a word being composed in it (an input method's marked
+text) keeps them until the word is done. Over a field the claimed `return` is the node's click and not the field's
+`submit`; the on-screen keyboard's return is no key and is still the field's. A Mac lists the keys in its menu bar under
 each node's label, where a system command of the same key gives way. Two keys are the shell's own unless a node
 takes them: `cmd+[` sends the `dismiss` of the screen a person would go back from, and `escape` that of a
-dismissable sheet. Every field's default
-(`"standard"`, `false`, `"none"`, `""`) changes nothing, and a shell decodes an absent `decor` or field as its default, so
+dismissable sheet. `keys` is a list of more key equivalents for the same node (`Html.keys`), each written and
+handled as `key` is: a letter beside a command key, `["e","cmd+e"]`, or two keys for one move, `["j","down"]`.
+Each is a key of its own, listed under the node's label, and refused while a field is being typed in unless it has
+`cmd` or `ctrl` (`overField` is `key`'s claim alone); `key` comes first, then these in order, and a key the node
+already has is not repeated.
+Decorations merged by `Html.decor` add their `keys` up, the inner first. Every field's default
+(`"standard"`, `false`, `"none"`, `""`, `[]`) changes nothing, and a shell decodes an absent `decor` or field as its default, so
 old and new trees and shells read each other. Like `id` it is not a node: the object, children and events
 are `child`'s. `Html.decor` merges decorations, so `(body s).tone .positive |>.mono` is one `decor`. `pointer` (`"cmd"` or `"shift"`) on a button inside a list's row makes it the row's click with that
 modifier key held (control counts as `cmd`; with both held, `shift`): it is not drawn in the row, it sends its own
 `click` and the row's plain click is not sent, and a disabled one sends nothing. A finger has no modifier.
 `selectable` on a `text` lets the person select its words (a drag, a double click) and brings the platform's
 own menu on them (Copy, Look Up, Translate, Share); no event is sent, and inside a list's row it changes nothing.
+`autofocus` on an `input` or a `field` gives it the keyboard when it appears, as a tap on it would (a command
+bar's field as its sheet opens): once for each appearance, so a new tree that keeps the field at its `path` and
+marked leaves the keyboard where the person put it. It appears again when it comes back after its node was gone,
+when its `path` changes, or when a field that was not marked is marked; no event is sent, and on any other node it
+changes nothing.
 
 Events added with them: `{"k":"select","value":n}` (a tab, a picker option, a stepper value) and
 `{"k":"dismiss"}` (back from a screen, a sheet swiped away).

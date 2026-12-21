@@ -591,6 +591,11 @@ static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags 
         @"up": XCUIKeyboardKeyUpArrow, @"down": XCUIKeyboardKeyDownArrow, @"left": XCUIKeyboardKeyLeftArrow,
         @"right": XCUIKeyboardKeyRightArrow};
     NSString *k = named[name];
+#if !TARGET_OS_MACCATALYST
+    // a simulator takes XCUIKeyboardKeyReturn ("\r") as no key at all (seen on iOS 27.2: no key command, no field's
+    // return); "\n" is its Return key
+    if ([name isEqual:@"return"]) k = @"\n";
+#endif
     if (!k && [name rangeOfComposedCharacterSequenceAtIndex:0].length == [name length]) k = name;
     if (!k) { *why = [NSString stringWithFormat:@"key: %@ is not a key (one character, or return, escape, tab, space, delete, up, down, left, right)", name]; return NO; }
     XCUIKeyModifierFlags f = XCUIKeyModifierNone;

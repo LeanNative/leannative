@@ -25,7 +25,7 @@ import LeanNative.Native.Client.Document
 * the selftest (`NATIVEDEMO_SELFTEST=1` at launch) runs two `BackgroundRun`s, a scoped task an
   invalidation drains, and the typed clients (`LeanNative.Native.Client.*`) against the real shell, `http.*`
   against two servers of its own on 127.0.0.1 that redirect and send more than was asked for; its lines
-  are printed and shown on the Demo tab (`selftest-<n>`), so UI tests read them on iOS and Mac Catalyst alike;
+  are printed and shown on the Demo tab (`selftest-<n>`), so a person or `ci/device-run` reads them on any platform;
 * its `keychain-user-presence` part stores an item behind the person's presence and upgrades another in
   place, and shows that neither is read without an authentication; with `NATIVEDEMO_KEYCHAIN_PROMPT=1` as
   well it asks the person once (`auth` with `keep`) and reads both under that one answer. Its last line
@@ -67,7 +67,19 @@ structure Model where
   /-- the screen the sheet's button opens, pushed over the Widgets tab's -/
   pushed : Bool := false
   alert : Bool := false
+  /-- the command bar (a sheet whose field takes the keyboard as it opens, `Decor.autofocus`), what is typed in its
+  field, and in the field beside it, and whether the mark is on that field (it stays there while the sheet is closed) -/
+  commands : Bool := false
+  command : String := ""
+  elsewhere : String := ""
+  markElsewhere : Bool := false
   name : String := ""
+  /-- the command keys' sheet (`Html.keyOverField`): what is typed in its field, which of the commands that match
+  it is chosen, and the last one run -/
+  keyBar : Bool := false
+  keyCommand : String := ""
+  choice : Nat := 0
+  ran : String := "Nothing yet"
   /-- the selftest's lines, newest first -/
   selftest : List String := []
   /-- `NATIVEDEMO_BLE_SERVICE`, when set at launch -/
@@ -80,6 +92,8 @@ structure Model where
   linked : String := "none"
   /-- what the letter asked the demo's own server for -/
   asked : List String := []
+  /-- the keys typed with shift (and plain g) pressed so far, newest first -/
+  keyed : List String := []
   deriving Inhabited
 
 inductive Host where
@@ -121,6 +135,7 @@ inductive Msg where
   | letterImages
   | letterLink (url : String)
   | inc
+  | keyed (key : String)
   | startTicks
   | authenticate
   | echo
@@ -132,6 +147,10 @@ inductive Msg where
   | columns (shown : Option Nat)
   | box (i : Nat)
   | item (i : Nat)
+  /-- the next item (the previous one when not `forward`), chosen by a key: the column stays -/
+  | step (forward : Bool)
+  /-- the last item (the first when not `toEnd`), chosen by a key -/
+  | jump (toEnd : Bool)
   | details (b : Bool)
   | secret (s : String)
   | openSheet
@@ -140,8 +159,20 @@ inductive Msg where
   | closePushed
   | openAlert
   | closeAlert
+  | openCommands
+  | closeCommands
+  | command (s : String)
+  | elsewhere (s : String)
+  | clearCommand
+  | moveMark
   | probe (i : Nat)
   | name (s : String)
+  | openKeyBar
+  | closeKeyBar
+  | keyCommand (s : String)
+  | choiceUp
+  | choiceDown
+  | runChoice
   | bleState
   | bleConnect
   | host (h : Host)
@@ -214,10 +245,21 @@ def probes : List (String × String × Json) :=
     ("Push permission", "push.permission", Json.mkObj []),
     ("Push complete (the first notice)", "push.complete", Json.mkObj [("tag", (1 : Nat)), ("result", "newData")]) ]
 
+/-- How many items a box lists: more than a window shows, so a choice below the fold is scrolled to. -/
+def items : Nat := 40
+
 def note (m : Model) (s : String) : Model := { m with log := (s :: m.log).take 12 }
+
+/-- The command keys' commands. -/
+def commandNames : List String := ["Archive", "Snooze", "Reply"]
+
+/-- The commands whose name begins with what is typed in the command keys' field, case aside. -/
+def matching (m : Model) : List String :=
+  commandNames.filter (fun c => c.toLower.startsWith m.keyCommand.toLower)
 
 def update : Msg → Model → Model
   | .inc, m => { m with count := m.count + 1 }
+  | .keyed k, m => { m with keyed := k :: m.keyed }
   | .startTicks, m => { m with ticking := true }
   | .authenticate, m => note m "asking for Face ID or the passcode…"
   | .echo, m => note m "sending ping over TCP…"
@@ -237,6 +279,8 @@ def update : Msg → Model → Model
   -- a choice in one column shows the next (which is all a narrow window has room for)
   | .box i, m => { m with box := i, item := 0, columns := some 1 }
   | .item i, m => { m with item := i, columns := some 2 }
+  | .step forward, m => { m with item := if forward then min (m.item + 1) (items - 1) else m.item - 1 }
+  | .jump toEnd, m => { m with item := if toEnd then items - 1 else 0 }
   | .details b, m => { m with details := b }
   | .secret s, m => { m with secret := s }
   | .openSheet, m => { m with sheet := true }
@@ -246,7 +290,20 @@ def update : Msg → Model → Model
   | .closePushed, m => { m with pushed := false }
   | .openAlert, m => { m with alert := true }
   | .closeAlert, m => { m with alert := false }
+  | .openCommands, m => { m with commands := true }
+  | .closeCommands, m => { m with commands := false, command := "", elsewhere := "" }
+  | .command s, m => { m with command := s }
+  | .elsewhere s, m => { m with elsewhere := s }
+  | .clearCommand, m => { m with command := "" }
+  | .moveMark, m => { m with markElsewhere := !m.markElsewhere }
   | .name s, m => { m with name := s }
+  | .openKeyBar, m => { m with keyBar := true, keyCommand := "", choice := 0 }
+  | .closeKeyBar, m => { m with keyBar := false }
+  -- typing filters the commands, and the first that matches is chosen
+  | .keyCommand s, m => { m with keyCommand := s, choice := 0 }
+  | .choiceUp, m => { m with choice := m.choice - 1 }
+  | .choiceDown, m => { m with choice := min (m.choice + 1) ((matching m).length - 1) }
+  | .runChoice, m => { m with ran := (matching m)[m.choice]?.getD "Nothing matches" }
   | .probe i, m => note m s!"asking: {(probes[i]?.map (·.1)).getD "?"}…"
   | .host .tick, m => { m with ticks := m.ticks + 1 }
   | .host (.authed ok d), m => note m (if ok then s!"authenticated {d}" else s!"not authenticated: {d}")
@@ -288,6 +345,21 @@ def cmds : Msg → Model → List Cmd
   | .host .authCue, _ => [.auth]
   | _, _ => []
 
+/-- The command keys' bar (`Html.keyOverField`): its field keeps the keyboard while ↑ and ↓ move the choice among the
+commands that match what is typed and return runs it; every other key is typed into the field. On the on-screen
+keyboard, whose return is no key, the field's own submit runs it. In a sheet, so no key of the Demo tab (↓ is +1
+there) is in the way. -/
+def commandKeys (m : Model) : Html Msg :=
+  .sheet "Command keys" (some .closeKeyBar)
+    ([ .identified "keyCommand" (.input .plain "Command" "Type to filter" m.keyCommand Msg.keyCommand (some .runChoice)) ]
+    ++ (matching m).map (fun c => .text c .caption)
+    ++ [ .row [ Html.keyOverField "up" (.identified "choiceUp" (.button "Previous" .plain (some .choiceUp)))
+              , Html.keyOverField "down" (.identified "choiceDown" (.button "Next" .plain (some .choiceDown)))
+              , Html.keyOverField "return" (.identified "runChoice" (.button "Run" .primary (some .runChoice))) ]
+       , .identified "chosen" (.labeled "Chosen" ((matching m)[m.choice]?.getD "Nothing matches"))
+       , .identified "ran" (.labeled "Ran" m.ran)
+       , .identified "closeKeyBar" (.button "Close" .plain (some .closeKeyBar)) ])
+
 def demoView (m : Model) : Html Msg :=
   .col ([ .text "Native mode" .title
         , .text "This screen is Lean compiled to C, running inside the iOS app." .caption
@@ -297,22 +369,36 @@ def demoView (m : Model) : Html Msg :=
         -- keys (`Decor.key`): cmd-K is +1's click, and cmd-F, the system's Find, puts the cursor in the field
         -- a text that can be selected (`Decor.selectable`): the system's menu on it copies, and a key with no
         -- command (↓ is +1 too) is still the app's while the text has the keyboard, nothing being typed in it
+        -- several keys on one node (`Decor.keys`): J, cmd-J and ! (shift-1) are +1 (↓)'s as well; J and !, with no
+        -- command, are text while the field is being typed in (# is the shifted keys' row's, below)
         , Html.selectable (.identified "words" (.text "Select these words." .body))
         , .row [ .identified "pasted" (Html.tone .secondary (.text (if m.pasted.isEmpty then "Nothing copied yet" else s!"Copied: {m.pasted}") .caption)), .spacer,
                  .identified "readClipboard" (.button "Read clipboard" .plain (some .readClipboard)),
-                 Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc))) ]
+                 Html.keys ["j", "cmd+j", "!"] (Html.key "down" (.identified "incDown" (.button "+1 (↓)" .plain (some .inc)))) ]
+        -- keys typed with shift: `#` is the key that types it (Shift-3 on a US keyboard), `G` is Shift-G, `g`
+        -- alone is another key, `shift+4` is the 4 key with shift (what types `$` on a US keyboard), and `cmd+J`
+        -- is cmd-shift-J. The keys pressed so far are on a line of their own: beside five buttons a phone's text
+        -- would be a letter wide
+        , .identified "keyed" (.text (if m.keyed.isEmpty then "Keys: none yet" else "Keys: " ++ " ".intercalate m.keyed.reverse) .body)
+        , .row [ Html.key "#" (.identified "hashKey" (.button "#" .plain (some (.keyed "#")))),
+                 Html.key "G" (.identified "capitalG" (.button "G" .plain (some (.keyed "G")))),
+                 Html.key "g" (.identified "smallG" (.button "g" .plain (some (.keyed "g")))),
+                 Html.key "shift+4" (.identified "shift4" (.button "$" .plain (some (.keyed "$")))),
+                 Html.key "cmd+J" (.identified "cmdCapitalJ" (.button "⌘J" .plain (some (.keyed "⌘J")))) ]
         , Html.key "cmd+f" (.identified "name" (.input .plain "Name" "Who is asking" m.name Msg.name none))
         , .identified "greeting" (.text (if m.name.isEmpty then "Nobody yet" else s!"Hello, {m.name}") .body)
         , .row [.identified "faceID" (.button "Face ID" .plain (some .authenticate)), .button "TCP echo" .plain (some .echo)]
         , .identified "openColumns" (.button "Columns" .plain (some (.columns (some 0))))
-        , .identified "openLetter" (.button "Letter" .plain (some .openLetter)) ]
+        , .identified "openLetter" (.button "Letter" .plain (some .openLetter))
+        , .identified "openKeyBar" (.button "Command keys" .plain (some .openKeyBar))
+        , (if m.keyBar then commandKeys m else .spacer) ]
         -- one element a line (an accessibility label has no line breaks): selftest-0, selftest-1, …
         ++ m.selftest.reverse.zipIdx.map (fun (l, i) => .identified s!"selftest-{i}" (.text l .caption))
         ++ [.divider] ++ m.log.map (fun s => .text s .caption))
 
 def widgets (m : Model) : Html Msg :=
   .screen "Widgets" none
-    [ .toolbar [.button "Alert" .plain (some .openAlert)]
+    [ .toolbar [.button "Alert" .plain (some .openAlert), .identified "openCommands" (.button "Commands" .plain (some .openCommands))]
     , .list
       [ .section "Values" "Every value below lives in the Lean model." [ .labeled "Fee priority" (["Low", "Medium", "High"][m.fee]!), .identified "copiesValue" (.labeled "Copies" s!"{m.copies}") ]
       , .section "Controls" "" [ .picker "Fee" ["Low", "Medium", "High"] m.fee Msg.fee
@@ -344,6 +430,18 @@ def widgets (m : Model) : Html Msg :=
     , (if m.sheet then .sheet "A sheet" (some .closeSheet)
         [ .text "Swipe down or tap Close." .body, .button "Close" .plain (some .closeSheet)
         , .identified "sheetPush" (.button "Open a screen" .plain (some .openPushed)) ] else .spacer)
+    -- a command bar: its field takes the keyboard as the sheet opens (`Decor.autofocus`), once each time it
+    -- opens; a new tree that changes the field (Clear) leaves the keyboard in the field the person moved to, and
+    -- one that moves the mark to the other field (Move mark) gives that field the keyboard; the mark stays where
+    -- it is while the sheet is closed, so the sheet opens with the keyboard in whichever field is marked
+    , (if m.commands then .sheet "Commands" (some .closeCommands)
+        (let marked (on : Bool) (h : Html Msg) := if on then Html.autofocus h else h
+         [ marked (!m.markElsewhere) (.identified "command" (.input .plain "Command" "Type a command" m.command Msg.command none))
+         , .identified "commandEcho" (.text (if m.command.isEmpty then "No command yet" else s!"Command: {m.command}") .body)
+         , marked m.markElsewhere (.identified "commandElsewhere" (.input .plain "Elsewhere" "Another field" m.elsewhere Msg.elsewhere none))
+         , .row [ .identified "clearCommand" (.button "Clear" .plain (some .clearCommand))
+                , .identified "moveMark" (.button "Move mark" .plain (some .moveMark)), .spacer
+                , .identified "closeCommands" (.button "Close" .plain (some .closeCommands)) ] ]) else .spacer)
     , (if m.alert then .alert "An alert" "Rendered from a Lean `alert` node." [.button "OK" .plain (some .closeAlert)] else .spacer) ]
 
 /-- The screen the sheet's button opens, pushed over the Widgets tab's (`depth`): with the newest line of the
@@ -378,8 +476,14 @@ def columnsView (m : Model) (shown : Nat) : Html Msg :=
         [ .list [ .section "" "" (boxes.zipIdx.map fun (l, i) =>
             Html.chosen (i == m.box) (.identified s!"box-{i}" (.button l .plain (some (.box i)))))
                 , .section "" "" [ .identified "closeColumns" (.button "Back to the tabs" .plain (some (.columns none))) ] ] ]
+    -- the keys choose another item without a touch, and the list scrolls the item it chose into view (`Html.chosen`);
+    -- the footer's count (cmd-K, the item's +1) changes the list and not its choice, which is then left where it is
     , .screen box (some (.columns (some 0)))
-        [ .list [ .section "" "" ((List.range 3).map fun i =>
+        [ .toolbar [ Html.key "cmd+up" (Html.symbol "arrow.up.to.line" (.identified "itemFirst" (.button "First" .plain (some (.jump false)))))
+                   , Html.key "up" (Html.symbol "chevron.up" (.identified "itemPrevious" (.button "Previous" .plain (some (.step false)))))
+                   , Html.key "down" (Html.symbol "chevron.down" (.identified "itemNext" (.button "Next" .plain (some (.step true)))))
+                   , Html.key "cmd+down" (Html.symbol "arrow.down.to.line" (.identified "itemLast" (.button "Last" .plain (some (.jump true))))) ]
+        , .list [ .section "" s!"{items} items, count {m.count}" ((List.range items).map fun i =>
             Html.chosen (i == m.item) (.identified s!"item-{i}" (.button s!"{box} item {i + 1}" .plain (some (.item i))))) ] ]
         (largeTitle := false)
     , .screen s!"Item {m.item + 1}" (some (.columns (some 1)))

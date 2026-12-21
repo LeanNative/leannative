@@ -91,7 +91,9 @@ structure Decor where
   Outside a list's row, and in a shell that does not know the field, it is the button it was. -/
   swipe : Swipe := .none
   /-- a list's row is the one chosen (the mailbox whose mail is listed, the message being read): drawn as the
-  platform's selection, and read as selected. On the row's own node. -/
+  platform's selection, and read as selected. On the row's own node. A row newly chosen (told apart by its id,
+  else by its place) is scrolled into view by as little as it takes, not at all when it is in view; one that stays
+  chosen is left where the person scrolled it, and several chosen at once move nothing. -/
   selected : Bool := false
   /-- a button inside a list's row is an item of the row's context menu: a right click on a Mac, a long press on a
   phone. The item has the button's label, its `symbol` and its click, red when the button is `destructive` and
@@ -101,13 +103,34 @@ structure Decor where
   menu : Bool := false
   /-- a key equivalent, for a keyboard: `"cmd+r"`, `"cmd+shift+n"`, `"ctrl+cmd+a"`, `"escape"`. The modifiers
   `cmd`, `shift`, `alt` and `ctrl`, joined with `+`, then one key: a character, or `return`, `escape`, `tab`,
-  `space`, `delete`, `up`, `down`, `left`, `right`. Pressed, it is the node's `click`: an enabled button's, or a
+  `space`, `delete`, `up`, `down`, `left`, `right`. A capital letter is its small one with shift: `"G"` is Shift-G
+  (`"shift+g"`), and `"g"` is G alone, another key; `"cmd+K"` is cmd-shift-K. A character typed with shift is
+  itself: `"#"` is what types `#` (Shift-3 on a US keyboard, another key on another layout), as `"?"` is, and
+  `"shift+3"` is the 3 key with shift, whatever it types.
+  Pressed, it is the node's `click`: an enabled button's, or a
   screen's pull to refresh. On an `input` or a `field`, which has no click, it puts the cursor in it. A key
   reaches what is on top: with a sheet up only the sheet's nodes, with an alert up none. A Mac lists the keys in
   its menu bar, each under its node's label. A key with neither `cmd` nor `ctrl` is text while a field is being
-  typed in, and does nothing then. The shell has two keys of its own, which an app's same key replaces: `cmd+[`
-  goes back from a screen and `escape` closes a sheet. -/
+  typed in, and does nothing then (but see `overField`). The shell has two keys of its own, which an app's same
+  key replaces: `cmd+[` goes back from a screen and `escape` closes a sheet. -/
   key : String := ""
+  /-- more key equivalents for the same node, each written as `key` is and each doing what `key` does: a
+  letter beside a command key (`["e", "cmd+e"]` for Done), or two keys for one move (`["j", "down"]`). Each is
+  a key of its own: its own command, listed in a Mac's menu bar and in the keyboard's list of shortcuts under
+  the node's label, and taken while a field is being typed in only when it has `cmd` or `ctrl`, as `key` is.
+  `key`, when set, comes first, then these in order; a key the node already has is not repeated. A key that
+  is another node's earlier in the tree is that node's. -/
+  keys : List String := []
+  /-- the node's `key` reaches it even while a one-line field is being typed in: a command bar, whose field keeps
+  the keyboard while `up` and `down` move the choice in the list below it and `return` runs it. Only those three
+  keys, with no modifier, are taken over a field; any other key, and these three on a node that does not ask,
+  stay the field's as before, so what is typed still goes into it. A multi-line input keeps its own `up`, `down`
+  and `return` (lines, and a new line), and while a word is being composed (an input method's marked text) the
+  keys are the composition's. Pressed over a field, `return` is the node's and not the field's `onSubmit`; the
+  on-screen keyboard's return, which is no key, is still the field's. The claim is its key's: an outer
+  `Html.key` replaces both, and the node's other keys (`keys`) claim nothing. In a shell that does not know the field the key is what it was: nobody's while a
+  field is being typed in. -/
+  overField : Bool := false
   /-- a button inside a list's row is what a click on the row does with a modifier key held: `"cmd"` (the
   command key, or control) or `"shift"`. The click is the button's own, so `update` hears the message it
   already has for it; a disabled one does nothing, and the row's plain click is not done then. Such a button
@@ -122,9 +145,25 @@ structure Decor where
   the plain text it was (a row's click and menu are the row's), as it is on any other node and in a shell
   that does not know the field. -/
   selectable : Bool := false
+  /-- an `input` or a `field` takes the keyboard when it appears, as if the person had tapped it: a command
+  bar's field as its sheet opens, a search field as its screen is pushed. Once for each appearance: a new tree
+  that keeps the field at its place and marked leaves the keyboard where it is, so the person can move to
+  another field, or put the keyboard away, and the next tree does not take it back. The field appears again
+  when it comes back after its node was gone (its sheet closed and opened again), when its place in the tree
+  changes (a node put before it in its column), and when a field that was not marked is marked. Mark one field
+  of what is on screen; of two that appear at once, which has the keyboard is not said. On any other node, and
+  in a shell that does not know the field, it changes nothing. -/
+  autofocus : Bool := false
   deriving Repr, DecidableEq, Inhabited
 
-/-- `outer`'s fields where they are set, else `inner`'s. -/
+/-- Every key equivalent of the node in the order the shell takes them: `key` (when set), then `keys`, none
+written twice. (The shell also counts two spellings of one key as one: `cmd+shift+n` and `shift+cmd+n`, `G`
+and `shift+g`.) -/
+def Decor.allKeys (d : Decor) : List String :=
+  ((if d.key.isEmpty then [] else [d.key]) ++ d.keys.filter (!·.isEmpty)).eraseDups
+
+/-- `outer`'s fields where they are set, else `inner`'s; the keys of both (`keys`), inner's first. A claim over a
+field goes with its key: an outer key replaces an inner one's claim with its own. -/
 def Decor.merge (inner outer : Decor) : Decor :=
   { tone := if outer.tone == .standard then inner.tone else outer.tone
     mono := inner.mono || outer.mono
@@ -136,8 +175,11 @@ def Decor.merge (inner outer : Decor) : Decor :=
     selected := inner.selected || outer.selected
     menu := inner.menu || outer.menu
     key := if outer.key.isEmpty then inner.key else outer.key
+    keys := (inner.keys ++ outer.keys).eraseDups
+    overField := if outer.key.isEmpty then inner.overField || outer.overField else outer.overField
     pointer := if outer.pointer.isEmpty then inner.pointer else outer.pointer
-    selectable := inner.selectable || outer.selectable }
+    selectable := inner.selectable || outer.selectable
+    autofocus := inner.autofocus || outer.autofocus }
 
 inductive ButtonRole where
   | plain
@@ -370,17 +412,26 @@ def symbol (name : String) (h : Html msg) : Html msg := decor { symbol := name }
 def navigates (h : Html msg) : Html msg := decor { chevron := true } h
 /-- A button as its list row's swipe action on `edge` (`Decor.swipe`). -/
 def swipe (edge : Swipe) (h : Html msg) : Html msg := decor { swipe := edge } h
-/-- A list's row as the chosen one when `on` (`Decor.selected`). -/
+/-- A list's row as the chosen one when `on` (`Decor.selected`): the list scrolls to a row newly chosen. -/
 def chosen (on : Bool) (h : Html msg) : Html msg := if on then decor { selected := true } h else h
 /-- A button as an item of its list row's context menu (`Decor.menu`). -/
 def inMenu (h : Html msg) : Html msg := decor { menu := true } h
 /-- A node with a key equivalent (`Decor.key`): `(button …).key "cmd+r"`. -/
 def key (k : String) (h : Html msg) : Html msg := decor { key := k } h
+/-- A node with several key equivalents, each its node's click as `key`'s is (`Decor.keys`):
+`(button "Done" …).keys ["e", "cmd+e"]`. Added to the keys the node has already, `Html.key`'s among them. -/
+def keys (ks : List String) (h : Html msg) : Html msg := decor { keys := ks } h
+/-- A node whose key reaches it even while a one-line field is being typed in (`Decor.overField`): `"up"`, `"down"`
+or `"return"` only, as a command bar's `(button "Next" .plain (some .next)).keyOverField "down"`. -/
+def keyOverField (k : String) (h : Html msg) : Html msg := decor { key := k, overField := true } h
 /-- A button in a list's row as the row's click with a modifier key held (`Decor.pointer`): `"cmd"` or
 `"shift"`. -/
 def onClickWith (modifier : String) (h : Html msg) : Html msg := decor { pointer := modifier } h
 /-- A text whose words can be selected and copied (`Decor.selectable`). -/
 def selectable (h : Html msg) : Html msg := decor { selectable := true } h
+/-- An input or a field that takes the keyboard when it appears (`Decor.autofocus`):
+`(input .plain "" "Type a command" m.query Msg.query none).autofocus`. -/
+def autofocus (h : Html msg) : Html msg := decor { autofocus := true } h
 
 /-- Every identifier (`Html.identified`) anywhere in the view tree, in depth-first order. -/
 def allIds : Html msg → List String

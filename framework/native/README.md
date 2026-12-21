@@ -49,8 +49,9 @@ of lines and blocks (`LeanNativeShell/ObjC.lean`).
 **The renderer** keeps UIKit views in step with each new tree: the view of a node (an `LNBox`) is reused
 at the same place for a node of the same kind and updated in place where it can be (containers, text
 inputs, switches, sheets), rebuilt otherwise, and left alone when its node did not change, so typing keeps
-the caret and a sync in progress does not reset scrolling. A screen whose only content is a `list` is a
-grouped list of cards; `sheet` and `alert` present themselves while their node exists (a sheet swiped
+the caret and a sync in progress does not reset scrolling. A list's row newly chosen (`decor.selected`) is
+scrolled into view by as little as it takes, and not at all when it is in view. A screen whose only content is a
+`list` is a grouped list of cards; `sheet` and `alert` present themselves while their node exists (a sheet swiped
 away sends `dismiss`); `tabs` use the platform's tab bar and only the selected tab is built. The app is
 scene-based (`UIApplicationSceneManifest` names `LNSceneDelegate`); a scene saved by an earlier SwiftUI
 build of an app comes back with SwiftUI's own scene delegate, which draws nothing, and is adopted, so an update does not open on an empty
@@ -58,6 +59,13 @@ window. A text is selectable when its node says so (`decor.selectable`, SwiftUI'
 list's row it is a `UITextView` that is not edited and does not scroll, in the label's place, and the system gives
 the selection and its menu (Copy, Look Up, Translate, Share); a plain key (`decor.key` with neither command nor
 control) stays the app's while such a text has the keyboard, since nothing is typed in it. Any other text is a label.
+A field marked `decor.autofocus` becomes the first responder once its box reaches a window (built off screen,
+then added; a sheet's as the sheet goes up), on the next turn of the main loop and again every 0.15 s for three
+seconds while it cannot yet. It does so once for the box's life at its place: the box is kept and updated for each
+new tree, so typing, or the person moving to another field, is not undone by the next tree. A box built anew (the
+node gone and back, its sheet opened again, its path changed) or a field newly marked takes the keyboard again. One
+that left the window before it could, or never could in those three seconds, tries again when it next reaches a
+window, never at a new tree: by then the person may have put the keyboard elsewhere.
 
 The C is compiled at `-O3` in every configuration (`GCC_OPTIMIZATION_LEVEL: 3`, from the manifest):
 Lean builds its own C that way, and at Xcode's Debug `-O0` heavy Lean code (key derivation, hashing)
@@ -634,12 +642,10 @@ screenshot and writes it only where an explicit `LNScreenshots` says (`inDirecto
 
 native-demo's `UITests/NativeDemoUITests.m` drives them against its real controls: a counter, text
 replacement and clearing, a control the view disables, missing and disabled controls (the failures are
-expected and the test checks nothing was tapped), the last button of a list below the fold, a list's end
-that always needs scrolling (down to the oldest log row, back up to the first probe), Face ID in the
+expected and the test checks nothing was tapped), the last button of a list below the fold, Face ID in the
 session's EffectScope ended by going to the background (the system's dismissal or a dropped stale answer),
-the selftest through the shell (two BackgroundRuns, an EffectScope drain, the typed clients),
-screenshots written and refused, a row's swipe actions and its context menu, and keys (a button's, a bar
-button's, an input's, and cmd-[ back from a screen).
+screenshots written and refused, a row's swipe actions and its context menu, keys (a button's, a bar
+button's, an input's, and cmd-[ back from a screen), and a chosen row scrolled into view by as little as it takes.
 
 ### Journeys: UI tests as Lean programs on the host
 
@@ -689,11 +695,11 @@ executed is LeanCov's to measure, a separate tool: with `LEAN_COV_FILE` and `LEA
 
 CI runs them on both platforms (check.yml): its `check` job on an iOS simulator, `ui-catalyst` under Mac
 Catalyst on a GitHub-hosted macOS runner (an arm64 virtual Mac), each with its evidence exported. Under
-Catalyst every test runs but Face ID: the click, scroll-wheel and Command-A paths, the selftest (BackgroundRun
-and the EffectScope drain as on iOS; the typed Keychain calls answer `unsupported status -34018`, an ad-hoc
-Mac app having no keychain access group, and reads `ok none`; HTTP and CloudKit as on iOS), and the
-screenshots, which the sandboxed Mac test runner writes to its own temporary directory (the evidence takes
-them from the result bundle). Not run under Catalyst: `auth`, whose prompt is the Mac's password sheet in
+Catalyst every test runs but Face ID and the swipe: the click and Command-A paths, the scroll wheel where a list
+runs past the window, and the screenshots, which the sandboxed Mac test runner writes to its own temporary
+directory (the evidence takes them from the result bundle). The selftest (`NATIVEDEMO_SELFTEST`) is not a CI
+test: it is run by hand, on a Mac as below (an ad-hoc Mac app has no keychain access group, so its typed
+Keychain calls answer `unsupported status -34018`) and on a device with `ci/device-run`. Not run under Catalyst: `auth`, whose prompt is the Mac's password sheet in
 another process that going to the background does not dismiss, on a runner with no Touch ID; background
 tasks, which the Mac never launches (`bgtask.schedule` answers `unavailable`); Bluetooth; and anything
 needing a team-signed build in CI (iCloud, a keychain access group).
@@ -714,7 +720,7 @@ xcodebuild -project examples/native-demo/ios/NativeDemo.xcodeproj -scheme Native
   -destination 'platform=macOS,variant=Mac Catalyst,arch=arm64' -derivedDataPath /tmp/dd-team "${SIGN[@]}" build
 open -n --env NATIVEDEMO_SELFTEST=1 --stdout /tmp/selftest.out /tmp/dd-team/Build/Products/Debug-maccatalyst/NativeDemo.app
 # the UI tests: they take over the pointer and keyboard; no recording of the whole screen
-TEST_RUNNER_NATIVEDEMO_KEYCHAIN=access-group UI_PLATFORM=maccatalyst UI_RECORDING=none \
+UI_PLATFORM=maccatalyst UI_RECORDING=none \
   APP_DIR=examples/native-demo APP_ROOT=NativeDemo SCHEME=NativeDemo framework/native/ci/ui-tests "${SIGN[@]}"
 ```
 
@@ -749,8 +755,6 @@ either way.
 The UI tests need macOS's Automation Mode, which a Mac that asks for authentication to enable it
 (`automationmodetool` says which) prompts for on the first run: someone at the Mac answers it, or enables
 it beforehand with `sudo automationmodetool enable-automationmode-without-authentication`.
-`TEST_RUNNER_NATIVEDEMO_KEYCHAIN=access-group` tells the selftest test to expect the real Keychain rather
-than `-34018`.
 
 **On a device: `framework/native/ci/device-run`.** What only an iPhone or iPad shows, in one run of
 native-demo, kept as evidence. A person runs it, at a Mac with the device connected and unlocked:
@@ -874,17 +878,35 @@ for one: Objective-C, in the app's own process. The iOS build has none of it, an
 "Actions" lists), and in a Debug build chooses an item of the icon's menu with `press` and one of "Actions" with
 `choose`, reads the window's `words`, and starts as a login would with `LN_STARTED_AT_LOGIN`.
 
-**A mouse and a keyboard.** Three decorations are for them (`Html.inMenu`, `Html.key`, `Html.onClickWith`;
+**A mouse and a keyboard.** Three kinds of decoration are for them (`Html.inMenu`, `Html.key` and `Html.keys`, `Html.onClickWith`;
 PROTOCOL.md has their grammar). A row's buttons with `decor.pointer` are its click with command (or control) or
 shift held: the table reads the keys from the touch that selects the row (`touchesEnded:withEvent:`), and a row
 that has one is clicked as a row, its own button letting the touch through, since that button would do the plain
 click whatever key is held. A list row's buttons with `decor.menu` are its context menu, a right click on a Mac and a long press
 on a phone (`tableView:contextMenuConfigurationForRowAtIndexPath:`): the same buttons a swipe action is made of,
 so one button can be both, and a Mac, where a row is swiped only with a trackpad, has every action under the
-pointer. A node's `decor.key` is a key equivalent. The shell keeps the keys of what is on top as commands of the
+pointer. A node's `decor.key` is a key equivalent, and `decor.keys` more of them for the same node (`Html.keys
+["e", "cmd+e"]`): one command a key, each under the node's label. The shell keeps the keys of what is on top as commands of the
 main menu (`UIKeyCommand`s in a menu named Actions, built again when the keys or their labels change), so a Mac
 shows them in its menu bar and an iPad in the list it shows while command is held; a key is looked up in the view
-as it is when pressed, so a disabled button's does nothing. The shell adds cmd-[ for a screen's back and escape
+as it is when pressed, so a disabled button's does nothing. A key with neither command nor control is the field's
+while one is being typed in, unless its node claims it over the field (`Html.keyOverField`, `decor.overField`):
+then up, down and return (those three only, with no modifier) are the node's over a one-line field, which keeps the
+keyboard, as a command bar's field does while its arrows move the choice below it and return runs it. The claim is
+checked when the key is pressed (`LNKeys available:`): not over a multi-line input, whose lines and new line they
+are, nor over a field with marked text, an input method's word being composed. On a Mac a claimed return over a
+one-line field is not the menu's command (the menu shows it greyed while the field is typed in): return reached the
+field there even with the command in place, and the field gave up the keyboard and submitted. The field's own return
+(`textFieldShouldReturn:`) does the node's instead (`LNKeys returnOverField`), keeps the keyboard and does not submit. A capital letter is its small one with shift: `"G"`
+is the command of input `g` with `UIKeyModifierShift`, which Shift-G sends, and `"g"` is another key (UIKit reads
+a command's input `G` with no flags as plain g: Shift-G would be nobody's key). Any other character typed with
+shift is itself, with no flags: `"#"` is input `#`, which UIKit matches when Shift-3 types it on a US keyboard.
+UIKit also matches the key that was pressed with its shift, so `"shift+3"` is that press too, whatever it types
+on the keyboard's layout. Two nodes whose keys are written differently but are one press (`"#"` and
+`"shift+3"`) are two commands, and which of them UIKit runs is its own choice, not the tree's order: give a
+press one key.
+NativeDemoUITests' testShiftedKeysMatchTheirNodes presses `#` and Shift-3, `G` and Shift-G, and `$` and Shift-4
+for `"shift+4"`. The shell adds cmd-[ for a screen's back and escape
 for a sheet's close. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
 answer an alert, and the edit keys work in a field.
 
