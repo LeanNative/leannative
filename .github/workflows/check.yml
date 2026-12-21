@@ -154,6 +154,15 @@ jobs:
           python3 -I framework/native/ci/journey-qa "$out" --backend heuristic --require-png --report "$out/journey-qa.json"
           diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$out/SPEC.md" \
             || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
+      # the evidence encodes each recording and journey-media publishes that encoding (--evidence), so ffmpeg must
+      # be there before the first of them: this waits for the install the Tools step started
+      - name: ffmpeg, installed by now
+        run: |
+          for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            cat "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || true
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
+          fi
       - name: "native-demo: evidence"
         if: always()
         run: |
@@ -163,7 +172,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I framework/native/ci/journey-media "$RUNNER_TEMP/native-demo/journeys" "$RUNNER_TEMP/native-demo/journey-media" \
-            --journeys examples/native-demo/NativeDemo/Journeys.lean --test-prefix test --field app=native-demo
+            --evidence "$RUNNER_TEMP/native-demo/evidence-journeys" --journeys examples/native-demo/NativeDemo/Journeys.lean \
+            --test-prefix test --field app=native-demo
           test -s "$RUNNER_TEMP/native-demo/journey-media/screenshots/journey-widgets.png"
       # after the UI tests' build-for-testing, in the same derived data: the tests link XCTest, the app must not
       # (ui-catalyst checks the Mac Catalyst app the same way)
@@ -185,11 +195,6 @@ jobs:
           LEANCOV_ROOT="$(framework/native/ci/install-leancov v0.6.0)"
           export LEANCOV_ROOT
           python3 -I framework/native/ci/leancov stage examples/simple/leancov.toml
-          for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            cat "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || true
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
-          fi
           for example in "simple:Simple:--lacks CoreBluetooth --lacks LocalAuthentication" \
                          "bluetooth-auth:BluetoothAuth:--links CoreBluetooth --links LocalAuthentication"; do
             IFS=: read -r name root frameworks <<< "$example"
@@ -221,7 +226,7 @@ jobs:
             diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$d/journeys/SPEC.md" \
               || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
             python3 -I framework/native/ci/export-evidence "$d/journeys" "$d/evidence" --require-passed
-            python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" \
+            python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" --evidence "$d/evidence" \
               --video "videos/$name.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$name"
             if [ "$name" = simple ]; then
               test -s "$LEANCOV_PROFILES/journey.cov" || { echo "::error::simple's journeys wrote no coverage profile"; exit 1; }
