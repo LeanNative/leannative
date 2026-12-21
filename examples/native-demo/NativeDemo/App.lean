@@ -25,7 +25,7 @@ import LeanNative.Native.Client.Document
 * the selftest (`NATIVEDEMO_SELFTEST=1` at launch) runs two `BackgroundRun`s, a scoped task an
   invalidation drains, and the typed clients (`LeanNative.Native.Client.*`) against the real shell, `http.*`
   against two servers of its own on 127.0.0.1 that redirect and send more than was asked for; its lines
-  are printed and shown on the Demo tab (`selftest-<n>`), so UI tests read them on iOS and Mac Catalyst alike;
+  are printed and shown on the Demo tab (`selftest-<n>`), so a person or `ci/device-run` reads them on any platform;
 * its `keychain-user-presence` part stores an item behind the person's presence and upgrades another in
   place, and shows that neither is read without an authentication; with `NATIVEDEMO_KEYCHAIN_PROMPT=1` as
   well it asks the person once (`auth` with `keep`) and reads both under that one answer. Its last line

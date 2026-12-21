@@ -634,10 +634,8 @@ screenshot and writes it only where an explicit `LNScreenshots` says (`inDirecto
 
 native-demo's `UITests/NativeDemoUITests.m` drives them against its real controls: a counter, text
 replacement and clearing, a control the view disables, missing and disabled controls (the failures are
-expected and the test checks nothing was tapped), the last button of a list below the fold, a list's end
-that always needs scrolling (down to the oldest log row, back up to the first probe), Face ID in the
+expected and the test checks nothing was tapped), the last button of a list below the fold, Face ID in the
 session's EffectScope ended by going to the background (the system's dismissal or a dropped stale answer),
-the selftest through the shell (two BackgroundRuns, an EffectScope drain, the typed clients),
 screenshots written and refused, a row's swipe actions and its context menu, and keys (a button's, a bar
 button's, an input's, and cmd-[ back from a screen).
 
@@ -689,11 +687,11 @@ executed is LeanCov's to measure, a separate tool: with `LEAN_COV_FILE` and `LEA
 
 CI runs them on both platforms (check.yml): its `check` job on an iOS simulator, `ui-catalyst` under Mac
 Catalyst on a GitHub-hosted macOS runner (an arm64 virtual Mac), each with its evidence exported. Under
-Catalyst every test runs but Face ID: the click, scroll-wheel and Command-A paths, the selftest (BackgroundRun
-and the EffectScope drain as on iOS; the typed Keychain calls answer `unsupported status -34018`, an ad-hoc
-Mac app having no keychain access group, and reads `ok none`; HTTP and CloudKit as on iOS), and the
-screenshots, which the sandboxed Mac test runner writes to its own temporary directory (the evidence takes
-them from the result bundle). Not run under Catalyst: `auth`, whose prompt is the Mac's password sheet in
+Catalyst every test runs but Face ID and the swipe: the click and Command-A paths, the scroll wheel where a list
+runs past the window, and the screenshots, which the sandboxed Mac test runner writes to its own temporary
+directory (the evidence takes them from the result bundle). The selftest (`NATIVEDEMO_SELFTEST`) is not a CI
+test: it is run by hand, on a Mac as below (an ad-hoc Mac app has no keychain access group, so its typed
+Keychain calls answer `unsupported status -34018`) and on a device with `ci/device-run`. Not run under Catalyst: `auth`, whose prompt is the Mac's password sheet in
 another process that going to the background does not dismiss, on a runner with no Touch ID; background
 tasks, which the Mac never launches (`bgtask.schedule` answers `unavailable`); Bluetooth; and anything
 needing a team-signed build in CI (iCloud, a keychain access group).

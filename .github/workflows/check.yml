@@ -264,7 +264,7 @@ jobs:
           retention-days: 14
 
   # the same UI tests under Mac Catalyst, on the runner's own logged-in session: the kit's click, scroll wheel
-  # and Command-A paths, and the selftest through the Mac shell; recorded as a Mac Catalyst run (run.json,
+  # and Command-A paths through the Mac shell; recorded as a Mac Catalyst run (run.json,
   # device.json), which export-evidence checks against the result bundle
   ui-catalyst:
     runs-on: macos-26
