@@ -35,7 +35,8 @@ wallet written in Lean. Three examples are smaller:
 | [`examples/bluetooth-auth`](examples/bluetooth-auth) | a heart-rate monitor behind Face ID: `auth`, Bluetooth LE (connect, subscribe, read, write), the keychain; in test mode a scripted sensor stands in for the hardware (or one out of range, or one that drops), so its journey runs on a simulator |
 | [`examples/native-demo`](examples/native-demo) | every control and capability in one app, with the framework's own UI tests |
 
-CI runs each one's journeys on a simulator (`check.yml`), and leannative.com shows their
+CI runs each one's journeys on a simulator (`check.yml`: `simple`'s on every pull request as a smoke test,
+all of them on `main`; [docs/CI.md](docs/CI.md) has what runs where), and leannative.com shows their
 screenshots and recordings. See [docs/JOURNEYS.md](docs/JOURNEYS.md) for the visible-English journey DSL and QA
 auditor, and [ROADMAP.md](ROADMAP.md) for upcoming binary-measurement and Mac Catalyst workbench milestones.
 
@@ -398,9 +399,9 @@ docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-on
 .github/workflows/
   ios-app.yml               the reusable CI workflow for an app
   ios-release.yml           the reusable release workflow for an app (TestFlight, GitHub release)
-  check.yml                 this repository's own CI: one sequential `check` job (make check; each example's simulator
-                            build, UI tests and journeys; native-demo for Mac Catalyst) and `ui-catalyst` (native-demo's
-                            UI tests under Mac Catalyst)
+  check.yml                 this repository's own CI in tiers (docs/CI.md): on a pull request, make check, every
+                            example's builds and `simple`'s journey as a simulator smoke test; on `main`, also every
+                            UI test and journey and the media; nightly, native-demo's UI tests under Mac Catalyst
 framework/
   lean/                     Lake package `leannative`
     LeanNative/                Html, Wire, Erase, Program, Spec, Cmd (proven core); Json, Cli, CmdCli, Selftest,

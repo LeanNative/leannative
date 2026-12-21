@@ -220,7 +220,8 @@ not run; winnow removed its `Faults.check` hooks and seven unused `WINNOW_E2E_*`
 one job rather than parallel jobs or shards that each repeat the checkout and builds and queue for runners.
 GitHub runs at most five macOS jobs at a time for an organization. A job that must run on a different runner
 stays separate: this repository's `ui-catalyst` drives the runner's own mouse and keyboard, so it stays on
-GitHub's runner while `check` may run on a self-hosted Mac.
+GitHub's runner (nightly) while `old-stack` may run on a self-hosted Mac. On a pull request that one job runs
+only `simple`'s journey on the simulator, as a smoke test; the rest run on `main` ([CI.md](CI.md)).
 
 What winnow measured (winnow-lean #177's description, before on its #175 CI run):
 
