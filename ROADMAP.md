@@ -23,20 +23,19 @@ proven `Html`/`Session`/`Spec` core. Day-to-day defects and narrower tasks live 
   checkpoint-swapped Simulator PNGs. The auditor should then trip on layout defects (a button pushed off screen or a
   truncated readout) even when the accessibility tree still contains the underlying label string.
 
-## Planned: post-link binary checking via standalone `lean-bincheck`
+## Planned: post-link binary checking via in-tree `lean-bincheck`
 
-Status today: nothing in this section runs in LeanNative. [`lean-bincheck`](https://github.com/leanplusplus/lean-bincheck)
-is an early, unproved linter over `objdump -d` text. It is not a lift into Lean and has no decoder, and it reports
-CLEAN on four functions that branch on a secret (lean-bincheck #1). ARM64 Mach-O is untested in its CI, its
-`dudect` oracle is not run in CI, and its manifest is hand-written; no compiler emits `.secret.json` yet. The
-two-tier gate, the DOIT/DIT allowlist enforcement in apps, and the three-oracle scheme below are a design, partly
+Status today: `lntool doctor` probes for the in-tree `lean-bincheck` shipped in
+[`leanplusplus/lean4`](https://github.com/leanplusplus/lean4), but nothing in `leannative-release` invokes it yet.
+The standalone `leanplusplus/lean-bincheck` repository is archived (preserving `LeanBinCheckX86Ref`). The two-tier
+gate, the DOIT/DIT allowlist enforcement in apps, and the three-oracle scheme below are a design, partly
 implemented.
 
 `leannative-release verify-app` and `framework/native/ci/check-frameworks` check bundle identity, entitlements,
 signatures, Swift closure, and linked frameworks, but do not yet inspect the machine code compiled into the shipped
-app binary. Rather than embedding heavy ISA lifters inside `lean4` or forcing every LeanNative app to maintain
-per-app Valgrind or bare-metal timing harnesses, the plan is for `verify-app` and `verify-ipa` to invoke standalone
-**`lean-bincheck`** consuming compiler-emitted `.secret.json` metadata (also planned) alongside the shipped **iOS/macOS ARM64
+app binary. Rather than embedding heavy ISA lifters inside every LeanNative app or forcing apps to maintain
+per-app Valgrind or bare-metal timing harnesses, the plan is for `verify-app` and `verify-ipa` to invoke the
+in-tree **`lean-bincheck`** consuming compiler-emitted `.secret.json` metadata alongside the shipped **iOS/macOS ARM64
 Mach-O** binary (and companion server or enclave **x86-64 ELF** binaries):
 
 - **Tier 1 — Fast PR gate (planned):** A static check of the disassembly of every `@[secret]` symbol in
@@ -50,13 +49,11 @@ Mach-O** binary (and companion server or enclave **x86-64 ELF** binaries):
   - `-DNDEBUG` hygiene (catching stray debug assertions and outlined fragments inflating the shipped Mach-O binary).
 - **Tier 2 — Opt-in / release kernel equivalence (planned):** Machine-checked Lean kernel equivalence proofs
   (`LiftedBinary = LeanSpec`) on high-value cryptographic kernels prior to release tags and attested enclave builds.
-- **No per-app Valgrind or `dudect` boilerplate (planned 3-oracle checks in `lean-bincheck`'s own CI):**
+- **No per-app Valgrind or `dudect` boilerplate (planned 3-oracle checks in `leanplusplus/lean4`):**
   The design is that LeanNative apps do not carry per-app Valgrind harnesses (Valgrind does not exist on iOS/macOS
   ARM64) or per-app `dudect` timing rigs. Instead, **Valgrind (`ctgrind` mutation corpus)**, **per-CPU-stepping
   `dudect`** (to test the ARMv8.4 DIT / Intel DOIT allowlist on Apple Silicon and Xeon steppings), and **runtime
-  stack/heap sentinel canary probes** are to live one level up inside **`lean-bincheck`'s own CI** as oracles
-  testing the linter and allowlist. Today the `dudect` oracle is not run in that CI, and Valgrind catches cases
-  `lean-bincheck` misses (lean-bincheck #1).
+  stack/heap sentinel canary probes** live one level up with `lean-bincheck` in `leanplusplus/lean4`.
 - **ARM64 `PSTATE.DIT` & explicit hardware-only residual (planned):** Verify that ARM64 secret-handling entry points execute
   with Data Independent Timing (`PSTATE.DIT`) enabled and restored cleanly on Apple silicon, while explicitly
   documenting the software-unfixable hardware residual (an OS or hypervisor silently clearing `PSTATE.DIT`/`DOITM`,
@@ -67,8 +64,10 @@ Mach-O** binary (and companion server or enclave **x86-64 ELF** binaries):
 Planned; none of it exists yet. Build a native Mac Catalyst desktop workbench with LeanNative itself that unifies source-level testing telemetry
 and post-link binary inspection in one application, governed by LeanNative's own `Spec` invariants:
 
-- **`leancov` source lens.** Source-level branch coverage across `ite` and `match` arms, McCabe and Cognitive CRAP
-  scores, differential fuzzing counts against reference oracles, and surviving AST mutants.
+- **`lean-sourcecheck` source lens (local human/CLI tool).** Source exploration, branch coverage across `ite` and
+  `match` arms, and McCabe/Cognitive CRAP scores live in
+  [`leanplusplus/lean-sourcecheck`](https://github.com/leanplusplus/lean-sourcecheck) (with its own LeanNative Mac
+  Catalyst GUI and CLI), kept strictly outside CI.
 - **Lifted assembly taint, DOIT/DIT allowlist, and stack-residue lens.** Synchronized three-pane view linking Lean 4
   source (`@[secret]`, `@*`, `@&`, `declassify%`), emitted C, and a lifted assembly instruction scrubber with live
   register taint (`Pub`, `Sec`, `ObjPtr`, `Cleared`), ARMv8.4 DIT / Intel DOIT opcode allowlist status (`DOIT-safe`
@@ -76,7 +75,7 @@ and post-link binary inspection in one application, governed by LeanNative's own
   and every surviving zeroing store.
 - **Proved UI truthfulness (`LeanNative.Spec`).** State and prove the workbench's own UI invariant via
   `LeanNative.Spec` (`Spec.reachable_inv`) so a positive verification badge can only appear when every underlying
-  conjunct holds: clean `lean-bincheck` binary secrecy audit, passing DOIT/DIT opcode allowlist (`doitAllowed`),
+  conjunct holds: clean in-tree `lean-bincheck` binary secrecy audit, passing DOIT/DIT opcode allowlist (`doitAllowed`),
   tripped negative controls, per-stepping meta-oracle timing certification (`|t| < 4.50`), complete branch coverage,
   and zero surviving mutants.
 - **Lean FRO 2027 compiler alignment.** Track the

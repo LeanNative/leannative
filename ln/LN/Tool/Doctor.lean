@@ -57,6 +57,8 @@ structure Facts where
   elanVersion : Probe String
   /-- What `LEAN_SILICON` names, if it is set. -/
   silicon : Option Silicon
+  /-- In-tree `lean-bincheck` in the toolchain prefix, if installed. -/
+  bincheck : Probe String
   /-- `none` with `--headless`: they were not collected. -/
   apple : Option AppleFacts
 
@@ -142,7 +144,8 @@ def judge (policy : Policy) (lock : Lock) (facts : Facts) : List Finding :=
       | .pending => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has none to compare it with")
       | .pinned want =>
         if got == want then (.ok, s!"{s.path} is the pinned binary")
-        else (.fail, s!"{s.path} has sha256 {got}, but ln.lock pins {want}") ]
+        else (.fail, s!"{s.path} has sha256 {got}, but ln.lock pins {want}"),
+    judgeProbe "lean-bincheck" facts.bincheck .warn fun path => (.ok, path) ]
   ++ match policy.headless, facts.apple with
     | true, _ => [{ check := "apple", level := .skip, message := "--headless" }]
     | false, some a => judgeApple facts.host a
