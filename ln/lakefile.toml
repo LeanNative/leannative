@@ -1,0 +1,22 @@
+# The new LeanNative tree (README.md). `lake build` builds everything below; `lake test` is `lake exe lntest`.
+name = "ln"
+defaultTargets = ["LN", "Tests", "lntool", "lntest"]
+testDriver = "lntest"
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "LN"
+
+# the cases lntest runs: only its executable imports them
+[[lean_lib]]
+name = "Tests"
+
+[[lean_exe]]
+name = "lntool"
+root = "LN.Tool.Main"
+
+[[lean_exe]]
+name = "lntest"
+root = "Tests.Main"

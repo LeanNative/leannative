@@ -1,0 +1,3 @@
+# The seeds of a run without --seed or --fresh-seeds: `default`, and below it any case that needs its own, as
+# `<case id> = <seed>` (a case that once failed on a fresh seed, say). Read by LN/Test/Seeds.lean.
+default = 20261221

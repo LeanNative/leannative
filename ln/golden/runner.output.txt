@@ -1,0 +1,14 @@
+failed sample.bad: sum: got 2, expected 3
+lake exe lntest --only sample.bad --seed 7
+failed sample.flaky: value 3 of 100: five long
+counterexample: [90, 44, 90, 16, 83]
+lake exe lntest --only sample.flaky --seed 7
+failed sample.golden: golden/sample.golden.txt does not exist; --update writes it
+lake exe lntest --only sample.golden --seed 7
+skipped sample.bench: benchmarks are not measured yet
+1 passed, 3 failed, 1 skipped
+{"id":"sample.good","kind":"test","message":"","repro":"lake exe lntest --only sample.good --seed 8","seed":"8","status":"passed"}
+{"id":"sample.bad","kind":"test","message":"sum: got 2, expected 3","repro":"lake exe lntest --only sample.bad --seed 7","seed":"7","status":"failed"}
+{"id":"sample.flaky","kind":"prop","message":"value 3 of 100: five long\ncounterexample: [90, 44, 90, 16, 83]","repro":"lake exe lntest --only sample.flaky --seed 7","seed":"7","status":"failed"}
+{"id":"sample.golden","kind":"golden","message":"golden/sample.golden.txt does not exist; --update writes it","repro":"lake exe lntest --only sample.golden --seed 7","seed":"7","status":"failed"}
+{"id":"sample.bench","kind":"bench","message":"benchmarks are not measured yet","repro":"lake exe lntest --only sample.bench --seed 7","seed":"7","status":"skipped"}

@@ -1,0 +1,10 @@
+# Spike: a macOS driver over LeanNative's examples/simple (native mode), printing a deterministic trace.
+name = "spike"
+defaultTargets = ["Trace"]
+
+[[require]]
+name = "simple"
+path = "../leannative/examples/simple"
+
+[[lean_lib]]
+name = "Trace"

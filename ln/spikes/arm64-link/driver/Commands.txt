@@ -1,0 +1,12 @@
+{"samples":true}
+{"seq":0,"path":[0,0,1,2],"event":{"k":"click"}}
+{"seq":1,"path":[0,0,1,2],"event":{"k":"click"}}
+{"seq":0,"path":[0,0,1,2],"event":{"k":"click"}}
+{"seq":2,"path":[0,2,0],"event":{"k":"input","value":"ü🦎 x"}}
+{"seq":3,"path":[0,2,1,0],"event":{"k":"click"}}
+{"host":{"opened":true}}
+{"host":{"opened":{"ok":true}}}
+{"seq":4,"path":[0,3,0],"event":{"k":"click"}}
+{nope
+{"seq":-1,"path":["a"],"event":{"k":"zz"}}
+{"reset":true}
