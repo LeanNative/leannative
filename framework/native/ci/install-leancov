@@ -1,6 +1,6 @@
 #!/bin/bash
 # A LeanCov release bundle (the `leancov` CLI, its Lean package and c/leancov_rt.c), downloaded once from
-# LeanNative/leancov's GitHub releases and checked against the SHA-256 below; prints the bundle's root.
+# leanplusplus/leancov's GitHub releases and checked against the SHA-256 below; prints the bundle's root.
 #
 #   LEANCOV_ROOT="$(framework/native/ci/install-leancov [version])"    # default v0.6.0
 #   "$LEANCOV_ROOT/bin/leancov" --version
@@ -41,7 +41,7 @@ if ! installed; then
   trap 'rm -rf "$WORK"' EXIT
   curl --fail --location --proto '=https' --tlsv1.2 --silent --show-error \
     --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 \
-    "https://github.com/LeanNative/leancov/releases/download/$VERSION/$NAME" --output "$WORK/$NAME"
+    "https://github.com/leanplusplus/leancov/releases/download/$VERSION/$NAME" --output "$WORK/$NAME"
   verified "$WORK/$NAME" || { echo "install-leancov: $NAME does not have SHA-256 $ARCHIVE_SHA256" >&2; exit 1; }
   tar -xzf "$WORK/$NAME" -C "$WORK"
   chmod +x "$WORK/leancov/bin/leancov"

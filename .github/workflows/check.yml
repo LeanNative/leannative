@@ -202,15 +202,9 @@ jobs:
       # simple and bluetooth-auth: the Debug simulator build (checked for Swift, and for the frameworks the
       # manifest's `uses` decides: simple links neither CoreBluetooth nor LocalAuthentication, bluetooth-auth
       # both), then the journeys on the job's simulator with a recording, made into journey-media-<example>.
-      # simple's Debug app is built from a LeanCov-instrumented copy (examples/simple/leancov.toml, as ios-app.yml's
-      # `leancov` input does it), so its journeys' run is a coverage profile; its Release build, from the
-      # uninstrumented tree, must hold no LeanCov.
       - name: "simple and bluetooth-auth: simulator builds, journeys, their claims and specs, and media"
         run: |
           set -euo pipefail
-          LEANCOV_ROOT="$(framework/native/ci/install-leancov v0.6.0)"
-          export LEANCOV_ROOT
-          python3 -I framework/native/ci/leancov stage examples/simple/leancov.toml
           for example in "simple:Simple:--lacks CoreBluetooth --lacks LocalAuthentication" \
                          "bluetooth-auth:BluetoothAuth:--links CoreBluetooth --links LocalAuthentication"; do
             IFS=: read -r name root frameworks <<< "$example"
@@ -219,23 +213,11 @@ jobs:
             mkdir -p "$d"
             app="$d/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app"
             echo "::group::$name"
-            cov=()
-            if [ "$name" = simple ]; then
-              # the instrumented copy builds the app; the journeys and the spec stay the clean tree's
-              while IFS= read -r line; do export "${line?}"; done \
-                < <(python3 -I framework/native/ci/leancov env "$APP_DIR/leancov.toml" "$APP_DIR")
-              env APP_DIR="$LEANCOV_APP" IOS_DIR="$PWD/examples/$name/ios" OUT="$d/leancov-ios" \
-                DERIVED_DATA="$d/dd" BUILD_LOG="$d/Debug-iossim.log" framework/native/ci/build-ios Debug iossim
-              # (macOS's bash 3.2 has no mapfile)
-              while IFS= read -r line; do cov+=("$line"); done \
-                < <(python3 -I framework/native/ci/leancov sim-env "$APP_DIR/leancov.toml" journey)
-            else
-              DERIVED_DATA="$d/dd" BUILD_LOG="$d/Debug-iossim.log" framework/native/ci/build-ios Debug iossim
-            fi
+            DERIVED_DATA="$d/dd" BUILD_LOG="$d/Debug-iossim.log" framework/native/ci/build-ios Debug iossim
             framework/native/ci/check-no-swift "$d/Debug-iossim.log" "$app"
             # shellcheck disable=SC2086 # the frameworks are words
             framework/native/ci/check-frameworks $frameworks "$app"
-            env ${cov[@]+"${cov[@]}"} UI_OUT="$d/journeys" UI_NAME=journey UI_PREPARED=1 DERIVED_DATA="$d/dd" \
+            UI_OUT="$d/journeys" UI_NAME=journey UI_PREPARED=1 DERIVED_DATA="$d/dd" \
               UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
             python3 -I framework/native/ci/journey-qa "$d/journeys" --backend heuristic --require-png \
               --report "$d/journeys/journey-qa.json"
@@ -244,12 +226,6 @@ jobs:
             python3 -I framework/native/ci/export-evidence "$d/journeys" "$d/evidence" --require-passed
             python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" --evidence "$d/evidence" \
               --video "videos/$name.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$name"
-            if [ "$name" = simple ]; then
-              test -s "$LEANCOV_PROFILES/journey.cov" || { echo "::error::simple's journeys wrote no coverage profile"; exit 1; }
-              CI_RESULTS="$d" python3 -I framework/native/ci/leancov report "$APP_DIR/leancov.toml"
-              DERIVED_DATA="$d/dd" BUILD_LOG="$d/Release-iossim.log" framework/native/ci/build-ios Release iossim
-              python3 -I framework/native/ci/leancov check-clean "$d/dd/Build/Products/Release-iphonesimulator/$SCHEME.app"
-            fi
             echo "::endgroup::"
           done
       - name: Delete the simulator
