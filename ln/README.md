@@ -1,8 +1,13 @@
 # ln: the new LeanNative tree
 
-`ln/` is where LeanNative is being rewritten, next to `framework/`, which every app still uses. So far it holds
-the ground the rest is built on: the pins (`ln.lock`), the test framework (`LN.Test`), `lntool doctor`, and the UI
-language (`LN.UI`). There is no runtime, host or capability here yet, so nothing draws a view.
+`ln/` is where LeanNative is being rewritten, next to `framework/`, which every app still uses. It holds the pins
+(`ln.lock`), the test framework (`LN.Test`), `lntool doctor`, the UI language (`LN.UI`), the proven pure runtime
+step (`LN.Core.{Cmd,Rt,RtProofs}`), typed capabilities with an append-only lock (`LN.Core.Cap`, `caps.lock`), a pure
+worker monad (`LN.Core.Worker`), the headless `Mem` and line-protocol hosts (`LN.Host.{Mem,Line}`), state-space
+exploration and journeys (`LN.Test.{World,Journey}`), example apps (`Examples.{Simple,NoProofCounter}`), and core CI
+gates (`gates.axioms`, `gates.imports`, `gates.real-link`, `scripts/check-mini-rc.sh`, and
+`scripts/check-backends.sh`). See [MIGRATION.md](MIGRATION.md) for moving apps off `framework/`. There is no shared
+renderer or Apple host here yet, so nothing draws a view on screen.
 
 It is a Lake package of its own, on a different compiler from `framework/`: the release of
 [leanplusplus/lean4](https://github.com/leanplusplus/lean4) that [`lean-toolchain`](lean-toolchain) names. Every
@@ -59,6 +64,12 @@ clock and prints it. `--ndjson <path>` writes one JSON object a case. Two runs w
 | `LN.Core.Check` | the rules a tree keeps (ids, which kinds may stand where, 256 levels), and where one is broken |
 | `LN.Core.Wire`, `LN.Core.Codec` | the bytes, each with one form; equality; a hash |
 | `LN.Core.Sat` | `ui_sat`: proving what a view's messages may be |
+| `LN.Core.Cmd`, `LN.Core.Rt`, `LN.Core.RtProofs` | flat commands, safe late-tap gate (`Rt.admit`), `Rt.step`, and output theorems |
+| `LN.Core.Cap`, `caps.lock` | typed capability declarations with golden bytes and append-only layout lock |
+| `LN.Core.Worker` | pure free monad for off-main-loop file and stream capability work |
+| `LN.Host.Mem`, `LN.Host.Line` | deterministic in-memory host (fakes, virtual clock) and line-protocol host |
+| `LN.Test.World`, `LN.Test.Journey` | seeded exploration over advertised events and pure Lean journeys on `Mem` |
+| `Examples.Simple`, `Examples.NoProofCounter` | whole-app `Simple` example with journey and zero-separate-proof counter |
 | `LN.Meta.UiSchema` | `ui_schema`, which makes a language from its declaration; `LN/UI.lean` is one |
 
 Each module's own documentation says how to use it. `Tests/Simple.lean` is a small app's view with its proof, and
@@ -66,8 +77,14 @@ Each module's own documentation says how to use it. `Tests/Simple.lean` is a sma
 written in another language against.
 
 An app's link must take its start from `runtime_initialize_<module>`, as Lean's own `main` does, and leave out the
-object of `LN.Meta.UiSchema`, with `-dead_strip`. The linker then drops the functions that name it, and with them
-Lean's elaborator. The case `ui.no-command-in-an-app` checks the initializers, not a link.
+object of `LN.Meta.UiSchema`, with `-dead_strip` (or `--gc-sections` on Linux). The linker then drops the functions
+that name it, and with them Lean's elaborator. The case `ui.no-command-in-an-app` checks the initializers, and
+`gates.real-link` (`scripts/check-link.sh`) verifies a real C link omitting `LN.Meta.UiSchema` and `libLean.a`.
+
+The `ln-headless` job also runs `scripts/check-mini-rc.sh` (Mini runtime supplement reference-count tests in
+`rt/`) and `scripts/check-backends.sh` (byte-for-byte output parity between C and pinned `lean-silicon`). The
+freestanding execution gate remains open in [#158](https://github.com/LeanNative/leannative/issues/158) pending
+[leanplusplus/lean-silicon#5](https://github.com/leanplusplus/lean-silicon/issues/5).
 
 ## doctor
 
