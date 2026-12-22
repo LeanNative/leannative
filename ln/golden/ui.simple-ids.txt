@@ -1,0 +1,15 @@
+simple
+counter
+count
+count-buttons
+greeting
+name
+hello
+notes
+draft
+note-buttons
+note-0
+note-1
+host
+open
+status

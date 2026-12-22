@@ -1,0 +1,6 @@
+node 1: this `divider` needs an id (`identified`)
+node 1: two of its children have the id "a"
+the root: this `screen` needs an id (`identified`)
+node 0: this `toggle` needs an id (`identified`)
+node 0: `alert` does not take `divider` as a child
+node 0.0.0.0.0.0.0.0.0.0.0.0…: a tree may be 256 levels deep, and this is one more
