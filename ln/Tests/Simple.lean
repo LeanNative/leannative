@@ -1,6 +1,9 @@
 module
+prelude
 
+public import Init.Data.ToString.Extra
 public import LN.UI
+meta import Init
 
 /-! The model, the update and the view of `../examples/simple`: the first app of this tree's tests. It imports what an
 app imports. -/
@@ -32,7 +35,31 @@ inductive Msg where
 
 def site : String := "https://leannative.com"
 
-def note (m : Model) : String := m.draft.trimAscii.toString
+def isAsciiWs (b : UInt8) : Bool :=
+  match b with
+  | 0x20 | 0x09 | 0x0d | 0x0a => true
+  | _ => false
+
+def trimAsciiStr (s : String) : String :=
+  let b := s.toByteArray
+  let l := scanL b b.size 0
+  let r := scanR b l b.size
+  (String.fromUTF8? (b.extract l r)).getD ""
+where
+  scanL (b : ByteArray) : Nat → Nat → Nat
+    | 0, i => i
+    | fuel + 1, i =>
+      if h : i < b.size then
+        if isAsciiWs b[i] then scanL b fuel (i + 1) else i
+      else i
+  scanR (b : ByteArray) (l : Nat) : Nat → Nat
+    | 0 => l
+    | j + 1 =>
+      if h : l < j + 1 ∧ j < b.size then
+        if isAsciiWs (b[j]'h.2) then scanR b l j else j + 1
+      else l
+
+def note (m : Model) : String := trimAsciiStr m.draft
 
 def update : Msg → Model → Model
   | .inc, m => { m with count := m.count + 1 }

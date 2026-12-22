@@ -1,9 +1,11 @@
 module
+prelude
 
 public import LN.Core.Sat
 public import LN.Core.Wire
 public import LN.UI.Types
 meta import LN.Meta.UiSchema
+meta import Init
 
 /-!
 LeanNative's UI language: the kinds of node, what an app calls to make them, and decorations.

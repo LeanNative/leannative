@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Render.Patch
+meta import Init
 
 /-!
 Canonical binary wire codec for `Patch σ` and `List (Patch σ)`.

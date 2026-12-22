@@ -1,7 +1,9 @@
 module
+prelude
 
 public import LN.Core.Rt
 public import LN.Core.Sat
+meta import Init
 
 /-!
 Theorems about `Rt.step` over any `Schema` and `App`:

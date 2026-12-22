@@ -22,10 +22,10 @@ compiler.linux.sha256 = 9eae553663185a5c084ed6011e8f15a722fd3189cc7486e9c0f6c13c
 
 # lean-silicon, the native backend: pinned release binaries built from this commit.
 lean-silicon.repo = leanplusplus/lean-silicon
-lean-silicon.version = v0.1.0
-lean-silicon.commit = 5840d55de53b4f3fc45e9a043890003582fb1c4f
-lean-silicon.darwin_aarch64.sha256 = 1c60382d7f6ecfcb2bde3f542cd50a7f54fdcd8abb4e550b6508cee11aa073f8
-lean-silicon.linux.sha256 = 7175d6a6e49e8da609ad496b21f3481079a921a800e2b41e373728041f5e5878
+lean-silicon.version = v0.2.0
+lean-silicon.commit = 1ee5e1a6cc0f87451edc5248bd2d1af3649f58ba
+lean-silicon.darwin_aarch64.sha256 = 57d0437344d5642fe710fc8679f8f1e6e1c3d6a1c49713be511b7f098cffba15
+lean-silicon.linux.sha256 = b990be25042e8e3b4acc8a2a5accd783c3f2a48ead9779768e7f683907ef8a3d
 
 # The runtime libraries for each Apple target.
 runtime.version = v0

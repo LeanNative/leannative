@@ -1,6 +1,11 @@
 module
+prelude
 
+public import Init.Data.List.Impl
+public import Init.Data.List.Sort.Basic
+public import Init.Data.List.Sort.Impl
 public import LN.Core.Tree
+meta import Init
 
 /-!
 What a tree must be before it is shown or believed: `Tree.Valid`, decided by `Tree.fault?`, which also says where a
@@ -53,14 +58,114 @@ variable {σ : Schema} {F G : Type → Type} {msg : Type}
 
 /-! ## Two of the same among many -/
 
+@[expose] def bytesLeAt (a b : ByteArray) (i : Nat) : Bool :=
+  if h1 : i < a.size then
+    if h2 : i < b.size then
+      if a[i] < b[i] then true
+      else if b[i] < a[i] then false
+      else bytesLeAt a b (i + 1)
+    else false
+  else true
+termination_by a.size - i
+
+/-- Lexicographic order on UTF-8 bytes of strings, defined directly over `ByteArray` to stay in pure `Init`. -/
+@[expose] def strLe (a b : String) : Bool :=
+  bytesLeAt a.toByteArray b.toByteArray 0
+
+private theorem bytesLeAt_trans (a b c : ByteArray) (i : Nat) :
+    bytesLeAt a b i = true → bytesLeAt b c i = true → bytesLeAt a c i = true := by
+  unfold bytesLeAt
+  split
+  · next ha =>
+    split
+    · next hb =>
+      split
+      · next hab =>
+        intro _ hbc
+        split at hbc
+        · next hc =>
+          split at hbc
+          · next hbcLt =>
+            rw [dite_eq_left hc, ite_eq_left (UInt8.lt_trans hab hbcLt)]
+          · split at hbc
+            · cases hbc
+            · next hnotbc hnotcb =>
+              have hEq : b[i] = c[i] := UInt8.le_antisymm (UInt8.not_lt.1 hnotcb) (UInt8.not_lt.1 hnotbc)
+              rw [dite_eq_left hc, ite_eq_left (hEq ▸ hab)]
+        · cases hbc
+      · split
+        · intro h; cases h
+        · next hnotab hnotba =>
+          have hEq : a[i] = b[i] := UInt8.le_antisymm (UInt8.not_lt.1 hnotba) (UInt8.not_lt.1 hnotab)
+          intro hab hbc
+          split at hbc
+          · next hc =>
+            rw [dite_eq_left hc, hEq]
+            split at hbc
+            · next hlt => rw [ite_eq_left hlt]
+            · split at hbc
+              · cases hbc
+              · next h1 h2 =>
+                rw [ite_eq_right h1, ite_eq_right h2]
+                exact bytesLeAt_trans a b c (i + 1) hab hbc
+          · cases hbc
+    · intro h; cases h
+  · intro _ _; rfl
+termination_by a.size - i
+
+private theorem bytesLeAt_total (a b : ByteArray) (i : Nat) :
+    bytesLeAt a b i = true ∨ bytesLeAt b a i = true := by
+  unfold bytesLeAt
+  by_cases ha : i < a.size
+  · by_cases hb : i < b.size
+    · rw [dite_eq_left ha, dite_eq_left hb, dite_eq_left hb, dite_eq_left ha]
+      by_cases hab : a[i] < b[i]
+      · exact Or.inl (by rw [ite_eq_left hab])
+      · by_cases hba : b[i] < a[i]
+        · exact Or.inr (by rw [ite_eq_left hba])
+        · rw [ite_eq_right hab, ite_eq_right hba, ite_eq_right hba, ite_eq_right hab]
+          exact bytesLeAt_total a b (i + 1)
+    · exact Or.inr (by rw [dite_eq_right hb])
+  · exact Or.inl (by rw [dite_eq_right ha])
+termination_by a.size - i
+
+private theorem bytesLeAt_antisymm_aux (a b : ByteArray) (i : Nat) (hi1 : i ≤ a.size) (hi2 : i ≤ b.size) :
+    bytesLeAt a b i = true → bytesLeAt b a i = true →
+    ∃ hsz : a.size = b.size, ∀ j, i ≤ j → (hj : j < a.size) → a[j] = b[j]'(hsz ▸ hj) := by
+  unfold bytesLeAt
+  by_cases ha : i < a.size
+  · by_cases hb : i < b.size
+    · rw [dite_eq_left ha, dite_eq_left hb, dite_eq_left hb, dite_eq_left ha]
+      by_cases hab : a[i] < b[i]
+      · intro _ hba
+        have hnotba : ¬ b[i] < a[i] := UInt8.not_lt.2 (UInt8.le_of_lt hab)
+        rw [ite_eq_right hnotba, ite_eq_left hab] at hba; cases hba
+      · by_cases hba : b[i] < a[i]
+        · intro hab' _
+          rw [ite_eq_right hab, ite_eq_left hba] at hab'; cases hab'
+        · rw [ite_eq_right hab, ite_eq_right hba, ite_eq_right hba, ite_eq_right hab]
+          intro h1 h2
+          have hEq : a[i] = b[i] := UInt8.le_antisymm (UInt8.not_lt.1 hba) (UInt8.not_lt.1 hab)
+          obtain ⟨hsz, hall⟩ := bytesLeAt_antisymm_aux a b (i + 1) (by omega) (by omega) h1 h2
+          refine ⟨hsz, fun j hj hja => ?_⟩
+          by_cases hji : j = i
+          · subst hji; exact hEq
+          · exact hall j (by omega) hja
+    · intro h1 _; rw [dite_eq_left ha, dite_eq_right hb] at h1; cases h1
+  · by_cases hb : i < b.size
+    · intro _ h2; rw [dite_eq_left hb, dite_eq_right ha] at h2; cases h2
+    · intro _ _
+      exact ⟨by omega, fun j hj hja => by omega⟩
+termination_by a.size - i
+
 @[expose] def nextTwice : List String → Option String
   | a :: b :: l => if a = b then some a else nextTwice (b :: l)
   | _ => none
 
 /-- A string that is in the list twice, by sorting it: siblings may be many. -/
-@[expose] def twice? (l : List String) : Option String := nextTwice (l.mergeSort (fun a b => decide (a ≤ b)))
+@[expose] def twice? (l : List String) : Option String := nextTwice (l.mergeSort strLe)
 
-theorem nextTwice_none : ∀ {l : List String}, l.Pairwise (· ≤ ·) → (nextTwice l = none ↔ l.Nodup)
+theorem nextTwice_none : ∀ {l : List String}, l.Pairwise (fun a b => strLe a b = true) → (nextTwice l = none ↔ l.Nodup)
   | [], _ => by simp [nextTwice]
   | [a], _ => by simp [nextTwice]
   | a :: b :: l, h => by
@@ -73,13 +178,22 @@ theorem nextTwice_none : ∀ {l : List String}, l.Pairwise (· ≤ ·) → (next
       refine ⟨fun hn => ⟨fun hm => ?_, hn⟩, (·.2)⟩
       rcases List.mem_cons.1 hm with rfl | hm
       · exact e rfl
-      · exact e (Std.le_antisymm (ha b (by simp)) ((List.pairwise_cons.1 hl).1 a hm))
+      · have h1 : bytesLeAt a.toByteArray b.toByteArray 0 = true := ha b (by simp)
+        have h2 : bytesLeAt b.toByteArray a.toByteArray 0 = true := (List.pairwise_cons.1 hl).1 a hm
+        obtain ⟨hsz, hall⟩ := bytesLeAt_antisymm_aux a.toByteArray b.toByteArray 0 (Nat.zero_le _) (Nat.zero_le _) h1 h2
+        have hba : a.toByteArray = b.toByteArray := by
+          apply ByteArray.ext
+          apply Array.ext
+          · exact hsz
+          · intro j hj1 hj2
+            exact hall j (Nat.zero_le j) hj1
+        exact e (String.toByteArray_inj.1 hba)
 
 theorem twice?_none {l : List String} : twice? l = none ↔ l.Nodup := by
   rw [twice?, nextTwice_none, (List.mergeSort_perm _ _).nodup_iff]
-  refine (List.pairwise_mergeSort ?_ ?_ l).imp (by simp)
-  · intro a b c; simpa using Std.le_trans
-  · intro a b; simpa using (Std.le_total : a ≤ b ∨ b ≤ a)
+  refine (List.pairwise_mergeSort ?_ ?_ l)
+  · intro a b c hab hbc; exact bytesLeAt_trans a.toByteArray b.toByteArray c.toByteArray 0 hab hbc
+  · intro a b; exact (Bool.or_eq_true _ _).mpr (bytesLeAt_total a.toByteArray b.toByteArray 0)
 
 /-! ## The rules -/
 
