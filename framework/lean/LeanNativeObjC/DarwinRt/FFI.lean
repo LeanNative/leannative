@@ -42,6 +42,8 @@ namespace LeanNativeObjC.DarwinRt.FFI
 @[extern "__ls_lean_dec_ref"]     opaque leanDecRef      (obj : UInt64) : BaseIO Unit
 /-- Atomic 32-bit fetch-add (`LDADDAL` on ARM64 LSE), returning the PREVIOUS 32-bit value. -/
 @[extern "__ls_atomic_fetch_add32"] opaque atomicFetchAdd32 (addr : UInt64) (delta : UInt32) : BaseIO UInt32
+/-- Atomic 32-bit exchange (`SWPAL` on ARM64 LSE), returning the PREVIOUS 32-bit value. -/
+@[extern "__ls_atomic_xchg32"]      opaque atomicXchg32      (addr : UInt64) (val : UInt32)   : BaseIO UInt32
 
 /-! ## 2. Apple Darwin `libSystem.B.dylib` POSIX / pthread / libdispatch Externs -/
 
@@ -94,7 +96,15 @@ namespace LeanNativeObjC.DarwinRt.FFI
 @[extern "pthread_cond_init"]       opaque c_pthread_cond_init       (c attr : UInt64) : BaseIO UInt32
 @[extern "pthread_cond_destroy"]    opaque c_pthread_cond_destroy    (c : UInt64) : BaseIO UInt32
 @[extern "pthread_cond_wait"]       opaque c_pthread_cond_wait       (c m : UInt64) : BaseIO UInt32
-@[extern "pthread_cond_broadcast"]  opaque c_pthread_cond_broadcast  (c : UInt64) : BaseIO UInt32
+@[extern "pthread_cond_broadcast"]    opaque c_pthread_cond_broadcast    (c : UInt64) : BaseIO UInt32
+@[extern "pthread_attr_init"]         opaque c_pthread_attr_init         (attr : UInt64) : BaseIO UInt32
+@[extern "pthread_attr_destroy"]      opaque c_pthread_attr_destroy      (attr : UInt64) : BaseIO UInt32
+@[extern "pthread_attr_setdetachstate"] opaque c_pthread_attr_setdetachstate (attr : UInt64) (state : UInt32) : BaseIO UInt32
+@[extern "pthread_attr_setstacksize"] opaque c_pthread_attr_setstacksize (attr sz : UInt64) : BaseIO UInt32
+@[extern "pthread_create"]            opaque c_pthread_create            (tid attr start arg : UInt64) : BaseIO UInt32
+@[extern "pthread_key_create"]        opaque c_pthread_key_create        (key dtor : UInt64) : BaseIO UInt32
+@[extern "pthread_getspecific"]       opaque c_pthread_getspecific       (key : UInt64) : BaseIO UInt64
+@[extern "pthread_setspecific"]       opaque c_pthread_setspecific       (key val : UInt64) : BaseIO UInt32
 @[extern "dispatch_get_global_queue"] opaque c_dispatch_get_global_queue (ident flags : UInt64) : BaseIO UInt64
 @[extern "dispatch_async_f"]        opaque c_dispatch_async_f        (queue ctx work : UInt64) : BaseIO Unit
 
@@ -104,6 +114,7 @@ namespace LeanNativeObjC.DarwinRt.FFI
 @[extern "lean_mark_mt"]             opaque rt_mark_mt             (o : UInt64) : BaseIO Unit
 @[extern "lean_mark_persistent"]     opaque rt_mark_persistent     (o : UInt64) : BaseIO Unit
 @[extern "lean_apply_1"]             opaque rt_apply_1             (f a : UInt64) : BaseIO UInt64
+@[extern "lean_apply_2"]             opaque rt_apply_2             (f a b : UInt64) : BaseIO UInt64
 @[extern "lean_mk_string"]           opaque rt_mk_string           (s : UInt64) : BaseIO UInt64
 @[extern "lean_mk_string_from_bytes"] opaque rt_mk_string_from_bytes (s sz : UInt64) : BaseIO UInt64
 @[extern "lean_mk_array"]            opaque rt_mk_array            (n v : UInt64) : BaseIO UInt64

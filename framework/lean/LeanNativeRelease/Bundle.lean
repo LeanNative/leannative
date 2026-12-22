@@ -5,9 +5,11 @@ import LeanNativeRelease.Run
 `verifyApp` checks an archived or exported `.app`: the identity the release asked for (bundle identifier,
 team, version and build number), export compliance declared in Info.plist, the icon from the asset catalog,
 a valid signature with the team's application identifier, the iCloud container when the app has one
-(production iCloud for distribution), debugging off for distribution, arm64 only, and no Swift but what the
+(production iCloud for distribution), debugging off for distribution, arm64 only, no Swift but what the
 app declares: with no `LNSwiftSources` in Info.plist (a manifest's `swiftSources`) no Swift library may be
-linked or bundled; with it, the system's Swift libraries may be linked, and none bundled.
+linked or bundled; with it, the system's Swift libraries may be linked, and none bundled; and when the app
+(or `LEAN_BINCHECK_MANIFEST`) supplies `.secret.json` manifest(s), `lean-bincheck audit` against the app
+binary.
 `verifyIpa` opens the exported package, checks its one app for distribution and records the package's
 SHA-256 beside it (`<ipa>.verified.sha256`), which the upload step checks first, so what is uploaded is what
 was verified.
@@ -120,6 +122,109 @@ def macPlugIns (app : System.FilePath) : IO (List (System.FilePath × System.Fil
     if exe.isEmpty then fail s!"{entry.path} names no executable (CFBundleExecutable)"
     return (entry.path, entry.path / "Contents" / "MacOS" / exe)
 
+/-- Whether `path` resolves to an executable regular file. -/
+private def isExecutable (path : System.FilePath) : IO Bool := do
+  unless ← path.pathExists do return false
+  let isFile ← run "test" #["-f", path.toString] (check := false)
+  if isFile.exitCode != 0 then return false
+  let exec ← run "test" #["-x", path.toString] (check := false)
+  return exec.exitCode == 0
+
+/-- All `*.secret.json` files under `dir`, sorted by path. Symlinks are not followed so framework
+`Versions/Current` links cannot loop or escape the bundle. -/
+partial def findSecretManifests (dir : System.FilePath) : IO (List System.FilePath) := do
+  unless ← dir.isDir do return []
+  let mut found : List System.FilePath := []
+  for entry in (← dir.readDir) do
+    let info ← entry.path.symlinkMetadata
+    match info.type with
+    | .dir => found := found ++ (← findSecretManifests entry.path)
+    | .file => if entry.fileName.endsWith ".secret.json" then found := entry.path :: found
+    | _ => pure ()
+  return found.mergeSort fun a b => a.toString ≤ b.toString
+
+/-- Manifests to audit: any `*.secret.json` discovered inside `app`, plus `LEAN_BINCHECK_MANIFEST` when set. -/
+def secretManifests (app : System.FilePath) : IO (List System.FilePath) := do
+  let discovered ← findSecretManifests app
+  let explicit ← match ← env? "LEAN_BINCHECK_MANIFEST" with
+    | none => pure []
+    | some p =>
+      let fp : System.FilePath := p
+      check (← fp.pathExists) s!"LEAN_BINCHECK_MANIFEST points to a missing manifest: {p}"
+      check (!(← fp.isDir)) s!"LEAN_BINCHECK_MANIFEST points to a directory, not a file: {p}"
+      pure [fp]
+  let mut seen : List String := []
+  let mut result : List System.FilePath := []
+  for m in explicit ++ discovered do
+    let key ← try pure (← IO.FS.realPath m).toString catch _ => pure m.toString
+    if !seen.contains key then
+      seen := key :: seen
+      result := m :: result
+  return result.mergeSort fun a b => a.toString ≤ b.toString
+
+/-- Locate `lean-bincheck`: `LEAN_BINCHECK` if set (must exist and be executable), otherwise
+`<lean --print-prefix>/bin/lean-bincheck`, otherwise `lean-bincheck` on `PATH`. -/
+def findBincheck (manifests : List System.FilePath) : IO System.FilePath := do
+  if let some p ← env? "LEAN_BINCHECK" then
+    let fp : System.FilePath := p
+    check (← isExecutable fp) s!"LEAN_BINCHECK ({p}) is missing or not executable"
+    return fp
+  let toolchain? : Option System.FilePath ← try
+    let out ← run "lean" #["--print-prefix"] (check := false)
+    let prefixDir := trim out.stdout
+    if out.exitCode == 0 && !prefixDir.isEmpty then
+      let candidate := System.FilePath.mk prefixDir / "bin" / "lean-bincheck"
+      if ← isExecutable candidate then pure (some candidate) else pure none
+    else pure none
+  catch _ => pure none
+  if let some fp := toolchain? then return fp
+  if let some pathEnv ← env? "PATH" then
+    for dir in pathEnv.splitOn ":" do
+      if !dir.isEmpty then
+        let candidate := System.FilePath.mk dir / "lean-bincheck"
+        if ← isExecutable candidate then return candidate
+  let names := ", ".intercalate (manifests.map (·.toString))
+  fail s!"found .secret.json manifest(s) ({names}), but lean-bincheck was not found (set LEAN_BINCHECK, install it in the active Lean toolchain's bin/, or put it on PATH)"
+
+/-- Audit `binary` against every manifest in `manifests` using `bincheck`. Universal Mach-O binaries are
+thinned per architecture with `lipo -thin`, because `lean-bincheck` refuses fat binaries. -/
+def runBincheck (bincheck binary : System.FilePath) (archs : List String) (manifests : List System.FilePath) : IO Unit := do
+  let runAudit (target : System.FilePath) (arch : String) (manifest : System.FilePath) : IO Unit := do
+    let out ← run bincheck.toString
+      #["audit", "--manifest", manifest.toString, "--binary", target.toString, "--isa", arch]
+      (check := false)
+    if out.exitCode != 0 then
+      let err := trim out.stderr
+      let outTrim := trim out.stdout
+      let shown := if outTrim.isEmpty then "" else "\n" ++ outTrim
+      fail s!"lean-bincheck failed on {binary} ({arch}) with {manifest} (exit {out.exitCode}){if err.isEmpty then "" else "\n" ++ err}{shown}"
+  match archs with
+  | [] => fail s!"lean-bincheck: no architectures found for {binary}"
+  | [arch] =>
+    for manifest in manifests do
+      runAudit binary arch manifest
+  | _ =>
+    let work ← IO.FS.createTempDir
+    try
+      for arch in archs do
+        let slice := work / s!"{binary.fileName.getD "binary"}.{arch}"
+        discard <| run "lipo" #["-thin", arch, binary.toString, "-output", slice.toString]
+        for manifest in manifests do
+          runAudit slice arch manifest
+    finally
+      IO.FS.removeDirAll work
+
+/-- Run `lean-bincheck` on `binary` when `.secret.json` manifest(s) are present in `app` or named by
+`LEAN_BINCHECK_MANIFEST`; otherwise log a note and pass cleanly. -/
+def verifyBincheck (app binary : System.FilePath) (archs : List String) : IO Unit := do
+  let manifests ← secretManifests app
+  if manifests.isEmpty then
+    say "lean-bincheck: no .secret.json manifests found in bundle; skipped."
+    return
+  let bincheck ← findBincheck manifests
+  runBincheck bincheck binary archs manifests
+  say s!"lean-bincheck: verified {manifests.length} manifest(s) against {binary} ({", ".intercalate archs})."
+
 /-- A Mac Catalyst app. `signed`: by a team, with Apple's profile; false only for `release-test`, which has no
 certificate, and whose ad-hoc signature names no team. -/
 def verifyMacApp (app : System.FilePath) (id : Identity) (distribution : Bool) (signed : Bool := true) : IO Unit := do
@@ -152,8 +257,9 @@ def verifyMacApp (app : System.FilePath) (id : Identity) (distribution : Bool) (
       let (team, hardened) ← signatureOf path
       check (team == id.teamId) s!"{path} is signed by team {team}, not {id.teamId}"
       check hardened s!"{path} is signed without the hardened runtime (ENABLE_HARDENED_RUNTIME)"
+  let mainBin := contents / "MacOS" / strOf (info.getObjValD "CFBundleExecutable")
   let mut linked : List String := []
-  for bin in (contents / "MacOS" / strOf (info.getObjValD "CFBundleExecutable")) :: plugIns.map (·.2) do
+  for bin in mainBin :: plugIns.map (·.2) do
     let archs ← archsOf bin
     check (archs == ["arm64", "x86_64"]) s!"{bin} must run on both kinds of Mac (arm64 and x86_64), not {archs}"
     linked := linked ++ swiftLibraries (← run "otool" #["-L", bin.toString]).stdout
@@ -164,6 +270,7 @@ def verifyMacApp (app : System.FilePath) (id : Identity) (distribution : Bool) (
     else pure []
   -- a library for two processors is listed once for each
   if let problem :: _ := swiftProblems declared linked.eraseDups bundled then fail problem
+  verifyBincheck app mainBin ["arm64", "x86_64"]
   let granted := match ent with
     | .obj o => o.toList.filterMap fun (k, v) => if v == true then (k.dropPrefix? "com.apple.security.").map (·.toString) else none
     | _ => []
@@ -223,6 +330,7 @@ def verifyApp (app : System.FilePath) (id : Identity) (distribution : Bool) : IO
       pure ((← frameworks.readDir).toList.map (·.fileName) |>.filter (·.toLower.contains "swift"))
     else pure []
   if let problem :: _ := swiftProblems declared linked bundled then fail problem
+  verifyBincheck app binary ["arm64"]
   let swift := if declared.isEmpty then "no Swift"
     else s!"no Swift but the declared {", ".intercalate declared} (system libraries only)"
   say (if distribution then s!"Distribution identity, signature, iCloud, arm64 and {swift} verified."

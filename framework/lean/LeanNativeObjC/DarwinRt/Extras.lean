@@ -47,9 +47,6 @@ open LeanNativeObjC.DarwinRt.FFI
 @[extern "lean_decode_io_error"]          opaque rt_decode_io_error      (err : UInt32) (optFn : UInt64) : BaseIO UInt64
 @[extern "lean_mk_io_error_unsupported_operation"] opaque rt_mk_err_unsup (c : UInt32) (d : UInt64) : BaseIO UInt64
 @[extern "lean_internal_panic"]           opaque rt_internal_panic       (msg : UInt64) : BaseIO Unit
-@[extern "lean_task_get"]                 opaque rt_task_get             (t : UInt64) : BaseIO UInt64
-@[extern "lean_task_map_core"]            opaque rt_task_map_core        (f t : UInt64) (p : UInt32) (s k : UInt8) : BaseIO UInt64
-@[extern "lean_io_wait"]                  opaque rt_io_wait              (t : UInt64) : BaseIO UInt64
 @[extern "lean_get_stdin"]                opaque rt_get_stdin            : BaseIO UInt64
 @[extern "lean_get_stdout"]               opaque rt_get_stdout           : BaseIO UInt64
 @[extern "lean_get_stderr"]               opaque rt_get_stderr           : BaseIO UInt64
@@ -177,53 +174,7 @@ def condvarNotifyOne (cv : UInt64) : BaseIO Unit := do
   let c ← loadU64 cv 16
   let _ ← c_pthread_cond_signal c
 
-@[export lean_io_cancel]
-def ioCancel (_t : UInt64) : BaseIO Unit := pure ()
-
-@[export lean_io_check_canceled]
-def ioCheckCanceled : BaseIO UInt8 := pure 0
-
-@[export lean_io_get_task_state]
-def ioGetTaskState (t : UInt64) : BaseIO UInt8 := do
-  let imp ← loadU64 t 16
-  if imp == 0 then return 2 -- finished
-  let done ← loadU32 imp 128
-  pure (if done != 0 then 2 else 1)
-
-@[export lean_io_map_task]
-def ioMapTask (f t prio : UInt64) (sync : UInt8) : BaseIO UInt64 := do
-  let p32 := if isScalar prio then (unboxNat prio).toUInt32 else 0
-  leanDec prio
-  rt_task_map_core f t p32 sync 0
-
-@[export lean_task_bind_core]
-def taskBindCore (x f : UInt64) (prio : UInt32) (sync keepAlive : UInt8) : BaseIO UInt64 := do
-  -- Evaluate `x`, apply `f` to obtain inner `Task β`, wait on inner `Task β`, return `β`
-  let v ← rt_task_get x
-  leanInc v
-  leanDec x
-  let inner ← rt_apply_1 f v
-  let res ← rt_io_wait inner
-  let _ := prio; let _ := sync; let _ := keepAlive
-  -- Wrap in a completed `Task` (tag 252, m_imp = 0)
-  let t ← rt_alloc_object 24
-  storeU32 t 0 1; storeU16 t 4 0; storeU8 t 6 0; storeU8 t 7 tagTask
-  storeU64 t 8 res; storeU64 t 16 0
-  pure t
-
-@[export lean_io_bind_task]
-def ioBindTask (t f prio : UInt64) (sync : UInt8) : BaseIO UInt64 := do
-  let p32 := if isScalar prio then (unboxNat prio).toUInt32 else 0
-  leanDec prio
-  taskBindCore t f p32 sync 0
-
-@[export lean_io_wait_any]
-def ioWaitAny (tasks : UInt64) : BaseIO UInt64 := do
-  if isScalar tasks then return leanBox0
-  let head ← loadU64 tasks 8
-  let v ← rt_task_get head
-  leanInc v
-  pure v
+-- Task cancel/checkCanceled/getTaskState/map/bind/waitAny are exported by `DarwinRt.Sync`.
 
 @[export lean_option_get_or_block]
 def optionGetOrBlock (opt : UInt64) : BaseIO UInt64 := do
