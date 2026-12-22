@@ -57,8 +57,23 @@ SDKs and an iOS simulator runtime. `--headless` leaves out what only an Apple bu
 refuses a `pending` checksum, `--json` prints one object. It exits 0 when nothing failed, 1 when a check failed,
 2 for wrong usage, and 4 when `ln.lock` or a fact could not be read. `doctor` changes nothing.
 
+## The runtime bundle
+
+An app links Lean's own libraries, which a release has only for macOS. `lntool runtime make` writes them for each
+Apple target, from the ARM64 and the x86_64 macOS archives of the pinned release:
+
+```
+lake exe lntool runtime make --arm64 <toolchain> --x86_64 <toolchain> --out <new directory>
+lake exe lntool runtime check <directory>
+```
+
+It changes one thing in each object, the platform its `LC_BUILD_VERSION` names; Lean does not support this. The
+targets are `ios-arm64`, `iossim-arm64`, `catalyst-arm64`, `catalyst-x86_64`, `macos-arm64` and `macos-x86_64`.
+The same release always gives the same bytes, and `runtime.sha256` in `ln.lock` is the sha256 of the bundle's
+`manifest.txt`, which `check` compares.
+
 To move to another compiler release, change `lean-toolchain`, and `compiler.githash` and the checksums in
-`ln.lock`. Nothing else names them.
+`ln.lock`, `runtime.sha256` included. Nothing else names them.
 
 CI builds and tests this tree in the job `ln-headless` ([../docs/CI.md](../docs/CI.md)). Licences are in
 [LICENSES.md](LICENSES.md).

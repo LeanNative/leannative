@@ -1,6 +1,7 @@
 module
 
 public import LN.Test
+import Tests.Archive
 import Tests.Doctor
 public import Tests.Framework
 import Tests.Lock
@@ -9,6 +10,6 @@ import Tests.Lock
 
 namespace Tests
 
-public def cases : List LN.Test.Case := framework ++ lock ++ doctor
+public def cases : List LN.Test.Case := framework ++ lock ++ doctor ++ archive
 
 end Tests
