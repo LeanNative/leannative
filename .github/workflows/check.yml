@@ -80,8 +80,9 @@ jobs:
           echo "changed:"; sed 's/^/  /' "$RUNNER_TEMP/changed"
           # documentation: Markdown anywhere but a JOURNEYS_SPEC.md (the journeys check those), docs/, LICENSE
           code=$(grep -vE '(^docs/|^LICENSE$|\.md$)' "$RUNNER_TEMP/changed" || true)
+          old_code=$(grep -vE '(^ln/|^docs/|^LICENSE$|\.md$)' "$RUNNER_TEMP/changed" || true)
           specs=$(grep -E 'JOURNEYS_SPEC\.md$' "$RUNNER_TEMP/changed" || true)
-          run=1; [ -z "$code$specs" ] && run=0
+          run=1; [ -z "$old_code$specs" ] && run=0
           full=0; [ "$FULL_LABEL" = true ] && full=1
           nd=0; grep -q '^examples/native-demo/' "$RUNNER_TEMP/changed" && nd=1
           ba=0; grep -q '^examples/bluetooth-auth/' "$RUNNER_TEMP/changed" && ba=1
@@ -351,7 +352,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ln == '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ln
@@ -373,9 +374,35 @@ jobs:
       - name: lake build
         run: lake build --wfail
       - name: lntest
-        run: lake exe lntest --ndjson "$RUNNER_TEMP/lntest.ndjson"
+        run: lake exe lntest --ndjson "$RUNNER_TEMP/lntest.ndjson" --stamp
       - name: lntool doctor
         run: lake exe lntool doctor --headless
+      - name: Restore cached lean-silicon binary
+        id: silicon-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean-silicon-bin
+          key: lean-silicon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ln/lean-toolchain', 'ln/ln.lock') }}
+      - name: Build pinned lean-silicon (on cache miss)
+        if: steps.silicon-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          repo="$(awk -F' = ' '/^lean-silicon\.repo = /{print $2}' ln.lock)"
+          commit="$(awk -F' = ' '/^lean-silicon\.commit = /{print $2}' ln.lock)"
+          git clone --quiet "https://github.com/$repo.git" "$RUNNER_TEMP/lean-silicon-src"
+          git -C "$RUNNER_TEMP/lean-silicon-src" checkout --quiet "$commit"
+          (cd "$RUNNER_TEMP/lean-silicon-src" && lake build lean-silicon)
+          mkdir -p "$RUNNER_TEMP/lean-silicon-bin"
+          cp "$RUNNER_TEMP/lean-silicon-src/.lake/build/bin/lean-silicon" "$RUNNER_TEMP/lean-silicon-bin/lean-silicon"
+          rm -rf "$RUNNER_TEMP/lean-silicon-src"
+      - name: Mini runtime supplement RC tests
+        env:
+          LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
+        run: bash scripts/check-mini-rc.sh
+      - name: Same output from C and lean-silicon backends
+        env:
+          LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
+        run: bash scripts/check-backends.sh
       - name: Preserve the test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -407,8 +434,8 @@ jobs:
           if [ "$RUN" = 1 ]; then
             [ "$OLD_STACK" = success ] || { echo "::error::old-stack: $OLD_STACK"; exit 1; }
           else
-            [ "$OLD_STACK" = skipped ] || { echo "::error::old-stack: $OLD_STACK on a documentation-only change"; exit 1; }
-            echo "documentation only: nothing to build"
+            [ "$OLD_STACK" = skipped ] || { echo "::error::old-stack: $OLD_STACK when no old-stack files changed"; exit 1; }
+            echo "no old-stack change: old-stack skipped"
           fi
           if [ "$LN" = 1 ]; then
             [ "$LN_HEADLESS" = success ] || { echo "::error::ln-headless: $LN_HEADLESS"; exit 1; }
