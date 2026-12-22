@@ -16,13 +16,14 @@ def pinnedLock : Lock :=
     { name := s!"lean-\{version}-{platform}.tar.zst", sha256 := .pinned (hash c 64) }
   { toolchainFile := "lean-toolchain", githash := hash 'a' 40
     darwinAarch64 := asset "darwin_aarch64" '1', darwin := asset "darwin" '2', linux := asset "linux" '3'
-    siliconRepo := "owner/silicon", siliconCommit := hash 'b' 40, siliconSha256 := .pinned (hash '4' 64)
+    siliconRepo := "owner/silicon", siliconVersion := "v0.1.0", siliconCommit := hash 'b' 40
+    siliconDarwinAarch64Sha256 := .pinned (hash '4' 64), siliconLinuxSha256 := .pinned (hash '6' 64)
     runtimeVersion := "v0", runtimeSha256 := .pinned (hash '5' 64) }
 
 def pendingLock : Lock :=
   { pinnedLock with
     darwinAarch64.sha256 := .pending, darwin.sha256 := .pending, linux.sha256 := .pending
-    siliconSha256 := .pending, runtimeSha256 := .pending }
+    siliconDarwinAarch64Sha256 := .pending, siliconLinuxSha256 := .pending, runtimeSha256 := .pending }
 
 def goodApple : AppleFacts where
   rosetta := .found ()
@@ -53,7 +54,8 @@ def expects (what : String) (policy : Policy) (l : Lock) (facts : Facts) (notOk 
   checkEq s!"{what}: exit status" (exitCode findings) exit
 
 def pins (level : Level) : List (String × Level) :=
-  ["pin.compiler.darwin_aarch64", "pin.compiler.darwin", "pin.compiler.linux", "pin.lean-silicon", "pin.runtime"].map
+  ["pin.compiler.darwin_aarch64", "pin.compiler.darwin", "pin.compiler.linux",
+    "pin.lean-silicon.darwin_aarch64", "pin.lean-silicon.linux", "pin.runtime"].map
     (·, level)
 
 public def doctor : List Case := [
@@ -95,15 +97,25 @@ public def doctor : List Case := [
     expects "no runtime" {} pinnedLock (mac { goodApple with iosRuntimes := .found [] }) [("apple.ios-runtime", .fail)] 1
     let noRosetta := mac { goodApple with rosetta := .missing "no Rosetta" }
     expects "no Rosetta" {} pinnedLock noRosetta [("apple.rosetta", .warn)] 0
-    expects "an Intel Mac" {} pinnedLock { noRosetta with host := .found { os := "Darwin", arch := "x86_64" } }
-      [("apple.rosetta", .skip)] 0,
+    expects "an Intel Mac" {} pinnedLock
+      { noRosetta with host := .found { os := "Darwin", arch := "x86_64" }, silicon := none }
+      [("lean-silicon", .skip), ("apple.rosetta", .skip)] 0,
 
   test "doctor.lean-silicon" do
     let set (sha : Probe String) := { goodMac with silicon := some { path := "s", sha256 := sha } }
     expects "another binary" {} pinnedLock (set (.found (hash '9' 64))) [("lean-silicon", .fail)] 1
     expects "no such file" {} pinnedLock (set (.missing "gone")) [("lean-silicon", .fail)] 1
-    expects "nothing to compare" {} { pinnedLock with siliconSha256 := .pending } goodMac
-      [("pin.lean-silicon", .warn), ("lean-silicon", .warn)] 0,
+    expects "nothing to compare" {} { pinnedLock with siliconDarwinAarch64Sha256 := .pending } goodMac
+      [("pin.lean-silicon.darwin_aarch64", .warn), ("lean-silicon", .warn)] 0
+    expects "Linux pinned binary" { headless := true } pinnedLock
+      { goodLinux with silicon := some { path := "s", sha256 := .found (hash '6' 64) } }
+      [("apple", .skip)] 0
+    expects "Linux wrong binary (darwin hash)" { headless := true } pinnedLock
+      { goodLinux with silicon := some { path := "s", sha256 := .found (hash '4' 64) } }
+      [("lean-silicon", .fail), ("apple", .skip)] 1
+    expects "Intel Mac unsupported host pin" {} pinnedLock
+      { goodMac with host := .found { os := "Darwin", arch := "x86_64" } }
+      [("lean-silicon", .warn), ("apple.rosetta", .skip)] 0,
 
   test "doctor.lean-bincheck" do
     expects "missing" {} pinnedLock { goodMac with bincheck := .missing "not installed" }
@@ -115,7 +127,7 @@ public def doctor : List Case := [
     let facts := { goodMac with leanGithash := .broken "`lean --githash` exited 1", lakeVersion := .missing "no lake" }
     expects "a broken fact outranks a failure" {} pinnedLock facts [("lean.githash", .unknown), ("lake", .fail)] 4
     expects "an unknown machine" {} pinnedLock { goodMac with host := .found { os := "Linux", arch := "aarch64" } }
-      [("host", .fail)] 1,
+      [("host", .fail), ("lean-silicon", .warn)] 1,
 
   test "doctor.last-words" do
     checkEq "elan's error, not its notice" (lastWords "info: a new elan\nerror: no such toolchain\ninfo: bye\n" "")
