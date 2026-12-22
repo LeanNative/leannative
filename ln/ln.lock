@@ -1,0 +1,30 @@
+# What ln/ is built with. `lake exe lntool doctor` holds this machine to it.
+#
+# The format is one `key = value` a line, every key required, none unknown, none twice (LN/LockFile.lean and
+# LN/Tool/Lock.lean). It is our own because a bump is then a diff of exactly the lines that changed, each readable
+# without its surroundings; a misspelt or stray line is an error, where a TOML or JSON reader ignores an unknown
+# key; comments are allowed, which JSON has not; and reading it needs no TOML parser (Lean's is inside Lake).
+#
+# A sha256 is 64 hex digits, or `pending` until the artifact is published: `doctor` warns about a pending one,
+# and `doctor --require-pinned` refuses it.
+version = 1
+
+# The compiler. Its toolchain id is the one line of the file named here, which elan also reads, and is written
+# nowhere else; {version} in an asset's name is that id's version.
+compiler.toolchain-file = lean-toolchain
+compiler.githash = 875ad62d9f81ca19a828bd6d11bc78decebf4d6a
+compiler.darwin_aarch64.asset = lean-{version}-darwin_aarch64.tar.zst
+compiler.darwin_aarch64.sha256 = pending
+compiler.darwin.asset = lean-{version}-darwin.tar.zst
+compiler.darwin.sha256 = pending
+compiler.linux.asset = lean-{version}-linux.tar.zst
+compiler.linux.sha256 = pending
+
+# lean-silicon, the ARM64 backend: a binary built from this commit.
+lean-silicon.repo = leanplusplus/lean-silicon
+lean-silicon.commit = ec9ecb13f9c2d0aab238df9f8f53d47fb02ee72e
+lean-silicon.sha256 = pending
+
+# The runtime libraries for each Apple target.
+runtime.version = v0
+runtime.sha256 = pending

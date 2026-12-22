@@ -1,0 +1,59 @@
+# ln: the new LeanNative tree
+
+`ln/` is where LeanNative is being rewritten, next to `framework/`, which every app still uses. So far it holds
+the ground the rest is built on: the pins (`ln.lock`), the test framework (`LN.Test`) and `lntool doctor`. There
+is no UI, capability or app code here yet.
+
+It is a Lake package of its own, on a different compiler from `framework/`: the release of
+[leanplusplus/lean4](https://github.com/leanplusplus/lean4) that [`lean-toolchain`](lean-toolchain) names. Every
+Lean file is a `module` from its first line.
+
+## Build and test
+
+In `ln/`:
+
+```
+lake build
+lake exe lntest
+lake exe lntool doctor
+```
+
+With elan installed, the first command installs the toolchain. `ln.lock` has a place for each release archive's
+checksum, `pending` until the release is published; nothing compares one with a download yet, and what `doctor`
+checks of the installed compiler is its commit. To use a compiler you built
+yourself, link it (`elan toolchain link my-lean <its stage1 directory>`) and run `lake +my-lean build`; `doctor`
+then fails its `lean.githash` check, as it should, unless that compiler is the pinned commit.
+
+## Tests
+
+A test is a `Case` in the list `Tests.cases`: an id that never changes, and a kind.
+
+| Kind | Fails when |
+|---|---|
+| `test` | its `IO` throws |
+| `prop` | a generated value breaks the property (100 values by default; no shrinking) |
+| `golden` | its text differs from `golden/<id>.txt` |
+| `bench` | never: nothing measures one yet, so it is reported as skipped |
+
+A failure is followed by the command that runs it again exactly:
+
+```
+lake exe lntest --only <id> --seed <s>
+```
+
+Seeds come from [`seeds.lock`](seeds.lock), so every run is the same run; `--fresh-seeds` takes a new one from the
+clock and prints it. `--ndjson <path>` writes one JSON object a case. Two runs write the same bytes, unless
+`--stamp` adds times. `--update` rewrites goldens. `lake exe lntest --help` lists the rest.
+
+## doctor
+
+`lake exe lntool doctor` holds the machine to [`ln.lock`](ln.lock): the compiler's commit, the tools, Xcode, its
+SDKs and an iOS simulator runtime. `--headless` leaves out what only an Apple build needs, `--require-pinned`
+refuses a `pending` checksum, `--json` prints one object. It exits 0 when nothing failed, 1 when a check failed,
+2 for wrong usage, and 4 when `ln.lock` or a fact could not be read. `doctor` changes nothing.
+
+To move to another compiler release, change `lean-toolchain`, and `compiler.githash` and the checksums in
+`ln.lock`. Nothing else names them.
+
+CI builds and tests this tree in the job `ln-headless` ([../docs/CI.md](../docs/CI.md)). Licences are in
+[LICENSES.md](LICENSES.md).

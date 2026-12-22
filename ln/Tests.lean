@@ -1,0 +1,14 @@
+module
+
+public import LN.Test
+import Tests.Doctor
+import Tests.Framework
+import Tests.Lock
+
+/-! Every case `lake exe lntest` runs, in this order. -/
+
+namespace Tests
+
+public def cases : List LN.Test.Case := framework ++ lock ++ doctor
+
+end Tests
