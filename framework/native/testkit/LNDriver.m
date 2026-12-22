@@ -748,7 +748,7 @@ static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags 
         XCUIKeyModifierFlags flags = 0;
         if (!LNKeyOf(command[@"key"], command[@"modifiers"], &key, &flags, &why)) return @{@"ok": @NO, @"error": why};
         NSLog(@"journey key: %@ %@", command[@"modifiers"] ?: @[], command[@"key"]);
-        [self event:^{ [self.app typeKey:key modifierFlags:flags]; }];
+        [self event:^{ LNPressKey(self.app, key, flags); }];
         return @{@"ok": @YES};
     }
     NSDictionary *find = [command[@"find"] isKindOfClass:NSDictionary.class] ? command[@"find"] : nil;

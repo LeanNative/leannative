@@ -346,6 +346,15 @@ NSString *_Nullable LNMenuAction(XCUIApplication *app, XCUIElement *element, NSS
 
 void LNPressKey(XCUIApplication *app, NSString *key, XCUIKeyModifierFlags flags) {
 #if !TARGET_OS_MACCATALYST
+    // On iOS Simulator, the very first hardware key event in a freshly launched process triggers UIKit's lazy
+    // hardware-keyboard / UIMenuSystem initialization synchronously on the modifier key-down (~10-20 ms), which
+    // drops the modifier state (e.g. `cmd+k` arrives as plain `k`, `#` as plain `3`). A bare Shift press-and-release
+    // once per app instance primes UIKit without typing text or triggering any command.
+    static __weak XCUIApplication *warmedApp = nil;
+    if (app != warmedApp) {
+        warmedApp = app;
+        [XCUIElement performWithKeyModifiers:XCUIKeyModifierShift block:^{}];
+    }
     // a simulator takes XCUIKeyboardKeyReturn ("\r") as no key at all (seen on iOS 27.2: no key command, no field's
     // return); "\n" is its Return key
     if ([key isEqualToString:XCUIKeyboardKeyReturn]) key = @"\n";

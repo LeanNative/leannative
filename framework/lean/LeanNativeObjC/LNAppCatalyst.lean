@@ -38,6 +38,9 @@ def configForSession (selfV sel app session opts : UInt64) : BaseIO UInt64 :=
 @[export ls_lnapp_buildMenu]
 def buildMenu (selfV sel builder : UInt64) : BaseIO Unit := buildMenuCore selfV sel builder
 
+@[export ls_lnapp_keyCommands]
+def keyCommands (selfV sel : UInt64) : BaseIO UInt64 := keyCommandsCore selfV sel
+
 @[export ls_lnapp_lnKey]
 def lnKey (selfV sel cmd : UInt64) : BaseIO Unit := lnKeyCore selfV sel cmd
 
@@ -61,6 +64,7 @@ def sceneWillConnect (selfV sel scene sess opts : UInt64) : BaseIO Unit :=
 @[export ls_lnscene_didBecomeActive]
 def sceneDidBecomeActive (selfV _sel _scene : UInt64) : BaseIO Unit := do
   msgSend1V selfV "phase:" (← nsStr "active")
+  msgSend0V (← objcClass "LNKeys") "ensureMenu"
 
 @[export ls_lnscene_willResignActive]
 def sceneWillResignActive (selfV _sel _scene : UInt64) : BaseIO Unit := do
