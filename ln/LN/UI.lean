@@ -11,15 +11,16 @@ LeanNative's UI language: the kinds of node, what an app calls to make them, and
 A view is an `Html Msg`: `def view (m : Model) : Html Msg := .screen "Simple" none [ … ]`.
 
 **Ids.** `.identified "name" (.text …)` gives a node an id: what it is known by from one view to the next, and what a
-test finds it by. Every child of a `list` or a `section` needs one, and so does every `screen`, `sheet` and `alert`
-and every control with a value (`field`, `input`, `toggle`, `picker`, `stepper`, `disclosure`). Siblings have
-different ids. `Tree.fault?` says where a view breaks this. A row's id should name the thing the row shows
-(`s!"mail-{m.id}"`) and not its place: an event finds its node by id, so a place would be another mail's row as soon
-as one arrives above it.
+test finds it by. Every child of a `list` or a `section` needs one, and so does every `screen`, `sheet` and `alert`,
+every control with a value (`field`, `input`, `toggle`, `picker`, `stepper`, `disclosure`), and—below the root—every
+ancestor of any such node. Empty ids (`""`) are refused, and siblings have different ids. `Tree.fault?` says where a
+view breaks this. A row's id should name the thing the row shows (`s!"mail-{m.id}"`) and not its place: an event finds
+its node by id, so a place would be another mail's row as soon as one arrives above it.
 
-An id is known only among its siblings, and a node above that has none is found by its place. So where a control stands
-in a column that may move (an error shown above it), give the column an id too: without one, what is typed just then is
-refused, or goes to a control with the same id in whatever stands at that place now.
+Because every ancestor below the root of a control that needs an id has an id too, the path of an edit event in a valid
+view has only `id` steps (`Tree.path_of_edit`): inserting or moving a container above an editable control never drops or
+misroutes what is being typed. For an `act` control without an id (such as a plain `button`), give it and any moving
+container above it an id if a tap should survive siblings appearing above it.
 
 **Taking a view apart.** Match on the node, with the kind first and the parts you want by name:
 
@@ -68,21 +69,24 @@ ui_schema UI as Html with Decor where
       (largeTitle : Bool := true) (depth : Nat := 0)
   /-- Buttons for the navigation bar of the enclosing screen. -/
   | toolbar (children : kids) (placement : Placement := .trailing)
-  /-- A tab bar: one label and icon per tab, the selected index, and the selected tab's content. -/
-  | tabs (labels icons : List String) (selected : Nat) (onSelect : act Nat) (children : kids)
+  /-- A tab bar: one label and icon per tab, the selected index, and the selected tab's content. Only at the root.
+  `selected` and `onSelect`'s index are raw `Nat`s and are not checked against `labels`; the app must handle an index
+  out of range. -/
+  | root tabs (labels icons : List String) (selected : Nat) (onSelect : act Nat) (children : kids)
   /-- Columns side by side where the window is wide enough: a sidebar, then a list, then what the list's choice
   shows (two children: a sidebar and its content). Each child is a `screen`, with its own title and `toolbar`.
   Where the window is too narrow for them (a phone, a narrow Mac or iPad window) one column shows at a time,
-  `shown` naming which (the child's index), and going back from it sends that screen's `onBack`. Only at the root,
-  as `tabs` is. -/
-  | split (shown : Nat) (children : kids [screen])
+  `shown` naming which (the child's index; not checked against `children`), and going back from it sends that screen's
+  `onBack`. Only at the root, as `tabs` is. -/
+  | root split (shown : Nat) (children : kids [screen])
   /-- A sheet presented over the screen; `onDismiss = none` cannot be swiped away. -/
   | named sheet (title : String) (onDismiss : act?) (children : kids) (largeTitle : Bool := false)
       (size : SheetSize := .large)
   /-- An alert; its children are its buttons (a `cancel`-role one is its Cancel, a `primary` one its preferred
   action). -/
   | named alert (title message : String) (children : kids [button]) (style : AlertStyle := .alert)
-  /-- A choice among labelled options, by place. The value is not checked against `options`. -/
+  /-- A choice among labelled options, by place. `selected` and `onSelect`'s index are raw `Nat`s and are not checked
+  against `options`; the app must handle an index out of range. -/
   | picker (label : String) (options : List String) (selected : Nat) (onSelect : edit Nat)
   /-- A spinner with a caption. -/
   | progress (label : String)
@@ -106,7 +110,9 @@ ui_schema UI as Html with Decor where
   | empty (title icon message : String) (children : kids)
   /-- A disclosure group. -/
   | disclosure (title : String) (expanded : Bool) (onToggle : edit Bool) (children : kids)
-  /-- A stepper over `lo…hi`; `detail`, when set, is shown in place of the value (e.g. "2 of 3"). -/
+  /-- A stepper over `lo…hi`; `detail`, when set, is shown in place of the value (e.g. "2 of 3"). `value`, `lo`, `hi`
+  and `onChange`'s value are raw `Nat`s and are not checked against `lo…hi`; the app must handle a value out of
+  range. -/
   | stepper (label : String) (value lo hi : Nat) (onChange : edit Nat) (detail : String := "")
 
 namespace Html

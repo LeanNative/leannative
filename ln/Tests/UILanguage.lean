@@ -130,6 +130,7 @@ ui_schema Mini as View with Plain where
   | label (s : String)
   | choice (options : List String) (onSelect : edit (Fin options.length)) (onPeek : act? (Fin options.length) := none)
   | named box (title : String) (onTap : act) (children : rows [label, choice]) (wide : Bool := false)
+  | root shell (children : kids)
 
 inductive Msg | pick (s : String) | tap
   deriving @[expose] DecidableEq
@@ -141,6 +142,8 @@ example : v.toWire.advertises tapBox = true := rfl
 example : Mini.childRule .box .label = true := rfl
 example : Mini.childRule .box .box = false := rfl
 example : Mini.childRule .label .label = false := rfl
+example : Mini.childRule .shell .label = true := rfl
+example : Mini.childRule .shell .shell = false := rfl
 example : Mini.slotClass .choice .onSelect = .edit := rfl
 example : Mini.needsId .choice = true := rfl
 example : Mini.needsId .label = false := rfl
@@ -180,6 +183,14 @@ ui_schema N5 as V5 with Plain where
 #guard_msgs in ui_schema X as Y with Plain where
   | button (label : String)
   | bar (children : kids [button, buton])
+/-- error: `a` is there twice -/
+#guard_msgs in ui_schema X as Y with Plain where
+  | a (s : String)
+  | b (children : kids [a, a])
+/-- error: `r` may only stand at the root -/
+#guard_msgs in ui_schema X as Y with Plain where
+  | root r (s : String)
+  | b (children : kids [r])
 /-- error: `one` has its children already, in `a` -/
 #guard_msgs in ui_schema X as Y with Plain where
   | one (a b : kids)

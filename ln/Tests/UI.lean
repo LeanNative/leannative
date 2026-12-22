@@ -39,20 +39,34 @@ def genDecor : Gen Decor := do
   return { tone := ← Gen.oneOf .standard [.tint, .warning], mono := ← Gen.bool, symbol := ← Gen.string "ab" 0 3
            keys := ← Gen.list 0 2 (Gen.string "xé日" 0 3), swipe := ← Gen.oneOf .none [.leading, .trailing] }
 
-/-- A tree that keeps the rules, less than `depth` levels deep. -/
-def genPage : (depth : Nat) → Gen Page
+/-- A non-root subtree that keeps the rules, less than `depth` levels deep. -/
+def genSub : (depth : Nat) → Gen Page
   | 0 => return .divider
   | depth + 1 => do
-    let kids ← Gen.list 0 4 (genPage depth)
+    let kids ← Gen.list 0 4 (genSub depth)
     let kids := kids.mapIdx fun i h => h.identified s!"{i}"
     let word := Gen.string "a\n𝄞é" 0 6
     let tap ← if ← Gen.bool then some <$> word else pure none
     let leaf ← Gen.oneOf Html.divider (everyKind.filter (·.kids.isEmpty))
     let h ← Gen.oneOf (.col kids) [.row kids, .list kids, .section (← word) "" kids, .screen (← word) tap kids,
       .sheet "" tap kids, .empty "" (← word) "" kids, .disclosure "" true toString kids,
-      .tabs [← word] [] 300 toString kids,
       .text (← word) .body, .button (← word) .primary tap, .field "" (← word) id tap, leaf,
       .stepper "" (← Gen.nat 0 70000) 0 (2 ^ 70) toString, .alert "" "" [.button "" .plain tap]]
+    let h := h.identified "sub"
+    if ← Gen.bool then return h.decor (← genDecor) else return h
+
+/-- A tree that keeps the rules, less than `depth` levels deep (may have `tabs` or `split` at the root). -/
+def genPage : (depth : Nat) → Gen Page
+  | 0 => return .divider
+  | depth + 1 => do
+    let kids ← Gen.list 0 4 (genSub depth)
+    let kids := kids.mapIdx fun i h => h.identified s!"{i}"
+    let word := Gen.string "a\n𝄞é" 0 6
+    let tap ← if ← Gen.bool then some <$> word else pure none
+    let sub ← genSub (depth + 1)
+    let h ← Gen.oneOf sub [
+      .tabs [← word] [] 300 toString kids,
+      .split 0 (kids.mapIdx fun i c => .identified s!"s{i}" (.screen "" tap [c]))]
     let h := h.identified "root"
     if ← Gen.bool then return h.decor (← genDecor) else return h
 
@@ -204,6 +218,8 @@ public def ui : List Case := [
     refused "2^56 children" [1, 1, 0, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 1]
     refused "a child of a divider" [1, 6, 0, 0, 1, 6, 0, 0, 0]
     refused "a list's row without an id" [1, 9, 0, 0, 1, 6, 0, 0, 0]
+    refused "an empty id on the root" [1, 6, 1, 0, 0, 0]
+    refused "a split below a col" [1, 1, 0, 0, 1, 15, 0, 0, 0, 0]
     check ((Event.decode ⟨#[1, 0x80, 0, 0, 0, 0, 0]⟩).isNone) "an event with a padded frame was taken"
     check ((Event.decode ⟨#[1, 0, 0, 0, 0, 0]⟩).isSome) "an event was refused",
 
@@ -215,6 +231,40 @@ public def ui : List Case := [
         .identified "x" (.alert "t" "m" [.divider]), .identified "x" (.split 0 [.col []])] : List Page) do
       check (faultOf t != "none") "a broken rule was not found"
       check ((Tree.decode (σ := UI) t.toWire.encode).isNone) "a tree that breaks a rule was taken",
+
+  test "ui.root-only-split-and-tabs" do
+    let tabs : Page := .tabs ["A"] ["star"] 0 toString [.divider]
+    let split : Page := .split 0 [.identified "s" (.screen "S" none [])]
+    checkEq "tabs at root" (faultOf tabs) "none"
+    checkEq "split at root" (faultOf split) "none"
+    check (Tree.decode (σ := UI) tabs.toWire.encode == some tabs.toWire) "tabs at root did not decode"
+    check (Tree.decode (σ := UI) split.toWire.encode == some split.toWire) "split at root did not decode"
+    for bad in ([.col [tabs], .col [split], .identified "s" (.screen "S" none [tabs]),
+        .identified "s" (.screen "S" none [split]), .list [.identified "r" tabs]] : List Page) do
+      check (faultOf bad != "none") s!"nested root-only kind was accepted: {faultOf bad}"
+      check ((Tree.decode (σ := UI) bad.toWire.encode).isNone) "nested root-only kind decoded",
+
+  test "ui.empty-ids-refused" do
+    for bad in ([.identified "" .divider, .col [.identified "" .divider],
+        .identified "" (.field "p" "v" id none), .col [.identified "" (.field "p" "v" id none)]] : List Page) do
+      check (faultOf bad != "none") s!"empty id was accepted: {faultOf bad}"
+      check ((Tree.decode (σ := UI) bad.toWire.encode).isNone) "empty id decoded",
+
+  -- below the root, every ancestor of a control that needs an id needs an id too
+  test "ui.unnamed-ancestor-refused" do
+    let f (tag : String) : Page := .identified "value" (.field "V" "" (fun s => s!"{tag}:{s}") none)
+    let unnamed : Page := .col [.col [f "first"], .col [f "second"]]
+    check (faultOf unnamed != "none") "unnamed ancestor of field was accepted"
+    check ((Tree.decode (σ := UI) unnamed.toWire.encode).isNone) "unnamed ancestor of field decoded"
+    -- with ids on the inner columns, inserting a third column above does not misroute a keystroke
+    let before : Page := .col [.identified "c1" (.col [f "first"]), .identified "c2" (.col [f "second"])]
+    let after : Page := .col [.identified "c0" (.col [f "new"]), .identified "c1" (.col [f "first"]),
+      .identified "c2" (.col [f "second"])]
+    checkEq "before valid" (faultOf before) "none"
+    checkEq "after valid" (faultOf after) "none"
+    let e ← eventOf before [0, 0] 0 (Codec.alone "hi")
+    check (e.path.all fun | .id _ => true | .at _ => false) "edit event path had a positional step"
+    checkEq "reaches first field" (after.dispatch e) (some "first:hi"),
 
   golden "ui.rules-messages" do
     let row (id : String) : Page := .identified id .divider

@@ -27,7 +27,8 @@ property of the node, unless its type is one of these:
 | `rows`, `rows [a, b]` | the children, each of which needs an id |
 
 `T` may name the node's own properties: `act (Fin options.length)`. A property's type may not. `named` before a kind:
-each such node needs an id, as does each node with an `edit`.
+each such node needs an id, as does each node with an `edit`. `root` before a kind: a node of this kind may only stand
+at the root of a tree (`childRule _ k = false`).
 
 The command makes, for `UI as Html`:
 
@@ -93,8 +94,13 @@ initialize registerDerivingHandler ``LN.Codec mkCodec
 
 /-! ## Reading a declaration -/
 
+syntax kindRootNamed := &"root " &"named " rawIdent
+syntax kindNamedRoot := &"named " &"root " rawIdent
+syntax kindRoot := &"root " rawIdent
+syntax kindNamed := &"named " rawIdent
 syntax kindDecl := ppLine atomic((docComment)? "| ")
-  (atomic(&"named " rawIdent) <|> rawIdent) (ppSpace bracketedBinder)*
+  (atomic(kindRootNamed) <|> atomic(kindNamedRoot) <|> atomic(kindRoot) <|> atomic(kindNamed) <|> rawIdent)
+  (ppSpace bracketedBinder)*
 syntax (name := uiSchema) (docComment)?
   "ui_schema " ident &" as " ident " with " ident " where" kindDecl* : command
 
@@ -112,6 +118,7 @@ structure Field where
 structure KindDecl where
   name : Ident
   named : Bool
+  root : Bool
   doc : Option (TSyntax ``Parser.Command.docComment)
   fields : Array Field
 
@@ -149,9 +156,12 @@ private def taken : List String := ["mk", "rec", "recOn", "casesOn", "noConfusio
   "brecOn", "ctorIdx", "toCtorIdx", "ofNat", "ctorElim", "ctorElimType"]
 
 private def readKind (s : TSyntax ``kindDecl) : CommandElabM KindDecl := do
-  let (doc, named, n, bs) ← match s with
-    | `(kindDecl| $[$doc]? | named $n $bs*) => pure (doc, true, n, bs)
-    | `(kindDecl| $[$doc]? | $n:ident $bs*) => pure (doc, false, n, bs)
+  let (doc, root, named, n, bs) ← match s with
+    | `(kindDecl| $[$doc]? | root named $n $bs*) => pure (doc, true, true, n, bs)
+    | `(kindDecl| $[$doc]? | named root $n $bs*) => pure (doc, true, true, n, bs)
+    | `(kindDecl| $[$doc]? | root $n $bs*) => pure (doc, true, false, n, bs)
+    | `(kindDecl| $[$doc]? | named $n $bs*) => pure (doc, false, true, n, bs)
+    | `(kindDecl| $[$doc]? | $n:ident $bs*) => pure (doc, false, false, n, bs)
     | _ => throwUnsupportedSyntax
   unless n.getId.isAtomic do throwErrorAt n "a kind's name is one word"
   let name := n.getId.getString!
@@ -171,7 +181,7 @@ private def readKind (s : TSyntax ``kindDecl) : CommandElabM KindDecl := do
       fields := fields.push { name := x, role, default := d }
   let kids := fields.filter (·.role matches .kids ..)
   if h : kids.size > 1 then throwErrorAt kids[1].name "`{name}` has its children already, in `{kids[0].name.getId}`"
-  return { name := n, named, doc, fields }
+  return { name := n, named, root, doc, fields }
 
 private partial def mentions (names : Array Name) (s : Syntax) : Option Syntax :=
   match s with
@@ -228,8 +238,11 @@ private def checkAll (kinds : Array KindDecl) : CommandElabM Unit := do
       if other.capitalize == k.str.capitalize then
         throwErrorAt k.name "`{k.str}` and `{other}` differ only in their first letter, so their types would clash"
     if let some { role := .kids _ (some only), .. } := k.kids? then
-      for c in only do
+      for c in only, j in [0:only.size] do
         unless names.contains (toString c.getId) do throwErrorAt c "there is no kind `{c.getId}`"
+        if (only.take j).any (·.getId == c.getId) then throwErrorAt c "`{c.getId}` is there twice"
+        if (kinds.find? (·.str == toString c.getId)).any (·.root) then
+          throwErrorAt c "`{c.getId}` may only stand at the root"
   kinds.forM checkTypes
 
 /-! ## What it makes -/
@@ -287,6 +300,7 @@ private def capital (k : KindDecl) (suffix : String) : Name := .mkSimple (k.str.
       let .handler edit _ _ := f.role | throwUnsupportedSyntax
       `(matchAltExpr| | $(← dot k.name.getId), $(← dot f.name.getId) => $(← if edit then `(.edit) else `(.act)))
   let all ← kinds.mapM fun k => dot k.name.getId
+  let roots := kinds.filter (·.root)
   elabCommand <| ← `($[$doc:docComment]? @[expose, reducible] def $ui : LN.Schema where
     Kind := $kindT
     Decor := $decor
@@ -308,7 +322,12 @@ private def capital (k : KindDecl) (suffix : String) : Name := .mkSimple (k.str.
       | some { role := .kids _ (some only), .. } =>
         let alts ← only.mapM fun c => do `(matchAltExpr| | $(← dot c.getId) => true)
         if only.size == kinds.size then `(fun _ => true) else `(fun $alts:matchAlt* | _ => false)
-      | some _ => `(fun _ => true)):matchAlt* : $kindT → $kindT → Bool)
+      | some _ =>
+        if roots.isEmpty then `(fun _ => true)
+        else if roots.size == kinds.size then `(fun _ => false)
+        else
+          let alts ← roots.mapM fun r => do `(matchAltExpr| | $(← dot r.name.getId) => false)
+          `(fun $alts:matchAlt* | _ => true)):matchAlt* : $kindT → $kindT → Bool)
     named := (fun $(← byKind (bool ·.named)):matchAlt* : $kindT → Bool)
     rows := (fun $(← byKind fun k => bool (k.kids?.any (·.role matches .kids true _))):matchAlt* : $kindT → Bool))
   let inst ← byKind fun _ => `(inferInstance)

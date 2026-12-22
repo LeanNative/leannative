@@ -48,7 +48,7 @@ def greeting (m : Model) : String := if m.name.isEmpty then "Nobody yet" else s!
 
 def view (m : Model) : Html Msg :=
   .identified "simple" <| .screen "Simple" none
-    [ .list
+    [ .identified "body" <| .list
       [ .identified "counter" <| .section "Counter"
           "The count lives in the Lean model; the buttons send messages to `update`."
           [ .identified "count" <| .text s!"Count: {m.count}" .title

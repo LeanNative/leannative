@@ -23,7 +23,10 @@ inductive Fault where
   | tooDeep
   /-- `childRule`: a node of one kind may not stand below one of the other. -/
   | child (parent kind : String)
+  | notRoot (kind : String)
+  | emptyId
   | noId (kind : String)
+  | ancestorNoId (kind : String)
   | sameId (id : String)
   deriving DecidableEq
 
@@ -38,7 +41,10 @@ def Problem.message (p : Problem) : String :=
   match p.fault with
   | .tooDeep => s!"{node}…: a tree may be {maxDepth} levels deep, and this is one more"
   | .child a b => s!"{node}: `{a}` does not take `{b}` as a child"
+  | .notRoot k => s!"{node}: `{k}` may only stand at the root"
+  | .emptyId => s!"{node}: an id cannot be empty"
   | .noId k => s!"{node}: this `{k}` needs an id (`identified`)"
+  | .ancestorNoId k => s!"{node}: this `{k}` holds a node that needs an id, so it needs one too (`identified`)"
   | .sameId i => s!"{node}: two of its children have the id {i.quote}"
 
 namespace Tree
@@ -77,10 +83,54 @@ theorem twice?_none {l : List String} : twice? l = none ↔ l.Nodup := by
 
 /-! ## The rules -/
 
+mutual
+/-- Whether this subtree has a node whose kind needs an id (`Schema.needsId`). -/
+@[expose] def hasNeededId : Tree σ F → Bool
+  | node k _ _ _ _ cs => σ.needsId k || anyNeededId cs
+@[expose] def anyNeededId : List (Tree σ F) → Bool
+  | [] => false
+  | c :: cs => hasNeededId c || anyNeededId cs
+end
+
+@[simp] theorem anyNeededId_eq : ∀ cs : List (Tree σ F), anyNeededId cs = cs.any hasNeededId
+  | [] => rfl
+  | c :: cs => by rw [anyNeededId, anyNeededId_eq cs]; rfl
+
+theorem hasNeededId_node {k i d p h cs} :
+    hasNeededId (node (σ := σ) (F := F) k i d p h cs) = (σ.needsId k || cs.any hasNeededId) := by
+  rw [hasNeededId, anyNeededId_eq]
+
+theorem hasNeededId_of_needsId {t : Tree σ F} (h : σ.needsId t.kind = true) : t.hasNeededId = true := by
+  cases t; simp [hasNeededId_node, kind] at h ⊢; exact .inl h
+
+private theorem list_any_congr {α : Type} {f g : α → Bool} : ∀ {l : List α}, (∀ x ∈ l, f x = g x) → l.any f = l.any g
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [List.any_cons, h x (List.mem_cons_self), list_any_congr (l := xs) fun y hy => h y (List.mem_cons_of_mem _ hy)]
+
+/-- `hasNeededId` with a stack that does not grow with the number of siblings. -/
+def hasNeededIdWide : Tree σ F → Bool
+  | node k _ _ _ _ cs => σ.needsId k || cs.any hasNeededIdWide
+
+private theorem hasNeededId_wide : ∀ t : Tree σ F, hasNeededId t = hasNeededIdWide t
+  | node k _ _ _ _ cs => by
+    rw [hasNeededId_node, hasNeededIdWide]; congr 1
+    exact list_any_congr fun c _ => hasNeededId_wide c
+
+@[csimp] theorem hasNeededId_eq_wide : @hasNeededId = @hasNeededIdWide := by
+  funext σ F t; exact hasNeededId_wide t
+
+@[simp] theorem hasNeededId_map (f : (α : Type) → F α → G α) :
+    ∀ t : Tree σ F, (t.map f).hasNeededId = t.hasNeededId
+  | node k i d p h cs => by
+    rw [map_node, hasNeededId_node, hasNeededId_node, List.any_map]; congr 1
+    exact list_any_congr fun c _ => hasNeededId_map f c
+
 /-- What must hold of the children of a node of kind `k`. -/
 structure KidsOk (k : σ.Kind) (cs : List (Tree σ F)) : Prop where
   kinds : ∀ c ∈ cs, σ.childRule k c.kind = true
-  ids : ∀ c ∈ cs, (σ.rows k || σ.needsId c.kind) = true → c.id.isSome = true
+  nonEmptyId : ∀ c ∈ cs, c.id ≠ some ""
+  ids : ∀ c ∈ cs, (σ.rows k || c.hasNeededId) = true → c.id.isSome = true
   distinct : (cs.filterMap id).Nodup
 
 /-- Every node of `t` keeps the rules and is less than `d` levels below it. -/
@@ -88,14 +138,19 @@ structure KidsOk (k : σ.Kind) (cs : List (Tree σ F)) : Prop where
   ∀ p n, t.at? p = some n → p.length < d ∧ KidsOk n.kind n.kids
 
 structure Valid (t : Tree σ F) : Prop where
+  rootNonEmptyId : t.id ≠ some ""
   root : σ.needsId t.kind = true → t.id.isSome = true
   nodes : t.Within maxDepth
 
 /-! ## Deciding them -/
 
 @[expose] def childFault? (k : σ.Kind) (c : Tree σ F) : Option Problem :=
-  if σ.childRule k c.kind = false then some ⟨[], .child (σ.kindName k) (σ.kindName c.kind)⟩
+  if σ.childRule k c.kind = false then
+    some ⟨[], if σ.kinds.all (!σ.childRule · c.kind) then .notRoot (σ.kindName c.kind)
+              else .child (σ.kindName k) (σ.kindName c.kind)⟩
+  else if c.id == some "" then some ⟨[], .emptyId⟩
   else if (σ.rows k || σ.needsId c.kind) = true ∧ c.id.isNone then some ⟨[], .noId (σ.kindName c.kind)⟩
+  else if c.hasNeededId = true ∧ c.id.isNone then some ⟨[], .ancestorNoId (σ.kindName c.kind)⟩
   else none
 
 /-- The first of the children that `f` finds a problem in; `i` is the first one's place. -/
@@ -118,7 +173,9 @@ structure Valid (t : Tree σ F) : Prop where
 
 /-- The first rule the tree breaks, and where. -/
 @[expose] def fault? (t : Tree σ F) : Option Problem :=
-  if σ.needsId t.kind = true ∧ t.id.isNone then some ⟨[], .noId (σ.kindName t.kind)⟩ else faultWithin maxDepth t
+  if t.id == some "" then some ⟨[], .emptyId⟩
+  else if σ.needsId t.kind = true ∧ t.id.isNone then some ⟨[], .noId (σ.kindName t.kind)⟩
+  else faultWithin maxDepth t
 
 theorem firstFault_none {f : Tree σ F → Option Problem} : ∀ {cs : List (Tree σ F)} {i : Nat},
     firstFault f i cs = none ↔ ∀ c ∈ cs, f c = none
@@ -130,20 +187,27 @@ theorem firstFault_none {f : Tree σ F → Option Problem} : ∀ {cs : List (Tre
 
 theorem kidsFault?_none {k : σ.Kind} {cs : List (Tree σ F)} : kidsFault? k cs = none ↔ KidsOk k cs := by
   have h1 : (∀ c ∈ cs, childFault? k c = none) ↔ (∀ c ∈ cs, σ.childRule k c.kind = true) ∧
-      ∀ c ∈ cs, (σ.rows k || σ.needsId c.kind) = true → c.id.isSome = true := by
-    have e : ∀ c : Tree σ F, childFault? k c = none ↔ σ.childRule k c.kind = true ∧
-        ((σ.rows k || σ.needsId c.kind) = true → c.id.isSome = true) := by
-      intro c; simp only [childFault?]
-      cases σ.childRule k c.kind <;> cases c.id <;> simp
-    simp only [e]; exact ⟨fun h => ⟨fun c hc => (h c hc).1, fun c hc => (h c hc).2⟩, fun h c hc => ⟨h.1 c hc, h.2 c hc⟩⟩
+      (∀ c ∈ cs, c.id ≠ some "") ∧
+      ∀ c ∈ cs, (σ.rows k || c.hasNeededId) = true → c.id.isSome = true := by
+    have e : ∀ c : Tree σ F, childFault? k c = none ↔ σ.childRule k c.kind = true ∧ c.id ≠ some "" ∧
+        ((σ.rows k || c.hasNeededId) = true → c.id.isSome = true) := by
+      intro c
+      cases c with | node ck ci cd cp ch ccs =>
+      simp only [childFault?, id, kind, hasNeededId_node]
+      cases σ.childRule k ck <;> cases ci with
+      | none => cases σ.rows k <;> cases σ.needsId ck <;> cases ccs.any hasNeededId <;> simp
+      | some s => by_cases hs : s = "" <;> simp [hs]
+    simp only [e]
+    exact ⟨fun h => ⟨fun c hc => (h c hc).1, fun c hc => (h c hc).2.1, fun c hc => (h c hc).2.2⟩,
+      fun h c hc => ⟨h.1 c hc, h.2.1 c hc, h.2.2 c hc⟩⟩
   rw [kidsFault?]; split
   · next h =>
     refine iff_of_false nofun fun o => ?_
-    rw [firstFault_none.2 (h1.2 ⟨o.kinds, o.ids⟩)] at h; cases h
+    rw [firstFault_none.2 (h1.2 ⟨o.kinds, o.nonEmptyId, o.ids⟩)] at h; cases h
   · next h =>
     have := h1.1 (firstFault_none.1 h)
     rw [Option.map_eq_none_iff, twice?_none]
-    exact ⟨fun d => ⟨this.1, this.2, d⟩, (·.distinct)⟩
+    exact ⟨fun d => ⟨this.1, this.2.1, this.2.2, d⟩, (·.distinct)⟩
 
 theorem within_succ {d : Nat} {t : Tree σ F} :
     t.Within (d + 1) ↔ KidsOk t.kind t.kids ∧ ∀ c ∈ t.kids, c.Within d := by
@@ -175,12 +239,16 @@ theorem faultWithin_none : ∀ {d : Nat} {t : Tree σ F}, faultWithin d t = none
 /-- The check decides the rules. -/
 theorem fault?_none {t : Tree σ F} : t.fault? = none ↔ t.Valid := by
   rw [fault?]
-  by_cases h : σ.needsId t.kind = true ∧ t.id.isNone
-  · rw [ite_eq_left h]
-    exact iff_of_false nofun fun v => by have := v.root h.1; simp_all
-  · rw [ite_eq_right h, faultWithin_none]
-    refine ⟨fun w => ⟨fun hk => ?_, w⟩, (·.nodes)⟩
-    cases e : t.id <;> simp_all
+  by_cases h0 : t.id = some ""
+  · simp only [h0, beq_self_eq_true, ite_true]
+    exact iff_of_false nofun fun v => v.rootNonEmptyId h0
+  · simp only [beq_iff_eq, h0, ite_false]
+    by_cases h : σ.needsId t.kind = true ∧ t.id.isNone
+    · rw [ite_eq_left h]
+      exact iff_of_false nofun fun v => by have := v.root h.1; simp_all
+    · rw [ite_eq_right h, faultWithin_none]
+      refine ⟨fun w => ⟨h0, fun hk => ?_, w⟩, (·.nodes)⟩
+      cases e : t.id <;> simp_all
 
 instance (t : Tree σ F) : Decidable t.Valid :=
   match h : t.fault? with
@@ -194,10 +262,10 @@ theorem kidsOk_map (f : (α : Type) → F α → G α) {k : σ.Kind} {cs : List 
   have e : (cs.map (map f)).filterMap id = cs.filterMap id := by
     rw [List.filterMap_map]; congr 1; funext c; simp
   constructor
-  · rintro ⟨h1, h2, h3⟩
-    exact ⟨by simpa using h1, by simpa using h2, e ▸ h3⟩
-  · rintro ⟨h1, h2, h3⟩
-    exact ⟨by simpa using h1, by simpa using h2, e.symm ▸ h3⟩
+  · rintro ⟨h1, h2, h3, h4⟩
+    exact ⟨by simpa using h1, by simpa using h2, by simpa using h3, e ▸ h4⟩
+  · rintro ⟨h1, h2, h3, h4⟩
+    exact ⟨by simpa using h1, by simpa using h2, by simpa using h3, e.symm ▸ h4⟩
 
 theorem valid_map (f : (α : Type) → F α → G α) {t : Tree σ F} : (t.map f).Valid ↔ t.Valid := by
   have w : (t.map f).Within maxDepth ↔ t.Within maxDepth := by
@@ -207,8 +275,8 @@ theorem valid_map (f : (α : Type) → F α → G α) {t : Tree σ F} : (t.map f
     | none => simp
     | some n => simp [kidsOk_map]
   constructor
-  · rintro ⟨h1, h2⟩; exact ⟨by simpa using h1, w.1 h2⟩
-  · rintro ⟨h1, h2⟩; exact ⟨by simpa using h1, w.2 h2⟩
+  · rintro ⟨h0, h1, h2⟩; exact ⟨by simpa using h0, by simpa using h1, w.1 h2⟩
+  · rintro ⟨h0, h1, h2⟩; exact ⟨by simpa using h0, by simpa using h1, w.2 h2⟩
 
 /-- A view may be shown exactly when a host would accept its wire. -/
 theorem valid_toWire [Schema.Data σ] {t : View σ msg} : t.toWire.Valid ↔ t.Valid := valid_map _
@@ -289,6 +357,67 @@ theorem find?_last {q : Path} : ∀ {t n : Tree σ F} {s : String}, t.find? q = 
         · cases hc
     | cons b q => rw [List.getLast?_cons_cons]; exact (ih h hs).resolve_left nofun
 
+theorem hasNeededId_of_find? {q : Path} : ∀ {t n : Tree σ F},
+    t.find? q = some n → σ.needsId n.kind = true → t.hasNeededId = true := by
+  induction q with
+  | nil => intro t n hf hn; cases hf; exact hasNeededId_of_needsId hn
+  | cons a q ih =>
+    intro t n hf hn
+    simp only [find?, Option.bind_eq_bind, Option.bind_eq_some_iff] at hf
+    obtain ⟨c, hc, hf⟩ := hf
+    have hcn := ih hf hn
+    cases t with | node tk ti td tp th tcs =>
+    rw [hasNeededId_node, Bool.or_eq_true]
+    exact .inr (List.any_eq_true.2 ⟨c, mem_of_child? hc, hcn⟩)
+
+/-- Every step on the way to a node that needs an id is a non-empty `id` step. -/
+theorem find?_only_ids {q : Path} : ∀ {d : Nat} {t n : Tree σ F},
+    t.Within d → t.find? q = some n → σ.needsId n.kind = true →
+    ∀ a ∈ q, ∃ s, s ≠ "" ∧ a = .id s := by
+  induction q with
+  | nil => intro _ _ _ _ _ _ a ha; cases ha
+  | cons a q ih =>
+    intro d t n ht hf hn b hb
+    simp only [find?, Option.bind_eq_bind, Option.bind_eq_some_iff] at hf
+    obtain ⟨c, hc, hf⟩ := hf
+    obtain ⟨d, rfl⟩ : ∃ d', d = d' + 1 := ⟨d - 1, by have := (ht [] t rfl).1; simp at this; omega⟩
+    have ⟨hk, hcs⟩ := within_succ.1 ht
+    have hcm := mem_of_child? hc
+    have hcn := hasNeededId_of_find? hf hn
+    have hci : c.id.isSome = true := hk.ids c hcm (by simp [hcn])
+    have hcne : c.id ≠ some "" := hk.nonEmptyId c hcm
+    rcases List.mem_cons.1 hb with rfl | hb
+    · cases b with
+      | id s =>
+        have hcs' := (child?_id hc).2
+        exact ⟨s, fun hs => hcne (hs ▸ hcs'), rfl⟩
+      | «at» i =>
+        simp only [child?] at hc
+        split at hc
+        · split at hc <;> cases hc; simp_all
+        · cases hc
+    · exact ih (hcs c hcm) hf hn b hb
+
+/-- In a valid tree, the path of an edit event has only non-empty `id` steps. -/
+theorem path_of_edit {t : Tree σ F} (h : t.Valid) {e : Event} {n : Tree σ F} (ht : t.target? e = some n)
+    (hc : n.slotClass? e.slot = some .edit) : ∀ a ∈ e.path, ∃ s, s ≠ "" ∧ a = .id s := by
+  have hn : σ.needsId n.kind = true := by
+    simp only [slotClass?, Option.map_eq_some_iff] at hc
+    obtain ⟨s, _, hs⟩ := hc; exact σ.needsId_of_edit hs
+  simp only [target?, Option.filter_eq_some_iff] at ht
+  exact find?_only_ids h.nodes ht.1 hn
+
+/-- Touching an edit slot in a valid tree produces an event whose path has only non-empty `id` steps. -/
+theorem touch?_edit_path {t : Tree σ F} (h : t.Valid) {frame : Nat} {p : List Nat} {slot : Nat} {body : ByteArray}
+    {e : Event} (he : t.touch? frame p slot body = some e) {n : Tree σ F} (hn : t.at? p = some n)
+    (hc : n.slotClass? slot = some .edit) : ∀ a ∈ e.path, ∃ s, s ≠ "" ∧ a = .id s := by
+  have ht : t.target? e = some n := (target?_touch h he).trans hn
+  have hslot : e.slot = slot := by
+    simp only [touch?, Option.bind_eq_bind, Option.bind_eq_some_iff] at he
+    obtain ⟨_, _, _, _, he⟩ := he
+    cases he; rfl
+  exact path_of_edit h ht (hslot ▸ hc)
+
 /-- An edit that is taken goes to the control it was made in: in a valid tree its node has an id, and it is the one
 the event names. -/
 theorem id_of_edit {t : Tree σ F} (h : t.Valid) {e : Event} {n : Tree σ F} (ht : t.target? e = some n)
@@ -302,7 +431,6 @@ theorem id_of_edit {t : Tree σ F} (h : t.Valid) {e : Event} {n : Tree σ F} (ht
     cases hq : e.path with
     | nil => rw [hq] at hf; cases hf; exact h.root hn
     | cons a q =>
-      -- the parent's rule
       have : ∀ {q : Path} {a : Step} {t : Tree σ F} {d : Nat}, t.Within d → t.find? (a :: q) = some n →
           n.id.isSome = true := by
         intro q
@@ -312,7 +440,7 @@ theorem id_of_edit {t : Tree σ F} (h : t.Valid) {e : Event} {n : Tree σ F} (ht
           simp only [find?, Option.bind_eq_bind, Option.bind_eq_some_iff] at hf
           obtain ⟨c, hc, hf⟩ := hf
           cases hf
-          exact (w [] t rfl).2.ids n (mem_of_child? hc) (by simp [hn])
+          exact (w [] t rfl).2.ids n (mem_of_child? hc) (by simp [hasNeededId_of_needsId hn])
         | cons b q ih =>
           intro a t d w hf
           rw [find?, Option.bind_eq_bind, Option.bind_eq_some_iff] at hf
