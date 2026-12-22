@@ -159,7 +159,8 @@ def report (findings : List Finding) : String :=
   String.join (findings.map fun f => s!"{pad 8 f.level.name}{pad 28 f.check}{f.message}\n")
   ++ s!"{count .fail} failed, {count .unknown} unknown, {count .warn} warnings\n"
 
-/-- Every `lntool … --json` answer: one object on one line. `error` is there when the command could not start. -/
+/-- Every `lntool … --json` answer: one object on one line. `error` is there when the command could not start,
+and `command` is empty when the arguments name none. -/
 def envelope (command : String) (exit : UInt32) (error : Option String) (data : List (String × Json)) : String :=
   Json.compress <| Json.mkObj <| [
     ("format", .num 1), ("tool", .str "lntool"), ("command", .str command), ("exit", .num exit.toNat),

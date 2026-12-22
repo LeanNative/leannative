@@ -37,6 +37,13 @@ def inTree {α : Type} (body : FilePath → (List Case → List String → IO Ru
       let ndjson ← if ← file.pathExists then IO.FS.readFile file else pure ""
       return { exit, out := ← text.get, ndjson }
 
+/-- What `lntest panic-sample <dir>` runs. The panic's default value, 0, satisfies the property. -/
+public def panicSamples : List Case := [
+  test "sample.good" (pure ()),
+  prop "sample.panics" (Gen.nat 3 9) fun n => check (#[1, 2, 3][n]! < 5) "big",
+  test "sample.after" (pure ())
+]
+
 def hasLine (text line : String) : Bool := (text.splitOn "\n").contains line
 
 public def framework : List Case := [
@@ -104,6 +111,20 @@ public def framework : List Case := [
       checkEq "two cases with one id" (← exit [] (samples ++ samples)) 2
       checkEq "an id with a space" (← exit [] [test "a b" (pure ())]) 2
       checkEq "a seed for no case" (← exit [] [flaky]) 2,
+
+  -- in a process of its own, for the panic ends it
+  test "runner.panic-ends-the-run" do
+    IO.FS.withTempDir fun dir => do
+      IO.FS.writeFile (dir / "seeds.lock") "default = 7\n"
+      let child ← IO.Process.output {
+        cmd := (← IO.appPath).toString, args := #["panic-sample", dir.toString]
+        env := #[("LEAN_ABORT_ON_PANIC", none), ("LEAN_BACKTRACE", some "0")] }
+      checkEq "exit status" child.exitCode 1
+      checkEq "stdout" child.stdout ""
+      check ((child.stderr.splitOn "index out of bounds").length == 2) s!"not one panic message:\n{child.stderr}"
+      let reached := (← IO.FS.readFile (dir / "out.ndjson")).splitOn "\n"
+      check (reached.length == 2 && reached.head!.startsWith "{\"id\":\"sample.good\"")
+        s!"the NDJSON is not the one case before the panic:\n{reached}",
 
   test "runner.only" do
     let c (id : String) := test id (pure ())

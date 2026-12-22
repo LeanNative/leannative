@@ -75,7 +75,8 @@ jobs:
             echo "a $EVENT run: everything"
             exit 0
           fi
-          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          # a moved file is listed under both its names, and a name outside ASCII as it is, not quoted
+          git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           echo "changed:"; sed 's/^/  /' "$RUNNER_TEMP/changed"
           # documentation: Markdown anywhere but a JOURNEYS_SPEC.md (the journeys check those), docs/, LICENSE
           code=$(grep -vE '(^docs/|^LICENSE$|\.md$)' "$RUNNER_TEMP/changed" || true)

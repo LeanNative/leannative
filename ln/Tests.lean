@@ -2,7 +2,7 @@ module
 
 public import LN.Test
 import Tests.Doctor
-import Tests.Framework
+public import Tests.Framework
 import Tests.Lock
 
 /-! Every case `lake exe lntest` runs, in this order. -/

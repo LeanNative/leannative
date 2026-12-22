@@ -13,13 +13,20 @@ namespace LN.Tool
 open System (FilePath)
 open Lean (Json)
 
+/-- The one line that says why a command failed: its first `error:` line (elan prints notices around it), or else
+its last line. -/
+def lastWords (stderr stdout : String) : String :=
+  let lines := ((stdout ++ "\n" ++ stderr).splitOn "\n").map (·.trimAscii.copy) |>.filter (!·.isEmpty)
+  (lines.find? (·.startsWith "error:")).getD (lines.getLastD "")
+
 /-- What a command printed. One that is not installed is `missing`; one that fails is `failed` of its last words. -/
-def ask (cmd : String) (args : List String) (failed : String → Probe String := .broken) : IO (Probe String) := do
+def ask (cmd : String) (args : List String) (failed : String → Probe String := .broken)
+    (cwd : Option FilePath := none) : IO (Probe String) := do
   let line := " ".intercalate (cmd :: args)
   try
-    let out ← IO.Process.output { cmd, args := args.toArray }
+    let out ← IO.Process.output { cmd, args := args.toArray, cwd }
     if out.exitCode == 0 then return .found out.stdout.trimAscii.copy
-    let words := (out.stderr ++ out.stdout).trimAscii.copy
+    let words := lastWords out.stderr out.stdout
     return failed s!"`{line}` exited {out.exitCode}{if words.isEmpty then "" else ": " ++ words}"
   catch
     | .noFileOrDirectory .. => return .missing s!"{cmd} is not on PATH"
@@ -68,13 +75,15 @@ def collect (root : FilePath) (lock : Lock) (headless : Bool) : IO Facts := do
     | [os, arch] => .found { os, arch }
     | _ => .broken s!"`uname -s -m` printed {repr s}"
   let mac := match host with | .found h => h.os == "Darwin" | _ => false
+  -- elan chooses the toolchain by the directory, so ask in the one that holds the toolchain file
+  let inTree (cmd arg : String) := ask cmd [arg] (cwd := some root)
   return {
     host
     toolchain := ← try .found <$> (·.trimAscii.copy) <$> IO.FS.readFile (root / lock.toolchainFile)
       catch _ => pure (.missing s!"{lock.toolchainFile} cannot be read")
-    leanVersion := ← ask "lean" ["--version"]
-    leanGithash := ← ask "lean" ["--githash"]
-    lakeVersion := ← ask "lake" ["--version"]
+    leanVersion := ← inTree "lean" "--version"
+    leanGithash := ← inTree "lean" "--githash"
+    lakeVersion := ← inTree "lake" "--version"
     elanVersion := ← ask "elan" ["--version"]
     silicon := ← collectSilicon
     apple := ← if mac && !headless then some <$> collectApple else pure none }

@@ -41,9 +41,14 @@ A failure is followed by the command that runs it again exactly:
 lake exe lntest --only <id> --seed <s>
 ```
 
+A panic ends the run at once, with exit status 1 and Lean's message on stderr. (Lean itself would go on with a
+default value, and the case could pass.) No summary or repro line follows; the case that panicked is the one after
+the last line of `--ndjson`, in the order of `--list`.
+
 Seeds come from [`seeds.lock`](seeds.lock), so every run is the same run; `--fresh-seeds` takes a new one from the
 clock and prints it. `--ndjson <path>` writes one JSON object a case. Two runs write the same bytes, unless
-`--stamp` adds times. `--update` rewrites goldens. `lake exe lntest --help` lists the rest.
+`--stamp` adds times or a failure's own message holds something that changes, such as a temporary file's name.
+`--update` rewrites goldens. `lake exe lntest --help` lists the rest.
 
 ## doctor
 

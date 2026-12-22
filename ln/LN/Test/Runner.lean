@@ -6,7 +6,8 @@ public import LN.Test.Seeds
 
 /-!
 The runner behind `lake exe lntest`. Without `--stamp` everything it writes is a function of the tree and the
-arguments: no time, no absolute path.
+arguments: no time, and no absolute path unless a case's own failure message holds one (an `IO` error names the
+file it is about). `lntest` ends at the first panic: see `LN.ExitOnPanic`.
 -/
 
 public section
@@ -36,7 +37,7 @@ def usage : String :=
   --stamp          add each case's milliseconds (the output is then different every time)
   --update         rewrite the goldens that differ
   --list           print the ids and kinds, and run nothing
-exit status: 0 all passed or skipped, 1 a case failed, 2 wrong usage
+exit status: 0 all passed or skipped, 1 a case failed, or panicked and so ended the run, 2 wrong usage
 "
 
 def parseArgs (args : List String) (o : Options := {}) : Except String Options :=
@@ -94,7 +95,7 @@ def problem? (cases : List Case) (seeds : Seeds) : Option String := Id.run do
     if !seen.contains id then return some s!"seeds.lock names {id}, which is no case"
   return none
 
-/-- Runs one case; whatever it throws is its failure. -/
+/-- Runs one case; whatever it throws is its failure. A panic is not thrown: it ends the process. -/
 def runCase (c : Case) (ctx : Ctx) : IO Result := do
   let start ← IO.monoMsNow
   let outcome ← try c.run ctx catch e => pure { status := .failed, message := toString e }

@@ -1,6 +1,7 @@
 module
 
 public import Init.System.IO
+import LN.ExitOnPanic -- first: see there
 import LN.Root
 import LN.Tool.Facts
 
@@ -41,10 +42,14 @@ def doctor (a : DoctorArgs) : IO UInt32 := do
     return exitCode findings
 
 public def main (args : List String) : IO UInt32 := do
+  let wrong (command e : String) : IO UInt32 := do
+    if args.contains "--json" then IO.println (envelope command 2 (some e) []) else IO.eprint s!"lntool: {e}\n{usage}"
+    return 2
   match args with
   | ["--help"] | ["doctor", "--help"] => IO.print usage; return 0
   | "doctor" :: rest =>
     match parseDoctor rest {} with
     | .ok a => doctor a
-    | .error e => IO.eprint s!"lntool: {e}\n{usage}"; return 2
-  | _ => IO.eprint usage; return 2
+    | .error e => wrong "doctor" e
+  | [] => wrong "" "no command given"
+  | other :: _ => wrong "" s!"{repr other} is not a command"

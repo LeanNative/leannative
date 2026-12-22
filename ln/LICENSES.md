@@ -9,7 +9,11 @@ open questions; it is not legal advice.
 | lean-silicon | AGPL-3.0-or-later | its `LICENSE` and SPDX headers | see "lean-silicon" below |
 | lean-silicon's vendored X86 and Arm64 models | Apache-2.0 | its `vendor/*/LICENSE`, `vendor/x86/NOTICE` | no |
 | The compiler, `leanplusplus/lean4` | Apache-2.0 | its `LICENSE` | its libraries, yes (Init, Std, the runtime); the compiler, no |
-| Libraries the compiler's release bundles | GMP LGPL-3.0; others in its `LICENSES` | its `LICENSES` | GMP, where an app links the runtime with GMP; the rest by what is linked |
+| GMP, with the compiler's release | LGPL-3.0 | the compiler's `LICENSES` | yes, where an app links the runtime with GMP (`framework/` does) |
+| libuv, with the compiler's release | MIT, with parts under BSD-2-Clause and ISC | [libuv](https://github.com/libuv/libuv)'s `LICENSE` and `LICENSE-extra`; **the compiler's `LICENSES` does not list it** | yes, where an app links it (`framework/` does) |
+| mimalloc, inside the compiler's runtime library | MIT | [mimalloc](https://github.com/microsoft/mimalloc)'s `LICENSE`; **the compiler's `LICENSES` does not list it** | yes, unless the runtime was built without it |
+| OpenSSL, with the compiler's release | Apache-2.0 | [OpenSSL](https://github.com/openssl/openssl)'s `LICENSE.txt`; **the compiler's `LICENSES` does not list it** | only where an app links it (`framework/` does not) |
+| What else the compiler's release bundles (LLVM, glibc, CaDiCaL, ...) | as its `LICENSES` says | its `LICENSES`, not checked here for further gaps | by what is linked |
 | leanmeter `rt/` (planned) | Apache-2.0 | not written yet | Debug builds only |
 | leanmeter, the rest (planned) | AGPL-3.0-or-later | not written yet | no: a separate program |
 
@@ -31,5 +35,7 @@ open questions; it is not legal advice.
 - **Winnow** (`winnowwallet/winnow-lean`) is MIT and links LeanNative. It has to state its position on that.
 - **uniml** (`posix4e/uniml`, AGPL-3.0), whose runtime the phone builds use: absorb the runtime or relicense it,
   before `ln/` links any of it. Nothing here does yet.
+- **Notices.** libuv and mimalloc ask that their copyright notices go with every copy. The compiler's `LICENSES` has
+  neither, so an app's list of notices cannot be made from it alone; the fork could add them, and OpenSSL's.
 - **"Or later".** The repository's `LICENSE` is the text of version 3; only `LeanNativeObjC/` and some scripts say
   "or later" in the files themselves.

@@ -110,6 +110,13 @@ public def doctor : List Case := [
     expects "an unknown machine" {} pinnedLock { goodMac with host := .found { os := "Linux", arch := "aarch64" } }
       [("host", .fail)] 1,
 
+  test "doctor.last-words" do
+    checkEq "elan's error, not its notice" (lastWords "info: a new elan\nerror: no such toolchain\ninfo: bye\n" "")
+      "error: no such toolchain"
+    checkEq "no error line" (lastWords "one\ntwo\n\n" "out\n") "two"
+    checkEq "stdout only" (lastWords "" "out\n") "out"
+    checkEq "nothing" (lastWords "\n" "") "",
+
   test "doctor.ios-runtimes" do
     let json := "{\"runtimes\":[{\"platform\":\"iOS\",\"isAvailable\":true,\"name\":\"iOS 9.2\"},
       {\"platform\":\"iOS\",\"isAvailable\":false,\"name\":\"iOS 8\"},
