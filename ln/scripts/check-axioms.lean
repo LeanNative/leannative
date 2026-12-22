@@ -16,7 +16,7 @@ private def parseName (s : String) : Name :=
   s.splitOn "." |>.foldl Name.mkStr Name.anonymous
 
 structure Opts where
-  floor : Nat := 2500
+  floor : Nat := 2800
   modules : List Name := []
   prefixes : List String := []
 
@@ -40,9 +40,10 @@ def main (args : List String) : IO UInt32 := do
   let modules := if opts.modules.isEmpty then
       [`LN.Core.Codec, `LN.Core.Schema, `LN.Core.Tree, `LN.Core.Check, `LN.Core.Wire, `LN.Core.Sat,
        `LN.Core.Cmd, `LN.Core.Rt, `LN.Core.RtProofs, `LN.Core.Cap, `LN.Core.Worker,
-       `LN.UI.Types, `LN.UI]
+       `LN.UI.Types, `LN.UI,
+       `LN.Render.Patch, `LN.Render.Diff, `LN.Render.Proofs, `LN.Render.Wire]
     else opts.modules
-  let prefixes := if opts.prefixes.isEmpty then ["LN.Core", "LN.UI"] else opts.prefixes
+  let prefixes := if opts.prefixes.isEmpty then ["LN.Core", "LN.UI", "LN.Render"] else opts.prefixes
   initSearchPath (← findSysroot)
   let imports := modules.toArray.map fun m => ({ module := m, importAll := true } : Import)
   let env ← importModules imports {} 0 (loadExts := false)

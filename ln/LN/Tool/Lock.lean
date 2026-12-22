@@ -43,8 +43,10 @@ structure Lock where
   darwin : Asset
   linux : Asset
   siliconRepo : String
+  siliconVersion : String
   siliconCommit : String
-  siliconSha256 : Sha256
+  siliconDarwinAarch64Sha256 : Sha256
+  siliconLinuxSha256 : Sha256
   runtimeVersion : String
   runtimeSha256 : Sha256
   deriving BEq, Repr
@@ -53,6 +55,11 @@ namespace Lock
 
 def asset (l : Lock) : Platform → Asset
   | .darwin_aarch64 => l.darwinAarch64 | .darwin => l.darwin | .linux => l.linux
+
+def siliconSha256? (l : Lock) : Platform → Option Sha256
+  | .darwin_aarch64 => some l.siliconDarwinAarch64Sha256
+  | .linux => some l.siliconLinuxSha256
+  | .darwin => none
 
 /-- Every key, in the file's order. -/
 def entries (l : Lock) : List (String × String) :=
@@ -63,8 +70,10 @@ def entries (l : Lock) : List (String × String) :=
     [ (s!"compiler.{p.name}.asset", (l.asset p).name),
       (s!"compiler.{p.name}.sha256", (l.asset p).sha256.render) ])
   ++ [ ("lean-silicon.repo", l.siliconRepo),
+    ("lean-silicon.version", l.siliconVersion),
     ("lean-silicon.commit", l.siliconCommit),
-    ("lean-silicon.sha256", l.siliconSha256.render),
+    ("lean-silicon.darwin_aarch64.sha256", l.siliconDarwinAarch64Sha256.render),
+    ("lean-silicon.linux.sha256", l.siliconLinuxSha256.render),
     ("runtime.version", l.runtimeVersion),
     ("runtime.sha256", l.runtimeSha256.render) ]
 
@@ -92,8 +101,10 @@ def parse (text : String) : Except String Lock := do
     darwin := ← asset .darwin
     linux := ← asset .linux
     siliconRepo := ← get "lean-silicon.repo" .ok
+    siliconVersion := ← get "lean-silicon.version" .ok
     siliconCommit := ← get "lean-silicon.commit" (hex 40)
-    siliconSha256 := ← get "lean-silicon.sha256" sha
+    siliconDarwinAarch64Sha256 := ← get "lean-silicon.darwin_aarch64.sha256" sha
+    siliconLinuxSha256 := ← get "lean-silicon.linux.sha256" sha
     runtimeVersion := ← get "runtime.version" .ok
     runtimeSha256 := ← get "runtime.sha256" sha }
   for e in found do

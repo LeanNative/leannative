@@ -158,7 +158,7 @@ jobs:
             (cd "examples/$example" && lake build journeys)
           done
       - name: Save the Lean builds (on main only)
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -375,26 +375,43 @@ jobs:
         run: lake build --wfail
       - name: lntest
         run: lake exe lntest --ndjson "$RUNNER_TEMP/lntest.ndjson" --stamp
-      - name: lntool doctor
-        run: lake exe lntool doctor --headless
+      - name: C wire codec golden tests
+        run: bash scripts/check-apple-wire.sh
       - name: Restore cached lean-silicon binary
         id: silicon-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/lean-silicon-bin
           key: lean-silicon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ln/lean-toolchain', 'ln/ln.lock') }}
-      - name: Build pinned lean-silicon (on cache miss)
+      - name: Download and verify pinned lean-silicon (on cache miss)
         if: steps.silicon-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           repo="$(awk -F' = ' '/^lean-silicon\.repo = /{print $2}' ln.lock)"
-          commit="$(awk -F' = ' '/^lean-silicon\.commit = /{print $2}' ln.lock)"
-          git clone --quiet "https://github.com/$repo.git" "$RUNNER_TEMP/lean-silicon-src"
-          git -C "$RUNNER_TEMP/lean-silicon-src" checkout --quiet "$commit"
-          (cd "$RUNNER_TEMP/lean-silicon-src" && lake build lean-silicon)
-          mkdir -p "$RUNNER_TEMP/lean-silicon-bin"
-          cp "$RUNNER_TEMP/lean-silicon-src/.lake/build/bin/lean-silicon" "$RUNNER_TEMP/lean-silicon-bin/lean-silicon"
-          rm -rf "$RUNNER_TEMP/lean-silicon-src"
+          version="$(awk -F' = ' '/^lean-silicon\.version = /{print $2}' ln.lock)"
+          want_sha="$(awk -F' = ' '/^lean-silicon\.linux\.sha256 = /{print $2}' ln.lock)"
+          tarball="$RUNNER_TEMP/lean-silicon-${version}-linux-x86_64.tar.gz"
+          curl -sSfL "https://github.com/$repo/releases/download/$version/lean-silicon-${version}-linux-x86_64.tar.gz" -o "$tarball"
+          extract_dir="$RUNNER_TEMP/lean-silicon-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir" "$RUNNER_TEMP/lean-silicon-bin"
+          tar -xzf "$tarball" -C "$extract_dir"
+          bin_path="$(find "$extract_dir" -type f -path '*/bin/lean-silicon' | head -n 1)"
+          [ -n "$bin_path" ] || { echo "lean-silicon binary not found in release tarball" >&2; exit 1; }
+          printf '%s  %s\n' "$want_sha" "$bin_path" | sha256sum -c -
+          cp "$bin_path" "$RUNNER_TEMP/lean-silicon-bin/lean-silicon"
+          chmod +x "$RUNNER_TEMP/lean-silicon-bin/lean-silicon"
+          rm -rf "$extract_dir" "$tarball"
+      - name: Save cached lean-silicon binary (on main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.silicon-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/lean-silicon-bin
+          key: ${{ steps.silicon-cache.outputs.cache-primary-key }}
+      - name: lntool doctor (pinned)
+        env:
+          LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
+        run: lake exe lntool doctor --headless --require-pinned
       - name: Mini runtime supplement RC tests
         env:
           LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
@@ -403,6 +420,10 @@ jobs:
         env:
           LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
         run: bash scripts/check-backends.sh
+      - name: Freestanding execution gate
+        env:
+          LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
+        run: bash scripts/check-freestanding.sh
       - name: Preserve the test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -502,8 +523,8 @@ jobs:
           export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
           UI_PLATFORM=maccatalyst UI_OUT="$RUNNER_TEMP/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" \
             DERIVED_DATA="$RUNNER_TEMP/dd" framework/native/ci/ui-tests
-      - name: Save the Lean builds
-        if: steps.cache.outputs.cache-hit != 'true'
+      - name: Save the Lean builds (nightly on main only)
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

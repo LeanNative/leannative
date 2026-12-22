@@ -20,10 +20,12 @@ compiler.darwin.sha256 = 7773913d0440afd98f4870272654ab036e7050d79afe93736e2ccc9
 compiler.linux.asset = lean-{version}-linux.tar.zst
 compiler.linux.sha256 = 9eae553663185a5c084ed6011e8f15a722fd3189cc7486e9c0f6c13c0bb468d1
 
-# lean-silicon, the ARM64 backend: a binary built from this commit.
+# lean-silicon, the native backend: pinned release binaries built from this commit.
 lean-silicon.repo = leanplusplus/lean-silicon
-lean-silicon.commit = b72b6e233e97dbbbad839051223b817c67ce6888
-lean-silicon.sha256 = pending
+lean-silicon.version = v0.1.0
+lean-silicon.commit = 5840d55de53b4f3fc45e9a043890003582fb1c4f
+lean-silicon.darwin_aarch64.sha256 = 1c60382d7f6ecfcb2bde3f542cd50a7f54fdcd8abb4e550b6508cee11aa073f8
+lean-silicon.linux.sha256 = 7175d6a6e49e8da609ad496b21f3481079a921a800e2b41e373728041f5e5878
 
 # The runtime libraries for each Apple target.
 runtime.version = v0

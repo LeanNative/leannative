@@ -1,0 +1,81 @@
+name: Simple
+options:
+  bundleIdPrefix: art.fralex.leannative.ln
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    ENABLE_DEBUG_DYLIB: NO
+    ENABLE_TESTABILITY: NO
+    DEAD_CODE_STRIPPING: YES
+    ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: NO
+    CLANG_ENABLE_OBJC_ARC: YES
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+    SUPPORTS_MACCATALYST: YES
+    EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+  configs:
+    Debug:
+      ENABLE_TESTABILITY: NO
+      DEAD_CODE_STRIPPING: YES
+targets:
+  Simple:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/main.m
+      - path: ../../host/apple/LNWire.c
+      - path: ../../host/apple/LNAppleHost.m
+      - path: ../../host/apple/LNLeanSimpleBridge.c
+      - path: build/lean-c
+        compilerFlags:
+          - -w
+          - -DNDEBUG
+    settings:
+      base:
+        INFOPLIST_FILE: "$(SRCROOT)/../Sources/Info.plist"
+        PRODUCT_NAME: Simple
+        PRODUCT_BUNDLE_IDENTIFIER: art.fralex.leannative.ln.simple
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/../../../host/apple"
+          - "$(SRCROOT)/lean-include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/runtime/iossim-arm64"
+        OTHER_LDFLAGS:
+          - -lStd
+          - -lInit
+          - -lleanrt
+          - -lcadical
+          - -luv
+          - -lgmp
+          - -lc++
+          - -liconv
+          - -Wl,-dead_strip
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreImage.framework
+  SimpleUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests/SimpleUITests.m
+    dependencies:
+      - target: Simple
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: art.fralex.leannative.ln.simple.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Simple
+schemes:
+  Simple:
+    build:
+      targets:
+        Simple: all
+        SimpleUITests: [test]
+    test:
+      targets:
+        - SimpleUITests

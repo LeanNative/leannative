@@ -27,7 +27,7 @@ private def leanPathWith (root extra : FilePath) : IO String := do
 public def gates : List Case := [
   test "gates.axioms" do
     let some root ← LN.findRoot | throw (IO.userError "no ln.lock")
-    let out ← runCmd root "lake" #["env", "lean", "--run", "scripts/check-axioms.lean", "--floor", "2500"]
+    let out ← runCmd root "lake" #["env", "lean", "--run", "scripts/check-axioms.lean", "--floor", "2800"]
     check (out.exitCode == 0) s!"check-axioms failed ({out.exitCode}):\n{out.stdout}{out.stderr}",
 
   test "gates.axioms-rejects-sorry" do

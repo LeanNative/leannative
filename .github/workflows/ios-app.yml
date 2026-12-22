@@ -294,7 +294,7 @@ jobs:
       # a pull request's run restores main's build and adds no entry: each is the whole build, and the cache
       # holds 10 GB a repository
       - name: Save the Lean builds
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.key.outputs.paths }}

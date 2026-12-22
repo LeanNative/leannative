@@ -135,14 +135,19 @@ def judge (policy : Policy) (lock : Lock) (facts : Facts) : List Finding :=
         else (.warn, s!"{lock.toolchainFile} names version {want}, but this is {v}"),
     judgeProbe "lake" facts.lakeVersion .fail fun v => (.ok, v),
     pin .darwin_aarch64, pin .darwin, pin .linux,
-    judgePin policy "pin.lean-silicon" s!"{lock.siliconRepo} at {lock.siliconCommit}" lock.siliconSha256,
+    judgePin policy "pin.lean-silicon.darwin_aarch64"
+      s!"{lock.siliconRepo} {lock.siliconVersion} (darwin_aarch64)" lock.siliconDarwinAarch64Sha256,
+    judgePin policy "pin.lean-silicon.linux"
+      s!"{lock.siliconRepo} {lock.siliconVersion} (linux)" lock.siliconLinuxSha256,
     judgePin policy "pin.runtime" s!"runtime bundle {lock.runtimeVersion}" lock.runtimeSha256,
     match facts.silicon with
     | none => { check := "lean-silicon", level := .skip, message := "LEAN_SILICON is not set" }
     | some s => judgeProbe "lean-silicon" s.sha256 .fail fun got =>
-      match lock.siliconSha256 with
-      | .pending => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has none to compare it with")
-      | .pinned want =>
+      let hostPlat? := match facts.host with | .found h => h.platform? | _ => none
+      match hostPlat?.bind lock.siliconSha256? with
+      | none => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has no lean-silicon pin for this host")
+      | some .pending => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has none to compare it with")
+      | some (.pinned want) =>
         if got == want then (.ok, s!"{s.path} is the pinned binary")
         else (.fail, s!"{s.path} has sha256 {got}, but ln.lock pins {want}"),
     judgeProbe "lean-bincheck" facts.bincheck .warn fun path => (.ok, path) ]
@@ -159,7 +164,7 @@ def exitCode (findings : List Finding) : UInt32 :=
 def report (findings : List Finding) : String :=
   let pad (n : Nat) (s : String) := s ++ "".pushn ' ' (n - s.length)
   let count (l : Level) := (findings.filter (·.level == l)).length
-  String.join (findings.map fun f => s!"{pad 8 f.level.name}{pad 28 f.check}{f.message}\n")
+  String.join (findings.map fun f => s!"{pad 8 f.level.name}{pad 33 f.check}{f.message}\n")
   ++ s!"{count .fail} failed, {count .unknown} unknown, {count .warn} warnings\n"
 
 /-- Every `lntool … --json` answer: one object on one line. `error` is there when the command could not start,

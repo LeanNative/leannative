@@ -19,7 +19,8 @@ def genAsset : Gen Asset := do return { name := ← word, sha256 := ← sha }
 def genLock : Gen Lock := do return {
   toolchainFile := ← word, githash := ← hex 40
   darwinAarch64 := ← genAsset, darwin := ← genAsset, linux := ← genAsset
-  siliconRepo := ← word, siliconCommit := ← hex 40, siliconSha256 := ← sha
+  siliconRepo := ← word, siliconVersion := ← word, siliconCommit := ← hex 40
+  siliconDarwinAarch64Sha256 := ← sha, siliconLinuxSha256 := ← sha
   runtimeVersion := ← word, runtimeSha256 := ← sha }
 
 /-- A lock's lines, one of them changed; parsing them must give an error that contains `why`. -/
@@ -45,17 +46,17 @@ public def lock : List Case := [
     checkEq "render" (l.render.splitOn "\n") (lines ++ [""]),
 
   test "lock.refuses-malformed-lines" do
-    refuses (· ++ ["nonsense"]) "line 15: expected `key = value`"
-    refuses (· ++ ["a=b"]) "line 15: expected `key = value`"
-    refuses (· ++ ["a = b = c"]) "line 15: expected `key = value`"
-    refuses (· ++ [" a = b"]) "line 15: \" a\" is not a key"
-    refuses (· ++ ["a = b # why"]) "line 15: \"b # why\" is not a value"
-    refuses (· ++ ["a = "]) "line 15: \"\" is not a value"
+    refuses (· ++ ["nonsense"]) "line 17: expected `key = value`"
+    refuses (· ++ ["a=b"]) "line 17: expected `key = value`"
+    refuses (· ++ ["a = b = c"]) "line 17: expected `key = value`"
+    refuses (· ++ [" a = b"]) "line 17: \" a\" is not a key"
+    refuses (· ++ ["a = b # why"]) "line 17: \"b # why\" is not a value"
+    refuses (· ++ ["a = "]) "line 17: \"\" is not a value"
     refuses (·.map (· ++ "\r")) "is not a value",
 
   test "lock.refuses-wrong-keys" do
-    refuses (· ++ ["compiler.windows.sha256 = pending"]) "line 15: compiler.windows.sha256 is not a key of ln.lock"
-    refuses (· ++ ["runtime.version = v1"]) "line 15: runtime.version was already given on line 13"
+    refuses (· ++ ["compiler.windows.sha256 = pending"]) "line 17: compiler.windows.sha256 is not a key of ln.lock"
+    refuses (· ++ ["runtime.version = v1"]) "line 17: runtime.version was already given on line 15"
     refuses (·.filter (!·.startsWith "runtime.version")) "runtime.version is missing"
     refuses ("version = 2" :: ·.drop 1) "line 1: version: \"2\" is not 1",
 

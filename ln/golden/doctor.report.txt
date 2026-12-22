@@ -1,21 +1,22 @@
-ok      host                        Darwin arm64, compiler asset lean-1.2.3-x.4-darwin_aarch64.tar.zst
-ok      elan                        elan 4
-ok      toolchain                   owner/lean:v1.2.3-x.4
-fail    lean.githash                the lean on PATH was built from cccccccccccccccccccccccccccccccccccccccc, but ln.lock pins aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-ok      lean.version                Lean (version 1.2.3-x.4, arm64-apple-darwin, commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, Release)
-ok      lake                        Lake version 5
-warn    pin.compiler.darwin_aarch64 lean-1.2.3-x.4-darwin_aarch64.tar.zst: its sha256 is still pending in ln.lock
-warn    pin.compiler.darwin         lean-1.2.3-x.4-darwin.tar.zst: its sha256 is still pending in ln.lock
-warn    pin.compiler.linux          lean-1.2.3-x.4-linux.tar.zst: its sha256 is still pending in ln.lock
-warn    pin.lean-silicon            owner/silicon at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its sha256 is still pending in ln.lock
-warn    pin.runtime                 runtime bundle v0: its sha256 is still pending in ln.lock
-skip    lean-silicon                LEAN_SILICON is not set
-ok      lean-bincheck               /toolchains/lean/bin/lean-bincheck
-ok      apple.rosetta               x86_64 programs run
-ok      apple.xcode                 Xcode 9.9, Build version 9Z9
-ok      apple.sdk.macosx            9.1
-ok      apple.sdk.iphonesimulator   9.2
-ok      apple.sdk.iphoneos          9.2
-ok      apple.ios-runtime           iOS 9.2
-1 failed, 0 unknown, 5 warnings
-{"command":"doctor","exit":1,"findings":[{"check":"host","level":"ok","message":"Darwin arm64, compiler asset lean-1.2.3-x.4-darwin_aarch64.tar.zst"},{"check":"elan","level":"ok","message":"elan 4"},{"check":"toolchain","level":"ok","message":"owner/lean:v1.2.3-x.4"},{"check":"lean.githash","level":"fail","message":"the lean on PATH was built from cccccccccccccccccccccccccccccccccccccccc, but ln.lock pins aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"check":"lean.version","level":"ok","message":"Lean (version 1.2.3-x.4, arm64-apple-darwin, commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, Release)"},{"check":"lake","level":"ok","message":"Lake version 5"},{"check":"pin.compiler.darwin_aarch64","level":"warn","message":"lean-1.2.3-x.4-darwin_aarch64.tar.zst: its sha256 is still pending in ln.lock"},{"check":"pin.compiler.darwin","level":"warn","message":"lean-1.2.3-x.4-darwin.tar.zst: its sha256 is still pending in ln.lock"},{"check":"pin.compiler.linux","level":"warn","message":"lean-1.2.3-x.4-linux.tar.zst: its sha256 is still pending in ln.lock"},{"check":"pin.lean-silicon","level":"warn","message":"owner/silicon at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb: its sha256 is still pending in ln.lock"},{"check":"pin.runtime","level":"warn","message":"runtime bundle v0: its sha256 is still pending in ln.lock"},{"check":"lean-silicon","level":"skip","message":"LEAN_SILICON is not set"},{"check":"lean-bincheck","level":"ok","message":"/toolchains/lean/bin/lean-bincheck"},{"check":"apple.rosetta","level":"ok","message":"x86_64 programs run"},{"check":"apple.xcode","level":"ok","message":"Xcode 9.9, Build version 9Z9"},{"check":"apple.sdk.macosx","level":"ok","message":"9.1"},{"check":"apple.sdk.iphonesimulator","level":"ok","message":"9.2"},{"check":"apple.sdk.iphoneos","level":"ok","message":"9.2"},{"check":"apple.ios-runtime","level":"ok","message":"iOS 9.2"}],"format":1,"ok":false,"tool":"lntool"}
+ok      host                             Darwin arm64, compiler asset lean-1.2.3-x.4-darwin_aarch64.tar.zst
+ok      elan                             elan 4
+ok      toolchain                        owner/lean:v1.2.3-x.4
+fail    lean.githash                     the lean on PATH was built from cccccccccccccccccccccccccccccccccccccccc, but ln.lock pins aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ok      lean.version                     Lean (version 1.2.3-x.4, arm64-apple-darwin, commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, Release)
+ok      lake                             Lake version 5
+warn    pin.compiler.darwin_aarch64      lean-1.2.3-x.4-darwin_aarch64.tar.zst: its sha256 is still pending in ln.lock
+warn    pin.compiler.darwin              lean-1.2.3-x.4-darwin.tar.zst: its sha256 is still pending in ln.lock
+warn    pin.compiler.linux               lean-1.2.3-x.4-linux.tar.zst: its sha256 is still pending in ln.lock
+warn    pin.lean-silicon.darwin_aarch64  owner/silicon v0.1.0 (darwin_aarch64): its sha256 is still pending in ln.lock
+warn    pin.lean-silicon.linux           owner/silicon v0.1.0 (linux): its sha256 is still pending in ln.lock
+warn    pin.runtime                      runtime bundle v0: its sha256 is still pending in ln.lock
+skip    lean-silicon                     LEAN_SILICON is not set
+ok      lean-bincheck                    /toolchains/lean/bin/lean-bincheck
+ok      apple.rosetta                    x86_64 programs run
+ok      apple.xcode                      Xcode 9.9, Build version 9Z9
+ok      apple.sdk.macosx                 9.1
+ok      apple.sdk.iphonesimulator        9.2
+ok      apple.sdk.iphoneos               9.2
+ok      apple.ios-runtime                iOS 9.2
+1 failed, 0 unknown, 6 warnings
+{"command":"doctor","exit":1,"findings":[{"check":"host","level":"ok","message":"Darwin arm64, compiler asset lean-1.2.3-x.4-darwin_aarch64.tar.zst"},{"check":"elan","level":"ok","message":"elan 4"},{"check":"toolchain","level":"ok","message":"owner/lean:v1.2.3-x.4"},{"check":"lean.githash","level":"fail","message":"the lean on PATH was built from cccccccccccccccccccccccccccccccccccccccc, but ln.lock pins aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},{"check":"lean.version","level":"ok","message":"Lean (version 1.2.3-x.4, arm64-apple-darwin, commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, Release)"},{"check":"lake","level":"ok","message":"Lake version 5"},{"check":"pin.compiler.darwin_aarch64","level":"warn","message":"lean-1.2.3-x.4-darwin_aarch64.tar.zst: its sha256 is still pending in ln.lock"},{"check":"pin.compiler.darwin","level":"warn","message":"lean-1.2.3-x.4-darwin.tar.zst: its sha256 is still pending in ln.lock"},{"check":"pin.compiler.linux","level":"warn","message":"lean-1.2.3-x.4-linux.tar.zst: its sha256 is still pending in ln.lock"},{"check":"pin.lean-silicon.darwin_aarch64","level":"warn","message":"owner/silicon v0.1.0 (darwin_aarch64): its sha256 is still pending in ln.lock"},{"check":"pin.lean-silicon.linux","level":"warn","message":"owner/silicon v0.1.0 (linux): its sha256 is still pending in ln.lock"},{"check":"pin.runtime","level":"warn","message":"runtime bundle v0: its sha256 is still pending in ln.lock"},{"check":"lean-silicon","level":"skip","message":"LEAN_SILICON is not set"},{"check":"lean-bincheck","level":"ok","message":"/toolchains/lean/bin/lean-bincheck"},{"check":"apple.rosetta","level":"ok","message":"x86_64 programs run"},{"check":"apple.xcode","level":"ok","message":"Xcode 9.9, Build version 9Z9"},{"check":"apple.sdk.macosx","level":"ok","message":"9.1"},{"check":"apple.sdk.iphonesimulator","level":"ok","message":"9.2"},{"check":"apple.sdk.iphoneos","level":"ok","message":"9.2"},{"check":"apple.ios-runtime","level":"ok","message":"iOS 9.2"}],"format":1,"ok":false,"tool":"lntool"}

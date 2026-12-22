@@ -30,7 +30,8 @@ private def bannedRuntimeImport (n : Name) : Bool :=
   s == "LN.Meta" || s.startsWith "LN.Meta."
 
 private def isAuditedMod (ms : String) : Bool :=
-  ms == "LN.UI" || ms.startsWith "LN.Core." || ms.startsWith "LN.UI."
+  ms == "LN.UI" || ms.startsWith "LN.Core." || ms.startsWith "LN.UI." ||
+  ms == "LN.Render.Patch" || ms == "LN.Render.Diff" || ms == "LN.Render.Proofs" || ms == "LN.Render.Wire"
 
 private def usedInInfo (info : ConstantInfo) : Array Name :=
   let t := info.type.getUsedConstants
@@ -43,7 +44,8 @@ def main (args : List String) : IO UInt32 := do
   let modules : List Name :=
     [`LN.Core.Codec, `LN.Core.Schema, `LN.Core.Tree, `LN.Core.Check, `LN.Core.Wire, `LN.Core.Sat,
      `LN.Core.Cmd, `LN.Core.Rt, `LN.Core.RtProofs, `LN.Core.Cap, `LN.Core.Worker,
-     `LN.UI.Types, `LN.UI] ++ extra
+     `LN.UI.Types, `LN.UI,
+     `LN.Render.Patch, `LN.Render.Diff, `LN.Render.Proofs, `LN.Render.Wire] ++ extra
   initSearchPath (← findSysroot)
   let imports := modules.toArray.map fun m => ({ module := m, importAll := true } : Import)
   let env ← importModules imports {} 0 (loadExts := false)

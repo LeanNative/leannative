@@ -8,6 +8,11 @@ public import LN.Core.Worker
 public import LN.Host.Line
 public import LN.Host.Mem
 public import LN.LockFile
+public import LN.Render.CAbi
+public import LN.Render.Diff
+public import LN.Render.Patch
+public import LN.Render.Proofs
+public import LN.Render.Wire
 public import LN.Root
 public import LN.Test
 public import LN.Test.Journey
