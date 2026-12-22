@@ -373,7 +373,7 @@ jobs:
       - name: lake build
         run: lake build --wfail
       - name: lntest
-        run: lake exe lntest --ndjson "$RUNNER_TEMP/lntest.ndjson"
+        run: lake exe lntest --ndjson "$RUNNER_TEMP/lntest.ndjson" --stamp
       - name: lntool doctor
         run: lake exe lntool doctor --headless
       - name: Preserve the test results

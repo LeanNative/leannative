@@ -5,6 +5,7 @@ import Tests.Archive
 import Tests.Doctor
 public import Tests.Framework
 import Tests.Lock
+import Tests.MemHost
 import Tests.Runtime
 import Tests.RuntimeStep
 import Tests.UI
@@ -13,6 +14,7 @@ import Tests.UI
 
 namespace Tests
 
-public def cases : List LN.Test.Case := framework ++ lock ++ doctor ++ archive ++ runtime ++ ui ++ runtimeStep
+public def cases : List LN.Test.Case :=
+  framework ++ lock ++ doctor ++ archive ++ runtime ++ ui ++ runtimeStep ++ memHost
 
 end Tests

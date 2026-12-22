@@ -1,0 +1,4 @@
+# Append-only capability layout lock.
+# Changing a capability's name, layout, or golden bytes requires a new CapId.
+cap.00000101 = open|string->bool|67140865b38dbcd4|1668747470733a2f2f6c65616e6e61746976652e636f6d|01
+cap.00000201 = kv.get|string->opt-string|9c653bfcb75f8a5f|057468656d65|01046461726b
