@@ -32,7 +32,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-PLAT_IDS = {"ios": 2, "maccatalyst": 6, "iossim": 7}
+PLAT_IDS = {"macos": 1, "ios": 2, "maccatalyst": 6, "iossim": 7}
 
 
 def target_spec(target_str):

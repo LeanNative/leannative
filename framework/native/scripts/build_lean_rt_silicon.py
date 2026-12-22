@@ -40,7 +40,7 @@ MT_OVERRIDES = [
 ]
 
 MINI_PARTS = ["number", "array", "small", "hash", "string"]
-DARWIN_RT_MODS = ["Core", "Sync", "PosixIO", "StringsAndBig", "Extras"]
+DARWIN_RT_MODS = ["Core", "Sync", "PosixIO", "StringsAndBig", "Extras", "UvNet"]
 
 
 def find_uniml_and_mini_print():

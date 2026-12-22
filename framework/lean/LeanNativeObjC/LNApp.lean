@@ -42,6 +42,7 @@ abbrev appObjcClasses : Array (String × String × Array (String × String × St
     ("application:didFinishLaunchingWithOptions:", "B32@0:8@16@24", "ls_lnapp_didFinishLaunching", false),
     ("application:configurationForConnectingSceneSession:options:", "@40@0:8@16@24@32", "ls_lnapp_configForSession", false),
     ("buildMenuWithBuilder:", "v24@0:8@16", "ls_lnapp_buildMenu", false),
+    ("keyCommands", "@16@0:8", "ls_lnapp_keyCommands", false),
     ("lnKey:", "v24@0:8@16", "ls_lnapp_lnKey", false),
     ("canPerformAction:withSender:", "B32@0:8:16@24", "ls_lnapp_canPerformAction", false),
     ("validateCommand:", "v24@0:8@16", "ls_lnapp_validateCommand", false)
@@ -133,6 +134,11 @@ def buildMenuCore (selfV _sel builder : UInt64) : BaseIO Unit := do
   if macCls != 0 then
     let newSceneId ← loadExtPtr "UIMenuNewScene"
     msgSend1V builder "removeMenuForIdentifier:" newSceneId
+
+/-- `-[LNAppDelegate keyCommands]` -/
+@[always_inline]
+def keyCommandsCore (_self _sel : UInt64) : BaseIO UInt64 := do
+  msgSend0 (← objcClass "LNKeys") "responderCommands"
 
 /-- `-[LNAppDelegate lnKey:]` -/
 @[always_inline]

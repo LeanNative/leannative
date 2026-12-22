@@ -233,6 +233,7 @@
     // the main menu, which holds the keys, is built a moment after the first screen (testKeysDoWhatTheirNodesDo):
     // the first key is pressed again until it is taken
     for (int press = 0; press < 4 && ![LNText(count) isEqualToString:@"Count: 1"]; press++) {
+        if (press > 0) NSLog(@"several keys: j pressed again (%d), count still %@", press, LNText(count));
         LNPressKey(self.app, @"j", 0);
         LNPoll(3, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 0"]; });
     }

@@ -26,7 +26,7 @@ MT_OVERRIDES = [
     "lean_thunk_get_core",
 ]
 
-DARWIN_RT_MODS = ["Core", "Sync", "PosixIO", "StringsAndBig", "Extras"]
+DARWIN_RT_MODS = ["Core", "Sync", "PosixIO", "StringsAndBig", "Extras", "UvNet"]
 
 
 def find_lean_silicon():

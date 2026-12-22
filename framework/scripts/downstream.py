@@ -82,8 +82,6 @@ CONSUMERS = {
             (".", "lake build ios-project deskpilot-cli"),
             (".", "lake build journeys"),
         ],
-        "known": ("lake build journeys", "its journeys import LeanNative.Journey.Wire and LeanNative.TagDeriving, "
-                                         "which LeanNative #127 removed"),
     },
     "book": {
         "repo": "posix4e/growing-verified-systems",
