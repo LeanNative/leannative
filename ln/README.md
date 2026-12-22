@@ -18,8 +18,8 @@ lake exe lntest
 lake exe lntool doctor
 ```
 
-With elan installed, the first command installs the toolchain. `ln.lock` has a place for each release archive's
-checksum, `pending` until the release is published; nothing compares one with a download yet, and what `doctor`
+With elan installed, the first command installs the toolchain. `ln.lock` has each release archive's checksum
+(`pending` for an artifact not published yet); nothing compares one with a download yet, and what `doctor`
 checks of the installed compiler is its commit. To use a compiler you built
 yourself, link it (`elan toolchain link my-lean <its stage1 directory>`) and run `lake +my-lean build`; `doctor`
 then fails its `lean.githash` check, as it should, unless that compiler is the pinned commit.

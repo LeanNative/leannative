@@ -13,13 +13,13 @@ On the five that run on a Mac the output is the same, byte for byte (22,888 byte
 | iossim-arm64 | yes | iOS 27.0 simulator (iOS 26.5 too, by hand) |
 | ios-arm64 | yes | **not run**: that needs a device |
 
-The Intel compiler itself works under Rosetta: with it, `lake build --wfail` of `ln/` takes 30 s and all 36 cases of
+The Intel compiler itself works under Rosetta: with it, `lake build --wfail` of `ln/` takes 27 s and all 36 cases of
 `lntest` pass as x86_64. Its first start takes 35 s, while macOS translates it.
 
 ## What was built
 
-- Toolchains: the macOS arm64 and x86_64 builds of leanplusplus/lean4 c6e8c30ec0, from CI run 50940968654. They are
-  packed as a release's are, but are not a release: stage 1, and a version of `4.38.0-pre`.
+- Toolchains: the macOS arm64 and x86_64 archives of the release leanplusplus/lean4 v4.38.0-lnpp.2, and the runtime
+  bundle `ln.lock` pins, made from them. (The iOS 26.5 run was by hand, on CI's builds of the same source.)
 - Program: the driver of `../arm64-link`, which calls what the iOS shell calls (start, event, system, drain, cap_result,
   wait) on `Simple.App` and prints every reply, after some bignum, string, float and fixed-width integer lines.
 - Apple M4, macOS 27.3, Xcode's clang.

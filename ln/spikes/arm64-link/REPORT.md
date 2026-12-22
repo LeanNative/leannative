@@ -20,8 +20,8 @@ Can lean-silicon arm64 objects for real LeanNative code, plus the fork's C-built
 ## Setup
 
 - Apple M4, macOS 27.3, Apple clang 21.0.0, SDK 27.3. Two other agents shared the machine; times vary with load.
-- Toolchain: the fork's `build/release/stage1`, elan name `lnpp-local` (reports 4.38.0-pre, commit 259d89b5; its tree
-  equals the release commit). Not the published release, which does not exist yet.
+- Toolchain: the fork's `build/release/stage1`, elan name `lnpp-local` (reports 4.38.0-pre, commit 259d89b5). Not the
+  release v4.38.0-lnpp.2, which came later and was not used here.
 - lean-silicon `origin/ci/first` = ec9ecb1. LeanNative `origin/main` = d8049b1.
 - Program: `examples/simple` in native mode. LeanNative pins stock v4.35.0, but **its modules built on the fork's 4.38
   without a source change**, so no fallback was needed. Thirteen modules: 11 `LeanNative.*`, `Simple.App`, and a driver
