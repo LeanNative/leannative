@@ -1,0 +1,124 @@
+name: downstream
+# LeanNative's consumers, nightly: does main still build the apps that depend on it? docs/CI.md, "Downstream".
+#
+# `plan` (Linux): reads each consumer's HEAD and this repository's main once, so both legs of a consumer build the
+# same commit of it. framework/scripts/downstream.py holds the table of consumers and every command below.
+#
+# `cell`: one job per consumer and leg. `pin` is the consumer's HEAD as it is, `main` the same HEAD with LeanNative
+# at this repository's main. Only its headless build and tests: no simulator, no signing. On Linux where the
+# packages are Lean alone; otherwise on the Mac `check.yml` uses.
+#
+# `downstream`: the table of results, in the run's summary; it fails when any cell did, except for a break the
+# script's table marks as known. On the nightly run, a consumer that passes with its pin and fails with main, known
+# or not, has one issue, "downstream: <consumer> breaks on main", which is closed when main passes again.
+#
+# The only secret is DOWNSTREAM_READ_TOKEN, and only a consumer the script's table marks private is given it. Without
+# it such a consumer is skipped, with a notice, and its output is never in these logs, which are public.
+on:
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
+    inputs:
+      consumer:
+        description: "One consumer (mailvault, winnow, deskpilot, book), or all"
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: downstream-${{ github.ref }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      cells: ${{ steps.plan.outputs.cells }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The consumers' HEADs, and main
+        id: plan
+        env:
+          CONSUMER: ${{ inputs.consumer || 'all' }}
+          DOWNSTREAM_READ_TOKEN: ${{ secrets.DOWNSTREAM_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          cells=$(python3 -I framework/scripts/downstream.py plan --consumer "$CONSUMER")
+          echo "cells=$cells" >> "$GITHUB_OUTPUT"
+          python3 -m json.tool <<< "$cells"
+
+  cell:
+    needs: plan
+    name: ${{ matrix.cell.consumer }} (${{ matrix.cell.leg }})
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.plan.outputs.cells) }}
+    runs-on: ${{ (matrix.cell.runner == 'linux' && 'ubuntu-latest') || vars.MACOS_RUNNER || 'macos-26' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # each consumer's own toolchain is installed by elan when `lake` first runs in it
+      - name: elan
+        run: |
+          set -euo pipefail
+          if ! command -v elan >/dev/null && [ ! -x "$HOME/.elan/bin/elan" ]; then
+            ELAN_INIT="$(mktemp)"
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
+            printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
+            sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
+            rm -f "$ELAN_INIT"
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Its headless build and tests
+        env:
+          CELL: ${{ toJSON(matrix.cell) }}
+          DOWNSTREAM_READ_TOKEN: ${{ !matrix.cell.public && secrets.DOWNSTREAM_READ_TOKEN || '' }}
+        run: |
+          python3 -I framework/scripts/downstream.py cell --cell "$CELL" \
+            --work "$RUNNER_TEMP/downstream" --out "$RUNNER_TEMP/downstream-results"
+      # the result, and a public consumer's log
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: downstream-${{ matrix.cell.consumer }}-${{ matrix.cell.leg }}
+          path: ${{ runner.temp }}/downstream-results/
+          if-no-files-found: warn
+          retention-days: 14
+          overwrite: true
+
+  downstream:
+    needs: [plan, cell]
+    # a plan that failed has no cells to report, and has already failed the run
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      CELLS: ${{ needs.plan.outputs.cells }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: downstream-*
+          path: ${{ runner.temp }}/results
+          merge-multiple: true
+      - name: The issues of the consumers main broke (nightly only)
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 -I framework/scripts/downstream.py report --plan "$CELLS" --results "$RUNNER_TEMP/results" --run-url "$RUN_URL"
+      - name: The results
+        if: always()
+        run: |
+          set -o pipefail
+          python3 -I framework/scripts/downstream.py summary --plan "$CELLS" --results "$RUNNER_TEMP/results" | tee -a "$GITHUB_STEP_SUMMARY"
