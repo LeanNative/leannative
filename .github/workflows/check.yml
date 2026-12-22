@@ -1,19 +1,30 @@
 name: check
-# This repository's own checks on GitHub-hosted macOS (free for a public repository), in two jobs:
+# This repository's own checks, in tiers (docs/CI.md has the table of what runs where, and the red-main rule):
 #
-# `check`, one sequential job: checkout and the Lean build once; `make check` (the framework's build, proof and
-# axiom gate, protocol harness, unit suites); then each example's Debug simulator build, once, checked for Swift
-# (and for the frameworks its manifest's `uses` decides), and reused by its UI tests and journeys, every run on one
-# simulator the job makes for them. Journeys run there only: each example's run is audited by journey-qa, strict
-# (the heuristic backend, Vision OCR over the PNGs, --require-png, never --allow-unjudged), and the SPEC.md its
-# passing run writes must be the committed JOURNEYS_SPEC.md. Then native-demo for Mac Catalyst, and the media
-# leannative.com publishes (journey-media-<example>).
+# `changes` (Linux, seconds): what a pull request touched. A pull request that changes only documentation runs
+# nothing else.
 #
-# `ui-catalyst`: native-demo's UI tests under Mac Catalyst. It cannot join `check`: it clicks, scrolls and types
-# with the real mouse and keyboard of the runner's logged-in session, so it always runs on GitHub's runner,
-# while `check` may run on the self-hosted Mac the repository variable MACOS_RUNNER names (while GitHub's are
-# backed up; unset it before that Mac goes away, or the job waits for it), where those clicks would land on
-# someone's desktop. GitHub runs at most five macOS jobs at a time for the whole organization: these are two.
+# `old-stack` (macOS), the framework and its examples:
+#   every run   checkout and the Lean build once; `make check` (the framework's build, proof and axiom gate,
+#               protocol harness, unit suites); each example's journeys executable; each example's Debug
+#               simulator build, checked for Swift (and for the frameworks its manifest's `uses` decides);
+#               native-demo for Mac Catalyst, its UI tests built for it, no app linking XCTest; and the smoke:
+#               simple's journey on a simulator the job makes, its claims judged by journey-qa (strict) and the
+#               SPEC.md it writes held to the committed JOURNEYS_SPEC.md
+#   main        (a push to main, a manual run, or a pull request labelled `full-check`) also native-demo's UI
+#               tests (the selftest through the shell among them) and its journeys, bluetooth-auth's journeys,
+#               every run's evidence, and the media leannative.com publishes (journey-media-<example>)
+#   a pull request that touches examples/native-demo or examples/bluetooth-auth also runs that example's
+#               journeys and spec check (without media)
+#
+# `check`: the one status the ruleset requires. It passes when `changes` passed and `old-stack` passed or was
+# skipped because the pull request changed only documentation; anything else fails it, so a failure upstream
+# can never turn into a skipped, and so passing, required check.
+#
+# `ui-catalyst` (nightly, and a manual run): native-demo's UI tests under Mac Catalyst, with the real mouse and
+# keyboard of the runner's logged-in session, so always on GitHub's runner. `old-stack` may run on the
+# self-hosted Mac the repository variable MACOS_RUNNER names, where those clicks would land on someone's desktop.
+# GitHub runs at most five macOS jobs at a time for the whole organization.
 # A fork's pull request always runs on GitHub's: a self-hosted runner never runs code from outside the repository.
 #
 # The Lean builds (the framework's and every example's) are one cache entry, main's latest: a pull request
@@ -21,8 +32,11 @@ name: check
 # an entry zstd'd, and elan installs it in half a minute.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   push:
     branches: [main]
+  schedule:
+    - cron: "17 7 * * *"
   workflow_dispatch:
 permissions:
   contents: read
@@ -30,15 +44,60 @@ concurrency:
   group: check-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  check:
+  changes:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.what.outputs.run }}
+      full: ${{ steps.what.outputs.full }}
+      native_demo: ${{ steps.what.outputs.native_demo }}
+      bluetooth_auth: ${{ steps.what.outputs.bluetooth_auth }}
+    steps:
+      # a pull request's checkout is the merge commit: with its parents, HEAD^1 is the base it merges into
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: What this run checks
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-check') }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            printf 'run=1\nfull=1\nnative_demo=1\nbluetooth_auth=1\n' >> "$GITHUB_OUTPUT"
+            echo "a $EVENT run: everything"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          echo "changed:"; sed 's/^/  /' "$RUNNER_TEMP/changed"
+          # documentation: Markdown anywhere but a JOURNEYS_SPEC.md (the journeys check those), docs/, LICENSE
+          code=$(grep -vE '(^docs/|^LICENSE$|\.md$)' "$RUNNER_TEMP/changed" || true)
+          specs=$(grep -E 'JOURNEYS_SPEC\.md$' "$RUNNER_TEMP/changed" || true)
+          run=1; [ -z "$code$specs" ] && run=0
+          full=0; [ "$FULL_LABEL" = true ] && full=1
+          nd=0; grep -q '^examples/native-demo/' "$RUNNER_TEMP/changed" && nd=1
+          ba=0; grep -q '^examples/bluetooth-auth/' "$RUNNER_TEMP/changed" && ba=1
+          printf 'run=%s\nfull=%s\nnative_demo=%s\nbluetooth_auth=%s\n' "$run" "$full" "$nd" "$ba" >> "$GITHUB_OUTPUT"
+          echo "run=$run full=$full native-demo journeys=$nd bluetooth-auth journeys=$ba"
+
+  old-stack:
+    needs: changes
+    if: needs.changes.outputs.run == '1'
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'macos-26') || vars.MACOS_RUNNER || 'macos-26' }}
     timeout-minutes: 150
+    env:
+      FULL: ${{ needs.changes.outputs.full }}
+      ND_JOURNEYS: ${{ needs.changes.outputs.full == '1' || needs.changes.outputs.native_demo == '1' }}
+      BA_JOURNEYS: ${{ needs.changes.outputs.full == '1' || needs.changes.outputs.bluetooth_auth == '1' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # the recordings' browser copies need ffmpeg: a minute of downloads, done long before the first media step
-      - name: Tools, and ffmpeg installing while the rest runs
+      - name: Tools, and ffmpeg installing while the rest runs (main only)
         run: |
           for d in /opt/homebrew/bin /usr/local/bin; do
             case ":$PATH:" in *":$d:"*) continue ;; esac
@@ -48,6 +107,7 @@ jobs:
           sw_vers
           xcrun simctl list runtimes | grep -i ios || true
           command -v zstd >/dev/null || brew install zstd
+          [ "$FULL" = 1 ] || exit 0
           if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then echo 0 > "$RUNNER_TEMP/ffmpeg.done"; exit 0; fi
           # shellcheck disable=SC2016 # the inner bash expands them
           nohup bash -c 'HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > "$RUNNER_TEMP/ffmpeg.log" 2>&1; echo $? > "$RUNNER_TEMP/ffmpeg.done"' \
@@ -100,10 +160,10 @@ jobs:
             examples/bluetooth-auth/.lake
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-      # native-demo: one Debug simulator build, reused by its UI tests (the framework's XCTest kit against real
-      # controls) and its journeys. Each example's journeys are checked the same way:
-      # journey-qa judges each English claim against the text Vision OCR reads in its own screenshot, or its step's
-      # actions, none left unjudged; the SPEC.md the passing run writes must be the committed JOURNEYS_SPEC.md
+      # native-demo: one Debug simulator build, reused (on main) by its UI tests (the framework's XCTest kit
+      # against real controls) and its journeys. Each example's journeys are checked the same way: journey-qa
+      # judges each English claim against the text Vision OCR reads in its own screenshot, or its step's actions,
+      # none left unjudged; the SPEC.md the passing run writes must be the committed JOURNEYS_SPEC.md
       # (regenerate one by copying a passing run's, or with UI_JOURNEY="… journeys --spec-out <path>")
       - name: "native-demo: the simulator build, Debug"
         env:
@@ -116,18 +176,19 @@ jobs:
           export DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" BUILD_LOG="$RUNNER_TEMP/native-demo/Debug-iossim.log"
           framework/native/ci/build-ios Debug iossim
           framework/native/ci/check-no-swift "$BUILD_LOG" "$DERIVED_DATA/Build/Products/Debug-iphonesimulator/$SCHEME.app"
-      # One simulator for the four runs below (native-demo's UI tests and journeys, simple's and bluetooth-auth's
-      # journeys) instead of a throwaway for each: a boot on a hosted runner is minutes of CPU, paid here once.
-      # ui-tests waits for the boot and sets the keyboard (UI_KEYBOARD) as it does a throwaway's; a run of an app
-      # the simulator already ran uninstalls it first, so each run starts from a fresh install as it did on a new
-      # simulator; and it is deleted after the last run, whatever happened.
+      # One simulator for every run below instead of a throwaway for each: a boot on a hosted runner is minutes of
+      # CPU, paid here once. ui-tests waits for the boot and sets the keyboard (UI_KEYBOARD) as it does a
+      # throwaway's; a run of an app the simulator already ran uninstalls it first, so each run starts from a
+      # fresh install as it did on a new simulator; and it is deleted after the last run, whatever happened. It is
+      # this run's own, named for it: never a simulator anyone else uses.
       - name: One simulator for the runs below
         run: |
           set -euo pipefail
           udid="$(framework/native/ci/simulator create "check $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")"
           echo "UI_SIMULATOR=$udid" >> "$GITHUB_ENV"
           echo "UI_KEYBOARD=1" >> "$GITHUB_ENV"
-      - name: "native-demo: UI tests"
+      - name: "native-demo: UI tests (main)"
+        if: env.FULL == '1'
         env:
           APP_DIR: examples/native-demo
           APP_ROOT: NativeDemo
@@ -136,6 +197,7 @@ jobs:
           UI_OUT="$RUNNER_TEMP/native-demo/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" UI_PREPARED=1 \
             DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" framework/native/ci/ui-tests
       - name: "native-demo: journeys on a simulator (Lean on the host, the kit's driver in the app), their claims and spec"
+        if: env.ND_JOURNEYS == 'true'
         env:
           APP_DIR: examples/native-demo
           APP_ROOT: NativeDemo
@@ -143,10 +205,11 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/native-demo/journeys"
-          # the UI tests ran this app on this simulator: a fresh install, as on a new simulator
+          # the UI tests may have run this app on this simulator: a fresh install, as on a new simulator
           app="$RUNNER_TEMP/native-demo/dd/Build/Products/Debug-iphonesimulator/$SCHEME.app"
-          xcrun simctl uninstall "$UI_SIMULATOR" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
-          UI_OUT="$out" UI_NAME=journeys UI_PREPARED=1 DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" \
+          xcrun simctl uninstall "$UI_SIMULATOR" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" || true
+          rec=auto; [ "$FULL" = 1 ] || rec=none
+          UI_OUT="$out" UI_NAME=journeys UI_PREPARED=1 UI_RECORDING="$rec" DERIVED_DATA="$RUNNER_TEMP/native-demo/dd" \
             UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
           test -s "$out/screenshots/journey-widgets.png"
           test -s "$out/screenshots/journey-widgets-dark.png"
@@ -155,19 +218,21 @@ jobs:
             || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
       # the evidence encodes each recording and journey-media publishes that encoding (--evidence), so ffmpeg must
       # be there before the first of them: this waits for the install the Tools step started
-      - name: ffmpeg, installed by now
+      - name: ffmpeg, installed by now (main)
+        if: env.FULL == '1'
         run: |
           for ((i = 0; i < 1200; i++)); do [ -f "$RUNNER_TEMP/ffmpeg.done" ] && break; sleep 0.5; done
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
             cat "$RUNNER_TEMP/ffmpeg.log" 2>/dev/null || true
             HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg >/dev/null
           fi
-      - name: "native-demo: evidence"
-        if: always()
+      - name: "native-demo: evidence (main)"
+        if: always() && env.FULL == '1'
         run: |
           python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/native-demo/ui" "$RUNNER_TEMP/native-demo/evidence" --require-passed
           python3 -I framework/native/ci/export-evidence "$RUNNER_TEMP/native-demo/journeys" "$RUNNER_TEMP/native-demo/evidence-journeys" --require-passed
-      - name: "native-demo: the journeys' media (journey-media, as ios-app.yml's journey-media input makes it)"
+      - name: "native-demo: the journeys' media (main; journey-media, as ios-app.yml's journey-media input makes it)"
+        if: env.FULL == '1'
         run: |
           set -euo pipefail
           python3 -I framework/native/ci/journey-media "$RUNNER_TEMP/native-demo/journeys" "$RUNNER_TEMP/native-demo/journey-media" \
@@ -201,13 +266,14 @@ jobs:
 
       # simple and bluetooth-auth: the Debug simulator build (checked for Swift, and for the frameworks the
       # manifest's `uses` decides: simple links neither CoreBluetooth nor LocalAuthentication, bluetooth-auth
-      # both), then the journeys on the job's simulator with a recording, made into journey-media-<example>.
-      - name: "simple and bluetooth-auth: simulator builds, journeys, their claims and specs, and media"
+      # both), then the journeys on the job's simulator. simple's journey is the smoke every run has; on main
+      # both are recorded and made into journey-media-<example>.
+      - name: "simple (the smoke) and bluetooth-auth: simulator builds, journeys, their claims and specs, and media on main"
         run: |
           set -euo pipefail
-          for example in "simple:Simple:--lacks CoreBluetooth --lacks LocalAuthentication" \
-                         "bluetooth-auth:BluetoothAuth:--links CoreBluetooth --links LocalAuthentication"; do
-            IFS=: read -r name root frameworks <<< "$example"
+          for example in "simple:Simple:--lacks CoreBluetooth --lacks LocalAuthentication:true" \
+                         "bluetooth-auth:BluetoothAuth:--links CoreBluetooth --links LocalAuthentication:$BA_JOURNEYS"; do
+            IFS=: read -r name root frameworks journeys <<< "$example"
             export APP_DIR="examples/$name" APP_ROOT="$root" SCHEME="$root"
             d="$RUNNER_TEMP/$name"
             mkdir -p "$d"
@@ -217,15 +283,22 @@ jobs:
             framework/native/ci/check-no-swift "$d/Debug-iossim.log" "$app"
             # shellcheck disable=SC2086 # the frameworks are words
             framework/native/ci/check-frameworks $frameworks "$app"
-            UI_OUT="$d/journeys" UI_NAME=journey UI_PREPARED=1 DERIVED_DATA="$d/dd" \
-              UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
-            python3 -I framework/native/ci/journey-qa "$d/journeys" --backend heuristic --require-png \
-              --report "$d/journeys/journey-qa.json"
-            diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$d/journeys/SPEC.md" \
-              || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
-            python3 -I framework/native/ci/export-evidence "$d/journeys" "$d/evidence" --require-passed
-            python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" --evidence "$d/evidence" \
-              --video "videos/$name.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$name"
+            if [ "$journeys" = true ]; then
+              rec=auto; [ "$FULL" = 1 ] || rec=none
+              start=$SECONDS
+              UI_OUT="$d/journeys" UI_NAME=journey UI_PREPARED=1 UI_RECORDING="$rec" DERIVED_DATA="$d/dd" \
+                UI_JOURNEY="$PWD/$APP_DIR/.lake/build/bin/journeys" framework/native/ci/ui-tests
+              echo "$name's journeys: $((SECONDS - start)) s on the simulator"
+              python3 -I framework/native/ci/journey-qa "$d/journeys" --backend heuristic --require-png \
+                --report "$d/journeys/journey-qa.json"
+              diff -u "$APP_DIR/JOURNEYS_SPEC.md" "$d/journeys/SPEC.md" \
+                || { echo "::error::$APP_DIR/JOURNEYS_SPEC.md is not what its journeys say; regenerate it from a passing run"; exit 1; }
+              if [ "$FULL" = 1 ]; then
+                python3 -I framework/native/ci/export-evidence "$d/journeys" "$d/evidence" --require-passed
+                python3 -I framework/native/ci/journey-media "$d/journeys" "$d/journey-media" --evidence "$d/evidence" \
+                  --video "videos/$name.mp4" --journeys "$APP_DIR/$APP_ROOT/Journeys.lean" --test-prefix test --field "app=$name"
+              fi
+            fi
             echo "::endgroup::"
           done
       - name: Delete the simulator
@@ -234,14 +307,16 @@ jobs:
           xcrun simctl shutdown "$UI_SIMULATOR" >/dev/null 2>&1 || true
           # cleaning up, not a check: a simulator left behind fails no run and holds back no media
           xcrun simctl delete "$UI_SIMULATOR" || echo "::warning::the simulator $UI_SIMULATOR was not deleted"
-      - name: Publish simple's media (leannative.com takes them from main's runs)
+      - name: Publish simple's media (main; leannative.com takes them from main's runs)
+        if: env.FULL == '1'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: journey-media-simple
           path: ${{ runner.temp }}/simple/journey-media/
           if-no-files-found: error
           retention-days: 90
-      - name: Publish bluetooth-auth's media (leannative.com takes them from main's runs)
+      - name: Publish bluetooth-auth's media (main; leannative.com takes them from main's runs)
+        if: env.FULL == '1'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: journey-media-bluetooth-auth
@@ -264,10 +339,36 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # the same UI tests under Mac Catalyst, on the runner's own logged-in session: the kit's click and Command-A
-  # paths, and the scroll wheel where a list runs past the window, through the Mac shell; recorded as a Mac
-  # Catalyst run (run.json, device.json), which export-evidence checks against the result bundle
+  # The status the ruleset requires. A skipped job counts as passed there, so this one never is: it runs
+  # whatever happened above, and passes only when `changes` passed and `old-stack` passed, or was skipped because
+  # the pull request changed only documentation.
+  check:
+    needs: [changes, old-stack]
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The tiers' results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          OLD_STACK: ${{ needs.old-stack.result }}
+          RUN: ${{ needs.changes.outputs.run }}
+        run: |
+          echo "changes: $CHANGES; old-stack: $OLD_STACK (run=$RUN)"
+          [ "$CHANGES" = success ] || { echo "::error::changes: $CHANGES"; exit 1; }
+          if [ "$RUN" = 1 ]; then
+            [ "$OLD_STACK" = success ] || { echo "::error::old-stack: $OLD_STACK"; exit 1; }
+          else
+            [ "$OLD_STACK" = skipped ] || { echo "::error::old-stack: $OLD_STACK on a documentation-only change"; exit 1; }
+            echo "documentation only: nothing to build"
+          fi
+
+  # the UI tests under Mac Catalyst, nightly, on the runner's own logged-in session: the kit's click and
+  # Command-A paths, a row's click with a modifier key, the scroll wheel where a list runs past the window, and
+  # the selftest through the Mac shell; recorded as a Mac Catalyst run (run.json, device.json), which
+  # export-evidence checks against the result bundle
   ui-catalyst:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -321,8 +422,8 @@ jobs:
           export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
           UI_PLATFORM=maccatalyst UI_OUT="$RUNNER_TEMP/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" \
             DERIVED_DATA="$RUNNER_TEMP/dd" framework/native/ci/ui-tests
-      - name: Save the Lean builds (on main only)
-        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+      - name: Save the Lean builds
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

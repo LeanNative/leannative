@@ -645,7 +645,9 @@ replacement and clearing, a control the view disables, missing and disabled cont
 expected and the test checks nothing was tapped), the last button of a list below the fold, Face ID in the
 session's EffectScope ended by going to the background (the system's dismissal or a dropped stale answer),
 screenshots written and refused, a row's swipe actions and its context menu, keys (a button's, a bar
-button's, an input's, and cmd-[ back from a screen), and a chosen row scrolled into view by as little as it takes.
+button's, an input's, and cmd-[ back from a screen), a chosen row scrolled into view by as little as it takes,
+a row's click with a modifier key held, a list scrolled to its end and back, and the selftest through the shell
+(two BackgroundRuns, an EffectScope drain, the typed clients, HTTP redirects and `maxBytes`, the Keychain).
 
 ### Journeys: UI tests as Lean programs on the host
 
@@ -693,13 +695,15 @@ handles it, as the typed clients' fixtures are (`LeanNativeTest/Clients.lean`). 
 executed is LeanCov's to measure, a separate tool: with `LEAN_COV_FILE` and `LEAN_COV_SITES` set, `ui-tests` and
 `Journey.launch` pass them to an instrumented simulator build ([docs/JOURNEYS.md](../../docs/JOURNEYS.md#coverage)).
 
-CI runs them on both platforms (check.yml): its `check` job on an iOS simulator, `ui-catalyst` under Mac
-Catalyst on a GitHub-hosted macOS runner (an arm64 virtual Mac), each with its evidence exported. Under
-Catalyst every test runs but Face ID and the swipe: the click and Command-A paths, the scroll wheel where a list
-runs past the window, and the screenshots, which the sandboxed Mac test runner writes to its own temporary
-directory (the evidence takes them from the result bundle). The selftest (`NATIVEDEMO_SELFTEST`) is not a CI
-test: it is run by hand, on a Mac as below (an ad-hoc Mac app has no keychain access group, so its typed
-Keychain calls answer `unsupported status -34018`) and on a device with `ci/device-run`. Not run under Catalyst: `auth`, whose prompt is the Mac's password sheet in
+CI runs them on both platforms (check.yml; [docs/CI.md](../../docs/CI.md) has what runs where): its `old-stack`
+job on an iOS simulator for every push to `main` (a pull request runs only `simple`'s journey there, as a smoke
+test), and `ui-catalyst` nightly under Mac Catalyst on a GitHub-hosted macOS runner (an arm64 virtual Mac), each
+with its evidence exported. Under Catalyst every test runs but Face ID and the swipe: the click and Command-A
+paths, a row's click with a modifier key, the scroll wheel where a list runs past the window, the selftest
+through the Mac shell (an ad-hoc Mac app has no keychain access group, so its typed Keychain calls answer
+`unsupported status -34018`), and the screenshots, which the sandboxed Mac test runner writes to its own
+temporary directory (the evidence takes them from the result bundle). The selftest also runs by hand on a Mac as
+below, and on a device with `ci/device-run`. Not run under Catalyst: `auth`, whose prompt is the Mac's password sheet in
 another process that going to the background does not dismiss, on a runner with no Touch ID; background
 tasks, which the Mac never launches (`bgtask.schedule` answers `unavailable`); Bluetooth; and anything
 needing a team-signed build in CI (iCloud, a keychain access group).
