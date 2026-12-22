@@ -40,11 +40,9 @@ if [ "$OS" = "Darwin" ]; then
   LINK_FLAGS=(-Wl,-dead_strip)
   EXTRA_LIBS=(-lc++ -liconv)
 else
-  if [ -x "$SYSROOT/bin/clang" ]; then
-    CC_BIN="$SYSROOT/bin/clang"
-  else
-    CC_BIN="cc"
-  fi
+  # Compile with host cc so standard C headers (stddef.h, glibc) resolve cleanly;
+  # link Lean's bundled static libc++ archives so libcadical.a / libleanrt.a resolve std::__1::*.
+  CC_BIN="cc"
   CC_CMD=("$CC_BIN" -O2 -DNDEBUG -w -ffunction-sections -fdata-sections -I"$INC")
   LINK_FLAGS=(-Wl,--gc-sections)
   CXX_STATIC=()
