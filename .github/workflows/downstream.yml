@@ -8,11 +8,12 @@ name: downstream
 # at this repository's main. Only its headless build and tests: no simulator, no signing. On Linux where the
 # packages are Lean alone; otherwise on the Mac `check.yml` uses.
 #
-# `downstream`: the table of results, in the run's summary; it fails when any cell did. On the nightly run, a
-# consumer that passes with its pin and fails with main has one issue, "downstream: <consumer> breaks on main".
+# `downstream`: the table of results, in the run's summary; it fails when any cell did, except for a break the
+# script's table marks as known. On the nightly run, a consumer that passes with its pin and fails with main, known
+# or not, has one issue, "downstream: <consumer> breaks on main", which is closed when main passes again.
 #
-# The only secret is DOWNSTREAM_READ_TOKEN, and only a consumer the public cannot read is given it. Without it such
-# a consumer is skipped, with a notice, and its output is never in these logs, which are public.
+# The only secret is DOWNSTREAM_READ_TOKEN, and only a consumer the script's table marks private is given it. Without
+# it such a consumer is skipped, with a notice, and its output is never in these logs, which are public.
 on:
   schedule:
     - cron: "41 9 * * *"

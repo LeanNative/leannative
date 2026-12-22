@@ -13,9 +13,11 @@ By hand, the same commands (WORK is any folder; the consumer is cloned into it, 
 
 `run` is `plan`, `fetch` and `check` in turn. A cell's result is one of
   passed   every command exited 0
-  failed   a command did not: LeanNative or the consumer is at fault
+  failed   a command did not, the first being Lake loading the packages: LeanNative or the consumer is at fault
+  known    the main leg failed at the one command the consumer's `known` names: still broken, still an issue, but
+           the run stays green so that the next break shows
   error    the cell never got as far as the commands (a clone, a toolchain): says nothing about LeanNative
-  skipped  the repository cannot be read without the secret DOWNSTREAM_READ_TOKEN, and there is none
+  skipped  the consumer is private, and there is no secret DOWNSTREAM_READ_TOKEN to read it with
 """
 from __future__ import annotations
 
@@ -24,7 +26,6 @@ import base64
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import subprocess
 import sys
@@ -32,14 +33,20 @@ import time
 
 LEANNATIVE = "https://github.com/LeanNative/leannative.git"
 LEGS = ("pin", "main")
+LOAD = "lake env true"  # loads every package's Lake configuration and builds nothing
 TOKEN = "DOWNSTREAM_READ_TOKEN"
+GREEN = ("passed", "known", "skipped")  # the results that do not fail the run
 
 # repo       owner/name on GitHub; its default branch's HEAD is what is built
 # runner     linux where the packages are Lean alone, macos where building or linking needs Apple's tools
 # workspace  the folder `lake` runs in, whose lake-manifest.json pins LeanNative by git; or
 # sibling    where, from the consumer's root, it expects a LeanNative checkout. Such a consumer records no commit, so
-#            `known_good` is ours: the main commit it was last seen to pass at, which the pin leg builds against
+#            `known_good` is ours: the main commit it was last seen to pass at, which the pin leg builds against. Move
+#            it forward when the pin leg fails and main passes: while the pin leg fails, no break by main is reported
 # checks     (folder, command), the headless part of what the consumer's own CI (or its README) runs
+# known      (command, why): the last of its checks, which main is known to break. Remove it once main passes
+# private    True where the public cannot read the repository: it needs the secret, and its output is withheld.
+#            Any other consumer that cannot be read (renamed, deleted, made private) is an `error`
 CONSUMERS = {
     "mailvault": {
         "repo": "posix4e/mailvault",
@@ -72,8 +79,11 @@ CONSUMERS = {
         "checks": [
             (".", "lake build"),
             (".", "lake test"),
-            (".", "lake build ios-project journeys deskpilot-cli"),
+            (".", "lake build ios-project deskpilot-cli"),
+            (".", "lake build journeys"),
         ],
+        "known": ("lake build journeys", "its journeys import LeanNative.Journey.Wire and LeanNative.TagDeriving, "
+                                         "which LeanNative #127 removed"),
     },
     "book": {
         "repo": "posix4e/growing-verified-systems",
@@ -107,17 +117,24 @@ def git_env(token: str = "") -> dict:
     return env
 
 
-def ls_remote(url: str, ref: str, token: str = "") -> str | None:
-    """The commit `ref` names, or None when GitHub does not show the repository to this reader."""
-    r = subprocess.run(["git", "ls-remote", url, ref], env=git_env(token), capture_output=True, text=True)
-    if r.returncode == 0:
-        line = next((x for x in r.stdout.splitlines() if x.split("\t")[1:] == [ref]), None)
-        if line is None:
-            raise Setup(f"{url} has no {ref}")
-        return line.split("\t")[0]
-    if re.search(r"could not read Username|Repository not found|Authentication failed|error: 40[134]", r.stderr):
-        return None
-    raise Setup(f"git ls-remote {url}: {r.stderr.strip()}")
+def git(*args: str, cwd: Path | None = None, token: str = "", tries: int = 1) -> str:
+    """git's output; one that reaches the network is given more than one try."""
+    for left in reversed(range(tries)):
+        r = subprocess.run(["git", *args], cwd=cwd, env=git_env(token), capture_output=True, text=True)
+        if r.returncode == 0:
+            return r.stdout
+        if left:
+            time.sleep(5)
+    raise Setup(f"git {' '.join(args)}: {r.stderr.strip()}")
+
+
+def ls_remote(url: str, ref: str, token: str = "") -> str:
+    """The commit `ref` names."""
+    out = git("ls-remote", url, ref, token=token, tries=3)
+    line = next((x for x in out.splitlines() if x.split("\t")[1:] == [ref]), None)
+    if line is None:
+        raise Setup(f"{url} has no {ref}")
+    return line.split("\t")[0]
 
 
 def url_of(consumer: str) -> str:
@@ -131,18 +148,16 @@ def plan(only: str, legs=LEGS, token: str = "") -> list[dict]:
         if n not in CONSUMERS:
             raise SystemExit(f"downstream: no consumer {n}; there are {', '.join(CONSUMERS)} (or all)")
     main = ls_remote(LEANNATIVE, "refs/heads/main")
-    if not main:
-        raise Setup("LeanNative's main cannot be read")
     cells = []
     for n in names:
-        sha = ls_remote(url_of(n), "HEAD")
-        public = sha is not None
-        if not public and token:
-            sha = ls_remote(url_of(n), "HEAD", token)
-            if sha is None:
-                raise Setup(f"{CONSUMERS[n]['repo']} cannot be read, even with {TOKEN}")
-        cells += [{"consumer": n, "leg": leg, "runner": CONSUMERS[n]["runner"], "sha": sha or "", "main": main,
-                   "public": public} for leg in legs]
+        public, sha, note = not CONSUMERS[n].get("private"), "", ""
+        if public or token:
+            try:
+                sha = ls_remote(url_of(n), "HEAD", "" if public else token)
+            except Setup as e:  # this consumer's cells are an `error`; the others still run
+                note = str(e)
+        cells += [{"consumer": n, "leg": leg, "runner": CONSUMERS[n]["runner"], "sha": sha, "main": main,
+                   "public": public, "note": note} for leg in legs]
     return cells
 
 
@@ -150,11 +165,10 @@ def clone(url: str, sha: str, to: Path, token: str = "") -> None:
     if to.exists():
         raise Setup(f"{to} exists: give --work an empty folder")
     to.mkdir(parents=True)
-    for args in (["init", "-q"], ["remote", "add", "origin", url], ["fetch", "-q", "--depth", "1", "origin", sha],
-                 ["checkout", "-q", "--detach", "FETCH_HEAD"]):
-        r = subprocess.run(["git", *args], cwd=to, env=git_env(token), capture_output=True, text=True)
-        if r.returncode != 0:
-            raise Setup(f"git {args[0]} {url} {sha}: {r.stderr.strip()}")
+    git("init", "-q", cwd=to)
+    git("remote", "add", "origin", url, cwd=to)
+    git("fetch", "-q", "--depth", "1", "origin", sha, cwd=to, token=token, tries=3)
+    git("checkout", "-q", "--detach", "FETCH_HEAD", cwd=to)
 
 
 def manifest_entry(workspace: Path) -> dict:
@@ -183,26 +197,31 @@ def fetch(cell: dict, work: Path, token: str = "") -> str:
             (workspace / ".lake").mkdir(exist_ok=True)
             (workspace / ".lake" / "package-overrides.json").write_text(json.dumps(
                 {"version": "1.3.0", "packages": [{**entry, "rev": rev, "inputRev": rev}]}, indent=1))
-    # The toolchain (elan installs the one lean-toolchain names) and LeanNative's clone, so that a download that
-    # fails is an `error` here and not a broken consumer below.
-    r = subprocess.run(["lake", "env", "true"], cwd=workspace, env=git_env(), capture_output=True, text=True)
-    if r.returncode != 0:
-        raise Setup(f"lake env true: {(r.stderr + r.stdout).strip() if cell['public'] else 'failed (output withheld)'}")
-    have = leannative_head(cell["consumer"], root)
+    # What is downloaded comes first, so that a download that fails is an `error`: the toolchain (elan installs the
+    # one lean-toolchain names), then LeanNative's clone, which Lake makes as it loads the packages. Once LeanNative
+    # is there at the right commit, packages that do not load are `check`'s to report, as `failed`.
+    for command in (["lake", "--version"], LOAD.split()):
+        r = subprocess.run(command, cwd=workspace, env=git_env(), capture_output=True, text=True)
+        have = leannative_head(cell["consumer"], root)
+        if r.returncode != 0 and (command != LOAD.split() or have != rev):
+            raise Setup(f"{' '.join(command)}: "
+                        f"{(r.stderr + r.stdout).strip() if cell['public'] else 'failed (output withheld)'}")
     if have != rev:
-        raise Setup(f"Lake resolved LeanNative {have}, not {rev}")
+        raise Setup(f"Lake resolved LeanNative {have or 'nowhere'}, not {rev}")
     return rev
 
 
 def leannative_head(consumer: str, root: Path) -> str:
+    """The commit of the LeanNative the consumer builds with, or "" while there is none."""
     c = CONSUMERS[consumer]
     at = root / c["sibling"] if "sibling" in c else root / c["workspace"] / ".lake" / "packages" / "leannative"
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=at, capture_output=True, text=True, check=True).stdout.strip()
+    # without its own .git, the answer would be the consumer's commit
+    return git("rev-parse", "HEAD", cwd=at).strip() if (at / ".git").exists() else ""
 
 
 def check(consumer: str, work: Path, log: Path, show: bool = True) -> tuple[str, list[dict]]:
-    """Run the consumer's checks in turn, each timed, up to the first that fails."""
-    root = work / consumer
+    """Load the packages, then run the consumer's checks in turn, each timed, up to the first that fails."""
+    c, root = CONSUMERS[consumer], work / consumer
     env = {k: v for k, v in os.environ.items() if k != TOKEN}
     steps, status = [], "passed"
     # the consumer's output is text, never commands to the runner
@@ -210,18 +229,18 @@ def check(consumer: str, work: Path, log: Path, show: bool = True) -> tuple[str,
     if stop:
         print(f"::stop-commands::{stop}", flush=True)
     with log.open("w", encoding="utf-8") as out:
-        for cwd, command in CONSUMERS[consumer]["checks"]:
+        for cwd, command in [(c.get("workspace", "."), LOAD), *c["checks"]]:
             head = f"$ (cd {cwd} && {command})"
             print(head, flush=True)
             out.write(head + "\n")
             start = time.monotonic()
-            p = subprocess.Popen(["bash", "-c", command], cwd=root / cwd, env=env, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
-            for line in p.stdout:
-                out.write(line)
-                if show:
-                    print(line, end="", flush=True)
-            code = p.wait()
+            with subprocess.Popen(["bash", "-c", command], cwd=root / cwd, env=env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace") as p:
+                for line in p.stdout:
+                    out.write(line)
+                    if show:
+                        print(line, end="", flush=True)
+            code = p.returncode
             seconds = round(time.monotonic() - start, 1)
             print(f"exit {code}, {seconds} s", flush=True)
             steps.append({"cwd": cwd, "command": command, "exit": code, "seconds": seconds})
@@ -244,7 +263,8 @@ def run_cell(cell: dict, work: Path, out: Path) -> dict:
     name = f"{cell['consumer']}-{cell['leg']}"
     token = os.environ.pop(TOKEN, "")
     if not cell["sha"]:
-        r = result(cell, "skipped", note=f"not readable without the secret {TOKEN}, which is not set")
+        r = result(cell, "error", note=cell["note"]) if cell["note"] else \
+            result(cell, "skipped", note=f"private, and the secret {TOKEN} is not set")
     else:
         try:
             rev = fetch(cell, work, token)
@@ -255,7 +275,15 @@ def run_cell(cell: dict, work: Path, out: Path) -> dict:
             # a private consumer's sources would show in its build output, and this repository's logs are public
             log = out / f"{name}.log" if cell["public"] else work / f"{name}.log"
             status, steps = check(cell["consumer"], work, log, show=cell["public"])
-            r = result(cell, status, leannative=rev, steps=steps, seconds=round(sum(s["seconds"] for s in steps), 1))
+            command, why = CONSUMERS[cell["consumer"]].get("known", ("", ""))
+            note = ""
+            if command and cell["leg"] == "main":
+                if status == "failed" and steps[-1]["command"] == command:
+                    status, note = "known", why
+                elif status == "passed":
+                    note = "main no longer breaks it: remove its `known` from CONSUMERS"
+            r = result(cell, status, leannative=rev, steps=steps, note=note,
+                       seconds=round(sum(s["seconds"] for s in steps), 1))
     (out / f"{name}.json").write_text(json.dumps(r, indent=1) + "\n")
     return r
 
@@ -275,18 +303,20 @@ def failing(r: dict) -> str:
 
 
 def broken_by_main(results: list[dict]) -> list[dict]:
-    """The main legs that failed where the pin leg passed: what LeanNative's main broke."""
+    """The main legs that failed, `known` or not, where the pin leg passed: what LeanNative's main broke."""
     pins = {r["consumer"]: r["status"] for r in results if r["leg"] == "pin"}
-    return [r for r in results if r["leg"] == "main" and r["status"] == "failed" and pins.get(r["consumer"]) == "passed"]
+    return [r for r in results if r["leg"] == "main" and r["status"] in ("failed", "known")
+            and pins.get(r["consumer"]) == "passed"]
 
 
 def summary(results: list[dict]) -> str:
     rows = ["| consumer | leg | result | consumer SHA | LeanNative SHA | time | |", "|---|---|---|---|---|---|---|"]
     for r in results:
-        note = r["note"].replace("\n", " ").replace("|", "\\|") or (f"`{failing(r)}`" if failing(r) else "")
+        note = ": ".join(x for x in (f"`{failing(r)}`" if failing(r) else "",
+                                     r["note"].replace("\n", " ").replace("|", "\\|")) if x)
         rows.append(f"| {r['consumer']} | {r['leg']} | {r['status']} | {r['sha'][:12] or '-'} | "
                     f"{r['leannative'][:12] or '-'} | {r['seconds']:.0f} s | {note} |")
-    broken = [r["consumer"] for r in broken_by_main(results)]
+    broken = [r["consumer"] + (" (known)" if r["status"] == "known" else "") for r in broken_by_main(results)]
     if broken:
         rows += ["", f"LeanNative's main breaks: {', '.join(broken)}."]
     return "\n".join(["## Downstream", "", *rows, ""])
@@ -301,9 +331,10 @@ def issue_body(r: dict, run_url: str) -> str:
         f"`{CONSUMERS[r['consumer']]['repo']}` passes its headless checks on the nightly's pin leg and fails "
         "them with this repository's main.", "",
         f"- consumer: {r['sha']}", f"- LeanNative main: {r['leannative']}", f"- failed: `{failing(r)}`",
-        f"- latest run: {run_url}", "",
+        *([f"- known: {r['note']}"] if r["note"] else []), f"- latest run: {run_url}", "",
         f"By hand: `python3 -I framework/scripts/downstream.py run {r['consumer']} main --work <an empty folder>`", "",
-        "The nightly rewrites this text while it fails (docs/CI.md, \"Downstream\"). Close it once the main leg passes.", ""])
+        "The nightly rewrites this text while it fails (docs/CI.md, \"Downstream\") and closes it once the main "
+        "leg passes.", ""])
 
 
 def gh(*args: str, stdin: str | None = None) -> str:
@@ -311,20 +342,27 @@ def gh(*args: str, stdin: str | None = None) -> str:
 
 
 def report(results: list[dict], run_url: str, gh=gh) -> None:
-    """One open issue per consumer main broke, found by its exact title and rewritten in place."""
+    """One open issue per consumer main broke, found by its exact title: rewritten in place while main breaks the
+    consumer, closed once main's leg passes, and left alone when the night could not tell."""
+    listed = json.loads(gh("issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"))
+    issues = {i["title"]: str(i["number"]) for i in listed}
     broken = broken_by_main(results)
+    for r in (r for r in results if r["leg"] == "main"):
+        title = issue_title(r["consumer"])
+        number = issues.get(title)
+        if r in broken:
+            body = issue_body(r, run_url)
+            if number:
+                gh("issue", "edit", number, "--body-file", "-", stdin=body)
+            else:
+                number = gh("issue", "create", "--title", title, "--body-file", "-", stdin=body).strip()
+            print(f"{title}: {number}")
+        elif number and r["status"] == "passed":
+            gh("issue", "close", number, "--comment",
+               f"The main leg passes with LeanNative {r['leannative']}: {run_url}")
+            print(f"{title}: {number} closed")
     if not broken:
         print("main broke no consumer")
-        return
-    issues = json.loads(gh("issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"))
-    for r in broken:
-        title, body = issue_title(r["consumer"]), issue_body(r, run_url)
-        number = next((str(i["number"]) for i in issues if i["title"] == title), None)
-        if number:
-            gh("issue", "edit", number, "--body-file", "-", stdin=body)
-        else:
-            number = gh("issue", "create", "--title", title, "--body-file", "-", stdin=body).strip()
-        print(f"{title}: {number}")
 
 
 def main(argv=None) -> int:
@@ -356,14 +394,17 @@ def main(argv=None) -> int:
         else:
             cell, out = plan(a.consumer, (a.leg,), os.environ.get(TOKEN, ""))[0], a.work / "results"
         r = run_cell(cell, a.work.resolve(), out.resolve())
-        line = f"{r['consumer']} {r['leg']}: {r['status']}" + (f" ({r['note']})" if r["note"] else f" in {r['seconds']} s")
-        annotate = {"skipped": "::notice::", "passed": ""}.get(r["status"], "::error::") if os.environ.get("GITHUB_ACTIONS") else ""
-        print(annotate + line.replace("\n", " "))
-        return 0 if r["status"] in ("passed", "skipped") else 1
+        line = f"{r['consumer']} {r['leg']}: {r['status']}"
+        line += (f" in {r['seconds']} s" if r["steps"] else "") + (f" ({r['note']})" if r["note"] else "")
+        if os.environ.get("GITHUB_ACTIONS") and (r["status"] != "passed" or r["note"]):
+            level = {"skipped": "notice", "passed": "notice", "known": "warning"}.get(r["status"], "error")
+            line = f"::{level}::{line}"
+        print(line.replace("\n", " "))
+        return 0 if r["status"] in GREEN else 1
     results = load(json.loads(a.plan), a.results)
     if a.command == "summary":
         print(summary(results))
-        return 0 if all(r["status"] in ("passed", "skipped") for r in results) else 1
+        return 0 if all(r["status"] in GREEN for r in results) else 1
     report(results, a.run_url)
     return 0
 
