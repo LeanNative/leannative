@@ -22,7 +22,7 @@ compiler.linux.sha256 = 9eae553663185a5c084ed6011e8f15a722fd3189cc7486e9c0f6c13c
 
 # lean-silicon, the ARM64 backend: a binary built from this commit.
 lean-silicon.repo = leanplusplus/lean-silicon
-lean-silicon.commit = 913f0b873d60852fd76ee32030b592a2666fa418
+lean-silicon.commit = b72b6e233e97dbbbad839051223b817c67ce6888
 lean-silicon.sha256 = pending
 
 # The runtime libraries for each Apple target.
