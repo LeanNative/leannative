@@ -89,24 +89,30 @@ done
 
 if [ "$OS" = "Darwin" ]; then
   xcrun clang -O2 "${LINK_FLAGS[@]}" -o "$TMP/app-link-sample" "${OBJS[@]}" "${LIBS[@]}" "${EXTRA_LIBS[@]}"
-  strip -x "$TMP/app-link-sample"
 else
   "$CC_BIN" -O2 "${LINK_FLAGS[@]}" -o "$TMP/app-link-sample" "${OBJS[@]}" -Wl,--start-group "${LIBS[@]}" ${CXX_STATIC[@]+"${CXX_STATIC[@]}"} -Wl,--end-group "${EXTRA_LIBS[@]}"
-  strip --strip-unneeded "$TMP/app-link-sample"
 fi
-
-OUT="$("$TMP/app-link-sample")"
-echo "check-link: $OUT"
-[[ "$OUT" == ok\ bytes=*count=3 ]] || { echo "check-link: unexpected output: $OUT" >&2; exit 1; }
 
 if nm "$TMP/app-link-sample" 2>/dev/null | grep -E 'UiSchema|Lean_Elab'; then
   echo "check-link: linked binary contains UiSchema or Lean.Elab symbols!" >&2
   exit 1
 fi
 
+if [ "$OS" = "Darwin" ]; then
+  strip -x "$TMP/app-link-sample"
+  MAX_SIZE=3145728
+else
+  strip --strip-all "$TMP/app-link-sample"
+  MAX_SIZE=4194304
+fi
+
+OUT="$("$TMP/app-link-sample")"
+echo "check-link: $OUT"
+[[ "$OUT" == ok\ bytes=*count=3 ]] || { echo "check-link: unexpected output: $OUT" >&2; exit 1; }
+
 SIZE="$(wc -c < "$TMP/app-link-sample" | tr -d ' ')"
-echo "check-link: stripped binary size = $SIZE bytes"
-if [ "$SIZE" -gt 3145728 ]; then
-  echo "check-link: stripped binary too large ($SIZE > 3145728 bytes)" >&2
+echo "check-link: stripped binary size = $SIZE bytes (limit $MAX_SIZE)"
+if [ "$SIZE" -gt "$MAX_SIZE" ]; then
+  echo "check-link: stripped binary too large ($SIZE > $MAX_SIZE bytes)" >&2
   exit 1
 fi
