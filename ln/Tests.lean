@@ -3,6 +3,7 @@ module
 public import LN.Test
 import Tests.Archive
 import Tests.Doctor
+import Tests.ExampleViews
 public import Tests.Framework
 import Tests.Lock
 import Tests.Runtime
@@ -12,6 +13,6 @@ import Tests.UI
 
 namespace Tests
 
-public def cases : List LN.Test.Case := framework ++ lock ++ doctor ++ archive ++ runtime ++ ui
+public def cases : List LN.Test.Case := framework ++ lock ++ doctor ++ archive ++ runtime ++ ui ++ exampleViews
 
 end Tests
