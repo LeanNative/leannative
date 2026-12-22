@@ -1,7 +1,7 @@
 module
 
 public import LN.Test
-import LN.Tool.Archive
+public import LN.Tool.Archive
 
 namespace Tests
 
@@ -29,11 +29,11 @@ def member (name : String) (long : Bool) (contents : ByteArray) : ByteArray :=
 
 def library (members : List ByteArray) : ByteArray := members.foldl (· ++ ·) "!<arch>\n".toUTF8
 
-def macos : Build := ⟨1, version 15 0⟩
+public def macos : Build := ⟨1, version 15 0⟩
 def ios : Build := ⟨2, version 17 0⟩
 
 /-- An archive whose objects are for `build`, with every shape of member a release has. -/
-def sample (arch : Arch) (build : Build) (long : List Bool) : ByteArray :=
+public def sample (arch : Arch) (build : Build) (long : List Bool) : ByteArray :=
   library <| member "__.SYMDEF SORTED" true (words [7, 0x32]) ::
     member "asm.o" false (object arch.cpu none) ::
     long.zipIdx.map fun (l, i) => member s!"m{i}.o" l (object arch.cpu (some build))
@@ -66,7 +66,14 @@ public def archive : List Case := [
     refusesArchive (library [member "old.o" true
       (words [0xfeedfacf, Arch.arm64.cpu, 0, 1, 1, 16, 0, 0, 0x24, 16, 0, 0])]) "LC_VERSION_MIN"
     refusesArchive (library [member "bad.o" true
-      (words [0xfeedfacf, Arch.arm64.cpu, 0, 1, 1, 16, 0, 0, 0x2, 4000, 0, 0])]) "a load command of 4000 bytes",
+      (words [0xfeedfacf, Arch.arm64.cpu, 0, 1, 1, 16, 0, 0, 0x2, 4000, 0, 0])]) "a load command of 4000 bytes"
+    let one (commands : List UInt32) := library [member "bad.o" true (words ([0xfeedfacf, Arch.arm64.cpu, 0, 1, 1, 16, 0, 0] ++ commands))]
+    refusesArchive (one [0x2, 4, 0, 0]) "a load command of 4 bytes"
+    refusesArchive (one [0x32, 16, 1, 0]) "an LC_BUILD_VERSION of 16 bytes"
+    refusesArchive (one [0x2]) "its load commands run past its end"
+    refusesArchive (library [member "short.o" true (words [0xfeedfacf, Arch.arm64.cpu])]) "short.o is not a 64-bit"
+    refusesArchive ("!<arch>\n".toUTF8 ++ (pad 16 "#1/99" ++ pad 32 "0" ++ pad 10 "4" ++ "`\nabcd").toUTF8)
+      "a name longer than itself",
 ]
 
 end Tests

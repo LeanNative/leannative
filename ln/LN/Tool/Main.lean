@@ -47,22 +47,7 @@ def doctor (a : DoctorArgs) : IO UInt32 := do
     if a.json then IO.println (doctorJson findings) else IO.print (report findings)
     return exitCode findings
 
-structure MakeArgs where
-  arm64 : Option String := none
-  x86_64 : Option String := none
-  out : Option String := none
-
-def parseMake : List String → MakeArgs → Except String MakeArgs
-  | [], a =>
-    if a.out.isNone then .error "runtime make needs --out"
-    else if a.arm64.isNone && a.x86_64.isNone then .error "runtime make needs --arm64 or --x86_64"
-    else .ok a
-  | "--arm64" :: v :: rest, a => parseMake rest { a with arm64 := some v }
-  | "--x86_64" :: v :: rest, a => parseMake rest { a with x86_64 := some v }
-  | "--out" :: v :: rest, a => parseMake rest { a with out := some v }
-  | other :: _, _ => .error s!"unknown argument, or one without its value: {repr other}"
-
-def runtimeMake (a : MakeArgs) : IO UInt32 := do
+def runtimeMake (a : Runtime.MakeArgs) : IO UInt32 := do
   try
     let from_ : Archive.Arch → Option System.FilePath
       | .arm64 => a.arm64.map .mk | .x86_64 => a.x86_64.map .mk
@@ -73,14 +58,14 @@ def runtimeMake (a : MakeArgs) : IO UInt32 := do
   catch e => IO.eprintln s!"lntool: {e}"; return 4
 
 def runtimeCheck (dir : String) : IO UInt32 := do
-  let some root ← findRoot | IO.eprintln "lntool: there is no ln.lock here or in a directory above"; return 4
-  match Lock.parse (← IO.FS.readFile (root / "ln.lock")) with
-  | .error e => IO.eprintln s!"lntool: ln.lock: {e}"; return 4
-  | .ok lock =>
-    let sha ← try Runtime.verify dir catch e => IO.eprintln s!"lntool: {dir}: {e}"; return 1
-    if lock.runtimeSha256 == .pinned sha then IO.println s!"ok: runtime {lock.runtimeVersion}, {sha}"; return 0
-    IO.eprintln s!"lntool: {dir} is {sha}, but ln.lock pins {lock.runtimeSha256.render}"
-    return 1
+  try
+    let some root ← findRoot | throw (IO.userError "there is no ln.lock here or in a directory above")
+    let lock ← IO.ofExcept ((Lock.parse (← IO.FS.readFile (root / "ln.lock"))).mapError (s!"ln.lock: {·}"))
+    match ← Runtime.check dir lock.runtimeSha256 with
+    | [] => IO.println s!"ok: runtime {lock.runtimeVersion}, {lock.runtimeSha256.render}"; return 0
+    | wrong => for w in wrong do IO.eprintln s!"lntool: {dir}: {w}"
+               return 1
+  catch e => IO.eprintln s!"lntool: {e}"; return 4
 
 public def main (args : List String) : IO UInt32 := do
   let wrong (command e : String) : IO UInt32 := do
@@ -93,7 +78,7 @@ public def main (args : List String) : IO UInt32 := do
     | .ok a => doctor a
     | .error e => wrong "doctor" e
   | "runtime" :: "make" :: rest =>
-    match parseMake rest {} with
+    match Runtime.parseMake rest {} with
     | .ok a => runtimeMake a
     | .error e => wrong "runtime" e
   | ["runtime", "check", dir] => runtimeCheck dir

@@ -69,7 +69,8 @@ lake exe lntool runtime check <directory>
 
 It changes one thing in each object, the platform its `LC_BUILD_VERSION` names; Lean does not support this. The
 targets are `ios-arm64`, `iossim-arm64`, `catalyst-arm64`, `catalyst-x86_64`, `macos-arm64` and `macos-x86_64`.
-The same release always gives the same bytes, and `runtime.sha256` in `ln.lock` is the sha256 of the bundle's
+`make` refuses two toolchains that are not of one release. The same release always gives the same bytes, and
+`runtime.sha256` in `ln.lock` is the sha256 of the bundle's
 `manifest.txt`, which `check` compares.
 
 To move to another compiler release, change `lean-toolchain`, and `compiler.githash` and the checksums in

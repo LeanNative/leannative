@@ -32,7 +32,7 @@ def version (major minor : UInt32) : UInt32 := (major <<< 16) ||| (minor <<< 8)
 
 structure Counts where
   objects : Nat := 0
-  /-- Objects without a platform, which `ld` takes for any: assembly sources give them. -/
+  /-- Objects without a platform, as assembly sources can give: `ld` links them for any, with a warning. -/
   unlabelled : Nat := 0
   deriving BEq, Repr
 
