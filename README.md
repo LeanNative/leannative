@@ -396,6 +396,7 @@ Makefile                    check: the framework's checks
 docs/JOURNEYS.md            visible-English VoiceOver selectors, hybrid English DSL, SPEC.md, and journey-qa
 docs/ISSUES.md              issues moved from posix4e/elmlean
 docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-only frameworks, ML), and their tests
+docs/RUNTIME.md             runtime limitations of the toolchain framework/ pins (Lean 4.35 TCP close race)
 .github/workflows/
   ios-app.yml               the reusable CI workflow for an app
   ios-release.yml           the reusable release workflow for an app (TestFlight, GitHub release)
