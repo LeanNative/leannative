@@ -1,5 +1,6 @@
 module
 
+public import LN.Core.RtProofs
 public import LN.Core.Sat
 public import LN.Core.Wire
 public import LN.LockFile

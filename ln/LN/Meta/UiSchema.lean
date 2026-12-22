@@ -335,6 +335,14 @@ private def capital (k : KindDecl) (suffix : String) : Name := .mkSimple (k.str.
     if k.slots.isEmpty then return #[← `(matchAltExpr| | $(← dot k.name.getId), _, s => nomatch s)]
     k.slots.mapM fun f => do
       `(matchAltExpr| | $(← dot k.name.getId), _, $(← dot f.name.getId) => inferInstance)
+  let unitInst ← kinds.flatMapM fun k => do
+    if k.slots.isEmpty then return #[← `(matchAltExpr| | $(← dot k.name.getId), _, s => nomatch s)]
+    k.slots.mapM fun f => do
+      let .handler _ _ t := f.role | throwUnsupportedSyntax
+      let rhs ← match t with
+        | none => `(some ⟨rfl⟩)
+        | some _ => `(none)
+      `(matchAltExpr| | $(← dot k.name.getId), _, $(← dot f.name.getId) => $rhs)
   -- one closed function for each choice of Booleans; past three slots, one that holds a list of them
   let freezes ← byKind fun k => do
     let slots := k.slots.map (·.name.getId)
@@ -359,7 +367,9 @@ private def capital (k : KindDecl) (suffix : String) : Name := .mkSimple (k.str.
     payloadCodec := (fun $payloadInst:matchAlt* :
       (k : $kindT) → (p : $(sub `Props) k) → (s : $(sub `Slot) k) → LN.Codec ($(sub `Payload) k p s))
     freeze := (fun $freezes:matchAlt* :
-      (k : $kindT) → (f : $(sub `Slot) k → Bool) → { g : $(sub `Slot) k → Bool // g = f }))
+      (k : $kindT) → (f : $(sub `Slot) k → Bool) → { g : $(sub `Slot) k → Bool // g = f })
+    isUnit := (fun $unitInst:matchAlt* :
+      (k : $kindT) → (p : $(sub `Props) k) → (s : $(sub `Slot) k) → Option (LN.IsUnit ($(sub `Payload) k p s))))
   -- what an app calls. A binder may be called `msg`; nobody can then write `(msg := …)`
   let msg ← if kinds.any (·.fields.any (·.name.getId == `msg)) then `(msg) else pure ⟨mkIdent `msg⟩
   let msg : Ident := ⟨msg⟩

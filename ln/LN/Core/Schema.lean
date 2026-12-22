@@ -79,6 +79,11 @@ def frozen {α : Type} [DecidableEq α] (l : List α) (h : ∀ s, s ∈ l) (f : 
   let bs := l.map f
   ⟨pick l bs, funext fun s => pick_map f (h s)⟩
 
+/-- Witness in `Type` that a slot's payload is `Unit`, so a kept frame can store the resulting message directly
+instead of keeping a handler closure alive. -/
+structure IsUnit (α : Type) : Type where
+  eq : α = Unit
+
 /-- What a schema's data must have for its trees to be compared, sent and read. `ui_schema` derives all of it. -/
 class Schema.Data (σ : Schema) where
   kindEq : DecidableEq σ.Kind
@@ -92,6 +97,9 @@ class Schema.Data (σ : Schema) where
   hold nothing at all. -/
   freeze : ∀ k (f : σ.Slot k → Bool), { g : σ.Slot k → Bool // g = f } :=
     fun k f => frozen (σ.slots k) (σ.slots_complete k) f
+  /-- Witness that a slot's payload is `Unit`, when it is. `ui_schema` fills this for every `act` / `act?` without a
+  payload type. -/
+  isUnit : ∀ k p s, Option (IsUnit (σ.Payload k p s)) := fun _ _ _ => none
 
 attribute [instance_reducible, instance] Schema.Data.kindEq Schema.Data.decorEq Schema.Data.propsEq Schema.Data.slotEq
   Schema.Data.decorCodec Schema.Data.propsCodec Schema.Data.payloadCodec
