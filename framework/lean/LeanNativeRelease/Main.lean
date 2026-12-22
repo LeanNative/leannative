@@ -5,7 +5,7 @@ import LeanNativeRelease.Asc
 
     leannative-release policy <notes file> [tag]          a stable tag and What to Test that fits
     leannative-release append-notes <notes file> <line>   a last paragraph for What to Test, checked again
-    leannative-release verify-app <app> [--distribution]  identity, signature, iCloud, processors, no undeclared Swift
+    leannative-release verify-app <app> [--distribution]  identity, signature, iCloud, processors, no undeclared Swift, lean-bincheck when .secret.json is present
     leannative-release verify-ipa <ipa>                   the exported package's app, its SHA-256 recorded
     leannative-release verify-pkg <pkg>                   the same for a Mac's installer package
     leannative-release jwt                                an App Store Connect token, for a person's own calls
@@ -13,7 +13,9 @@ import LeanNativeRelease.Asc
 
 The app's identity and the App Store Connect key come from the environment: APP_BUNDLE_ID, APP_TEAM_ID,
 APP_ICLOUD_CONTAINER (when the app has iCloud), TESTFLIGHT_MARKETING_VERSION and TESTFLIGHT_BUILD_NUMBER,
-ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH; the steps' own variables are in `LeanNativeRelease.Asc`. The
+ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_PATH; optional LEAN_BINCHECK and LEAN_BINCHECK_MANIFEST configure
+`lean-bincheck` auditing when `.secret.json` manifest(s) are present; the steps' own variables are in
+`LeanNativeRelease.Asc`. The
 release workflow (.github/workflows/ios-release.yml) builds it from the app's LeanNative package:
 `lake build leannative/leannative-release` in the app's directory. -/
 

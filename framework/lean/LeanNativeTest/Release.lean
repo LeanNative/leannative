@@ -153,7 +153,8 @@ def entitlementsPlist (team bundle : String) (debuggable : Bool) (extra : String
 /-- A signed `Probe.app` under `dir`: an arm64 executable, Info.plist, and the given entitlements. With
 `swift`, the executable links the system's Swift library; `declared` are its Info.plist's `LNSwiftSources`. -/
 def probeApp (dir : System.FilePath) (team : String) (debuggable : Bool) (swift : Bool := false)
-    (declared : List String := []) (aps : Option String := none) (modes : List String := []) : IO System.FilePath := do
+    (declared : List String := []) (aps : Option String := none) (modes : List String := [])
+    (manifests : List (String × String) := []) : IO System.FilePath := do
   let app := dir / "Payload" / "Probe.app"
   if ← app.pathExists then IO.FS.removeDirAll app
   IO.FS.createDirAll app
@@ -170,6 +171,10 @@ def probeApp (dir : System.FilePath) (team : String) (debuggable : Bool) (swift 
     s!"\n<key>UIBackgroundModes</key><array>{"".intercalate (modes.map (s!"<string>{·}</string>"))}</array>"
   let push := (aps.map (s!"\n<key>aps-environment</key><string>{·}</string>")).getD ""
   IO.FS.writeFile (app / "Info.plist") (infoPlist "com.example.probe" "1.2.3" "42" (sources ++ background))
+  for (rel, content) in manifests do
+    let dst := app / rel
+    if let some parent := dst.parent then IO.FS.createDirAll parent
+    IO.FS.writeFile dst content
   IO.FS.writeFile (dir / "ent.plist") (entitlementsPlist team "com.example.probe" debuggable push)
   discard <| run "codesign" #["--force", "-s", "-", "--entitlements", (dir / "ent.plist").toString, app.toString]
   return app
@@ -288,6 +293,165 @@ def macChecks (dir : System.FilePath) : IO Unit := do
   refuses "verify-app: a Mac app for one processor" (← macApp dir (archs := ["arm64"])) "both kinds of Mac"
   refuses "verify-app: a Mac app whose plug-in is for one processor" (← macApp dir (plugInArchs := ["arm64"])) "both kinds of Mac"
   refuses "verify-app: a Mac app without a category" (← macApp dir (category := false)) "LSApplicationCategoryType"
+
+/-- `lean-bincheck` integration in `leannative-release verify-app` / `verify-ipa` and universal-binary thinning. -/
+def bincheckChecks (dir : System.FilePath) : IO Unit := do
+  let tool := (← IO.appDir) / "leannative-release"
+  let baseEnv : Array (String × Option String) := #[
+    ("APP_BUNDLE_ID", "com.example.probe"),
+    ("APP_TEAM_ID", "TEAM123456"),
+    ("TESTFLIGHT_MARKETING_VERSION", "1.2.3"),
+    ("TESTFLIGHT_BUILD_NUMBER", "42"),
+    ("APP_ICLOUD_CONTAINER", "iCloud.com.example.probe"),
+    ("LEAN_BINCHECK", none),
+    ("LEAN_BINCHECK_MANIFEST", none)]
+  let writeStub (path : System.FilePath) (body : String) : IO System.FilePath := do
+    IO.FS.writeFile path s!"#!/bin/sh\n{body}\n"
+    discard <| run "chmod" #["+x", path.toString]
+    return path
+  let argsLog := dir / "bincheck.args"
+  let okStub ← writeStub (dir / "bincheck-ok.sh")
+    s!"printf '%s\\n' \"$*\" >> '{argsLog}'\necho 'overall: PASSED'\nexit 0"
+  let failStub ← writeStub (dir / "bincheck-fail.sh")
+    "echo 'secret-dependent branch' >&2\nexit 1"
+  -- 1. No `.secret.json` manifest: logs skip note and passes.
+  let plainApp ← probeApp dir "TEAM123456" false
+  let out ← run tool.toString #["verify-app", plainApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("PATH", "/usr/bin:/bin"))
+  check "bincheck: bundle with no .secret.json passes and notes skip"
+    (out.exitCode == 0 && out.stdout.contains "no .secret.json manifests found")
+    (trim (out.stdout ++ out.stderr))
+  -- 2. Optional LEAN_BINCHECK_MANIFEST: missing fails, existing invokes stub.
+  let missingManifest := dir / "does-not-exist.secret.json"
+  let out ← run tool.toString #["verify-app", plainApp.toString, "--distribution"] (check := false)
+    (env := baseEnv ++ #[("LEAN_BINCHECK", some okStub.toString), ("LEAN_BINCHECK_MANIFEST", some missingManifest.toString)])
+  check "bincheck: missing LEAN_BINCHECK_MANIFEST fails"
+    (out.exitCode == 1 && out.stderr.contains "missing manifest")
+    (trim out.stderr)
+  let extManifest := dir / "ext.secret.json"
+  IO.FS.writeFile extManifest "{\"symbols\":[]}\n"
+  if ← argsLog.pathExists then IO.FS.removeFile argsLog
+  let out ← run tool.toString #["verify-app", plainApp.toString, "--distribution"] (check := false)
+    (env := baseEnv ++ #[("LEAN_BINCHECK", some okStub.toString), ("LEAN_BINCHECK_MANIFEST", some extManifest.toString)])
+  let logged ← if ← argsLog.pathExists then IO.FS.readFile argsLog else pure ""
+  check "bincheck: LEAN_BINCHECK_MANIFEST invokes stub and passes"
+    (out.exitCode == 0 && logged.contains s!"audit --manifest {extManifest} --binary {plainApp / "Probe"} --isa arm64")
+    s!"{trim (out.stdout ++ out.stderr)}\nargs={logged}"
+  -- 3. Bundle with `.secret.json` invokes LEAN_BINCHECK stub and passes on exit 0.
+  let secretJson := "{\"symbols\":[{\"symbol\":\"_main\"}]}\n"
+  let secretApp ← probeApp dir "TEAM123456" false (manifests := [("Probe.secret.json", secretJson)])
+  let discovered ← findSecretManifests secretApp
+  check "bincheck: findSecretManifests discovers bundle manifest"
+    (discovered == [secretApp / "Probe.secret.json"])
+    s!"{discovered}"
+  if ← argsLog.pathExists then IO.FS.removeFile argsLog
+  let out ← run tool.toString #["verify-app", secretApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("LEAN_BINCHECK", okStub.toString))
+  let logged ← if ← argsLog.pathExists then IO.FS.readFile argsLog else pure ""
+  check "bincheck: bundle with .secret.json invokes LEAN_BINCHECK and passes on exit 0"
+    (out.exitCode == 0 && out.stdout.contains "verified 1 manifest(s)" &&
+      logged.contains s!"audit --manifest {secretApp / "Probe.secret.json"} --binary {secretApp / "Probe"} --isa arm64")
+    s!"{trim (out.stdout ++ out.stderr)}\nargs={logged}"
+  -- 4. Bundle with `.secret.json` fails on non-zero exit.
+  let out ← run tool.toString #["verify-app", secretApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("LEAN_BINCHECK", failStub.toString))
+  check "bincheck: bundle with .secret.json fails on non-zero exit"
+    (out.exitCode == 1 && out.stderr.contains "lean-bincheck failed" && out.stderr.contains "secret-dependent branch")
+    (trim out.stderr)
+  -- 5. Bundle with `.secret.json` fails when LEAN_BINCHECK points to missing binary.
+  let out ← run tool.toString #["verify-app", secretApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("LEAN_BINCHECK", (dir / "missing-bincheck").toString))
+  check "bincheck: fails clearly when LEAN_BINCHECK is missing"
+    (out.exitCode == 1 && out.stderr.contains "LEAN_BINCHECK" && out.stderr.contains "missing or not executable")
+    (trim out.stderr)
+  -- 6. Bundle with `.secret.json` fails when LEAN_BINCHECK is unset and none in toolchain or PATH.
+  let out ← run tool.toString #["verify-app", secretApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("PATH", "/usr/bin:/bin"))
+  check "bincheck: fails clearly when lean-bincheck is not found"
+    (out.exitCode == 1 && out.stderr.contains "lean-bincheck was not found")
+    (trim out.stderr)
+  -- 7. Bundle with `.secret.json` finds `lean-bincheck` on PATH when LEAN_BINCHECK is unset.
+  let pathBin := dir / "pathbin"
+  IO.FS.createDirAll pathBin
+  discard <| writeStub (pathBin / "lean-bincheck") "exit 0"
+  let out ← run tool.toString #["verify-app", secretApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("PATH", s!"{pathBin}:/usr/bin:/bin"))
+  check "bincheck: finds lean-bincheck on PATH when LEAN_BINCHECK is unset"
+    (out.exitCode == 0 && out.stdout.contains "verified 1 manifest(s)")
+    (trim (out.stdout ++ out.stderr))
+  -- 8. verify-ipa invokes bincheck on the extracted `.app` and only stamps SHA-256 on success.
+  let ipa := dir / "Probe.secret.ipa"
+  let stamp := ipa.toString ++ ".verified.sha256"
+  discard <| run "ditto" #["-c", "-k", "--keepParent", (dir / "Payload").toString, ipa.toString]
+  let out ← run tool.toString #["verify-ipa", ipa.toString] (check := false)
+    (env := baseEnv.push ("LEAN_BINCHECK", failStub.toString))
+  check "bincheck: verify-ipa fails on non-zero exit without stamping SHA-256"
+    (out.exitCode == 1 && out.stderr.contains "lean-bincheck failed" && !(← System.FilePath.mk stamp |>.pathExists))
+    (trim out.stderr)
+  let out ← run tool.toString #["verify-ipa", ipa.toString] (check := false)
+    (env := baseEnv.push ("LEAN_BINCHECK", okStub.toString))
+  check "bincheck: verify-ipa passes on exit 0 and records SHA-256"
+    (out.exitCode == 0 && (← System.FilePath.mk stamp |>.pathExists))
+    (trim (out.stdout ++ out.stderr))
+  -- 9. Universal Mac Catalyst binary is thinned per architecture before invoking lean-bincheck.
+  let mac ← macApp dir
+  let macManifest := mac / "Contents" / "Resources" / "Probe.secret.json"
+  IO.FS.createDirAll (mac / "Contents" / "Resources")
+  IO.FS.writeFile macManifest secretJson
+  let macFound ← findSecretManifests mac
+  check "bincheck: finds nested manifest in Mac Catalyst Contents/Resources"
+    (macFound == [macManifest])
+    s!"{macFound}"
+  if ← argsLog.pathExists then IO.FS.removeFile argsLog
+  runBincheck okStub (mac / "Contents" / "MacOS" / "Probe") ["arm64", "x86_64"] [macManifest]
+  let logged ← IO.FS.readFile argsLog
+  check "bincheck: universal binary is thinned and audited for arm64 and x86_64"
+    (logged.contains "--isa arm64" && logged.contains "--isa x86_64" &&
+      logged.contains "Probe.arm64" && logged.contains "Probe.x86_64")
+    logged
+  -- 10. Universal binary failure cleans up thinned slice temp directory.
+  let sliceCapture := dir / "slice.path"
+  let captureFailStub ← writeStub (dir / "bincheck-capfail.sh")
+    s!"while [ $# -gt 0 ]; do if [ \"$1\" = \"--binary\" ]; then printf '%s' \"$2\" > '{sliceCapture}'; fi; shift; done\nexit 1"
+  check "bincheck: universal binary failure reports error"
+    (← failsWith (runBincheck captureFailStub (mac / "Contents" / "MacOS" / "Probe") ["arm64", "x86_64"] [macManifest]) "lean-bincheck failed")
+  let recordedSlice := trim (← IO.FS.readFile sliceCapture)
+  check "bincheck: thinned slice temp file removed even on failure"
+    (!recordedSlice.isEmpty && !(← System.FilePath.mk recordedSlice |>.pathExists))
+    recordedSlice
+  -- 11. Toolchain `<lean --print-prefix>/bin/lean-bincheck` lookup works when not on PATH.
+  let leanOnlyBin := dir / "lean-only-bin"
+  let tcPrefix := dir / "fake-tc"
+  IO.FS.createDirAll leanOnlyBin
+  IO.FS.createDirAll (tcPrefix / "bin")
+  discard <| writeStub (leanOnlyBin / "lean") s!"printf '%s\\n' '{tcPrefix}'"
+  discard <| writeStub (tcPrefix / "bin" / "lean-bincheck") "echo 'toolchain-ok'\nexit 0"
+  let out ← run tool.toString #["verify-app", secretApp.toString, "--distribution"] (check := false)
+    (env := baseEnv.push ("PATH", s!"{leanOnlyBin}:/usr/bin:/bin"))
+  check "bincheck: finds lean-bincheck in <lean --print-prefix>/bin"
+    (out.exitCode == 0 && out.stdout.contains "verified 1 manifest(s)")
+    (trim (out.stdout ++ out.stderr))
+  -- 12. LEAN_BINCHECK_MANIFEST pointing to a directory fails clearly.
+  let out ← run tool.toString #["verify-app", plainApp.toString, "--distribution"] (check := false)
+    (env := baseEnv ++ #[("LEAN_BINCHECK", some okStub.toString), ("LEAN_BINCHECK_MANIFEST", some dir.toString)])
+  check "bincheck: directory LEAN_BINCHECK_MANIFEST fails"
+    (out.exitCode == 1 && out.stderr.contains "not a file")
+    (trim out.stderr)
+  -- 13. findSecretManifests ignores symlinks (no escape, no loop) and sorts deterministically.
+  let outsideDir := dir / "outside-secrets"
+  IO.FS.createDirAll outsideDir
+  IO.FS.writeFile (outsideDir / "escaped.secret.json") secretJson
+  let symApp := dir / "Sym.app"
+  IO.FS.createDirAll (symApp / "Sub")
+  IO.FS.writeFile (symApp / "z.secret.json") secretJson
+  IO.FS.writeFile (symApp / "Sub" / "a.secret.json") secretJson
+  discard <| run "ln" #["-s", outsideDir.toString, (symApp / "EscapeDir").toString]
+  discard <| run "ln" #["-s", (outsideDir / "escaped.secret.json").toString, (symApp / "link.secret.json").toString]
+  discard <| run "ln" #["-s", "..", (symApp / "Sub" / "Loop").toString]
+  let symFound ← findSecretManifests symApp
+  check "bincheck: findSecretManifests ignores symlinks and returns sorted order"
+    (symFound == [symApp / "Sub" / "a.secret.json", symApp / "z.secret.json"])
+    s!"{symFound}"
 
 /-! ## App Store Connect against the fake -/
 
@@ -563,6 +727,7 @@ def main (args : List String) : IO UInt32 := do
     ascChecks dir python script
     bundleChecks dir
     macChecks dir
+    bincheckChecks dir
   catch e => check "no step throws" false (toString e)
   IO.FS.removeDirAll dir
   let (passed, failed) ← checks.get
