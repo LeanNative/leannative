@@ -535,9 +535,10 @@ partial def requestHead (c : TCP.Socket.Client) (head : ByteArray := .empty) : A
   | none => return head
 
 open Std Async Net in
-/-- A local HTTP server for the selftest, on a free port of 127.0.0.1 (the simulator shares the Mac's ports):
-one connection at a time, `respond` writing the answer to the request's path, a failure being that
-connection's alone. Answers its port and what stops it. -/
+/-- A local HTTP server for the selftest and the letter, on a free port of 127.0.0.1 (the simulator shares the Mac's ports):
+`respond` writes the answer to the request's path, a failure being that connection's alone. Each connection is
+answered beside the others: a browser may open one ahead of need (`preconnect`) and ask nothing on it for seconds,
+and the requests on the others must not wait for it. Answers its port and what stops it. -/
 def localHttp (respond : String → TCP.Socket.Client → Async Unit) : IO (UInt16 × IO Unit) := do
   let addr (port : UInt16) : SocketAddress := .v4 ⟨IPv4Addr.ofParts 127 0 0 1, port⟩
   let server ← TCP.Socket.Server.mk
@@ -554,7 +555,7 @@ def localHttp (respond : String → TCP.Socket.Client → Async Unit) : IO (UInt
     | left + 1 => do
       let c ← server.accept
       if ← stopped.get then return
-      try answerOne c catch _ => pure ()
+      background (try answerOne c catch _ => pure ())
       serve left
   -- a thread of its own: it waits in `accept` between requests
   discard <| IO.asTask (prio := .dedicated) (serve 64).block
