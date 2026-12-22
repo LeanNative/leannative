@@ -255,8 +255,17 @@
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(LNElement(self.app, @"greeting")) isEqualToString:@"Hello, j"]; }),
                   @"J typed in the field: %@", LNText(LNElement(self.app, @"greeting")));
     XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 5"]; }), @"J counted while the field was typed in: %@", LNText(count));
-    // shift is neither command nor control: ! is text too
-    LNPressKey(self.app, @"!", 0);
+    // shift is neither command nor control: ! is text too. The on-screen keyboard goes away as this key is pressed, and
+    // on a CI simulator the key was twice nobody's: neither typed nor counted. So it is pressed again while nothing has
+    // changed; one that is typed or counted is pressed once, and one that never arrives still fails here
+    BOOL (^untouched)(void) = ^BOOL{
+        return [LNText(LNElement(self.app, @"greeting")) isEqualToString:@"Hello, j"] && [LNText(count) isEqualToString:@"Count: 5"];
+    };
+    for (int press = 0; press < 3 && untouched(); press++) {
+        if (press > 0) NSLog(@"several keys: ! pressed again (%d), neither typed nor counted", press);
+        LNPressKey(self.app, @"!", 0);
+        LNPoll(5, 0.1, ^BOOL{ return !untouched(); });
+    }
     XCTAssertTrue(LNPoll(5, 0.1, ^BOOL{ return [LNText(LNElement(self.app, @"greeting")) isEqualToString:@"Hello, j!"]; }),
                   @"! typed in the field: %@", LNText(LNElement(self.app, @"greeting")));
     XCTAssertFalse(LNPoll(1, 0.1, ^BOOL{ return ![LNText(count) isEqualToString:@"Count: 5"]; }), @"! counted while the field was typed in: %@", LNText(count));
