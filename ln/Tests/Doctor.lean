@@ -39,6 +39,7 @@ def goodMac : Facts where
   lakeVersion := .found "Lake version 5"
   elanVersion := .found "elan 4"
   silicon := some { path := "bin/lean-silicon", sha256 := .found (hash '4' 64) }
+  bincheck := .found "/toolchains/lean/bin/lean-bincheck"
   apple := some goodApple
 
 def goodLinux : Facts :=
@@ -103,6 +104,12 @@ public def doctor : List Case := [
     expects "no such file" {} pinnedLock (set (.missing "gone")) [("lean-silicon", .fail)] 1
     expects "nothing to compare" {} { pinnedLock with siliconSha256 := .pending } goodMac
       [("pin.lean-silicon", .warn), ("lean-silicon", .warn)] 0,
+
+  test "doctor.lean-bincheck" do
+    expects "missing" {} pinnedLock { goodMac with bincheck := .missing "not installed" }
+      [("lean-bincheck", .warn)] 0
+    expects "broken" {} pinnedLock { goodMac with bincheck := .broken "prefix failed" }
+      [("lean-bincheck", .unknown)] 4,
 
   test "doctor.unanswered-question" do
     let facts := { goodMac with leanGithash := .broken "`lean --githash` exited 1", lakeVersion := .missing "no lake" }

@@ -69,6 +69,19 @@ def collectSilicon : IO (Option Silicon) := do
   let sum ← ask "shasum" ["-a", "256", path]
   return some { path, sha256 := sum.map fun s => (s.splitOn " ").headD "" }
 
+def collectBincheck (root : FilePath) : IO (Probe String) := do
+  match ← ask "lean" ["--print-prefix"] (cwd := some root) with
+  | .found pfx =>
+    let bin := (FilePath.mk pfx) / "bin" / "lean-bincheck"
+    if !(← bin.pathExists) then
+      return .missing s!"lean-bincheck is not installed in {pfx}/bin (included in leanplusplus/lean4)"
+    match ← ask "test" ["-x", bin.toString] .missing with
+    | .found _ => return .found bin.toString
+    | .missing _ => return .missing s!"{bin} is not executable"
+    | .broken why => return .broken why
+  | .missing why => return .missing why
+  | .broken why => return .broken why
+
 def collect (root : FilePath) (lock : Lock) (headless : Bool) : IO Facts := do
   let host := (← ask "uname" ["-s", "-m"]).bind fun s =>
     match s.splitOn " " with
@@ -86,6 +99,7 @@ def collect (root : FilePath) (lock : Lock) (headless : Bool) : IO Facts := do
     lakeVersion := ← inTree "lake" "--version"
     elanVersion := ← ask "elan" ["--version"]
     silicon := ← collectSilicon
+    bincheck := ← collectBincheck root
     apple := ← if mac && !headless then some <$> collectApple else pure none }
 
 end LN.Tool
