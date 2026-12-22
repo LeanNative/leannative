@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Core.Check
+meta import Init
 
 /-!
 Wires compared, sent and hashed, for every schema.

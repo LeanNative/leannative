@@ -1,8 +1,8 @@
-// Supplement for lean-silicon v0.1.0's Mini runtime (`emit-mini-rt --small-nat`):
+// Supplement for lean-silicon v0.2.0's Mini runtime (`emit-mini-rt --small-nat`):
 // platform hooks (`rt_malloc`, `rt_free`, `rt_stop`, `rt_utf8_strict`) and the minimal
-// freestanding platform/metadata/cold helpers that `mini_rt.o` does not emit.
+// freestanding platform/metadata/array/small-int cold helpers that `mini_rt.o` does not emit.
 //
-// `lean-silicon v0.1.0` natively emits `lean_dec_ref_cold`, `lean_byte_array_push`,
+// `lean-silicon v0.2.0` natively emits `lean_dec_ref_cold`, `lean_byte_array_push`,
 // `lean_byte_array_copy_slice`, `lean_string_to_utf8`, `lean_string_mk`, `lean_string_append`,
 // `lean_mk_string_unchecked`, `lean_string_eq_cold`, `lean_sarray_eq_cold`,
 // `lean_internal_panic_{unreachable,overflow,out_of_memory}`, and `lean_initialize_runtime_module`
@@ -17,6 +17,7 @@ typedef struct { O h; O *f[]; } Ctor;
 typedef struct { O h; size_t size, cap; O *f[]; } Arr;
 
 extern O *lean_alloc_object(size_t);
+extern void lean_free_object(O *);
 extern O *lean_mk_string_unchecked(const char *, size_t, size_t);
 extern void lean_dec_ref_cold(O *);
 
@@ -115,9 +116,32 @@ void rt_free(void *p) {
 }
 #endif
 
+// RFC 3629 strict UTF-8 step validator for `lean_string_validate_utf8`.
+// Returns byte length (1..4) of the valid sequence starting at `a`, or 0 if invalid/truncated.
 int32_t rt_utf8_strict(uint32_t a, uint32_t b, uint32_t c, uint32_t d, size_t n) {
-  (void)a; (void)b; (void)c; (void)d; (void)n;
-  rt_stop("utf8");
+  if (n == 0) return 0;
+  if (a < 0x80) return 1;
+  if (a >= 0xC2 && a <= 0xDF) {
+    return (n >= 2 && (b & 0xC0) == 0x80) ? 2 : 0;
+  }
+  if (a == 0xE0) {
+    return (n >= 3 && b >= 0xA0 && b <= 0xBF && (c & 0xC0) == 0x80) ? 3 : 0;
+  }
+  if ((a >= 0xE1 && a <= 0xEC) || (a >= 0xEE && a <= 0xEF)) {
+    return (n >= 3 && (b & 0xC0) == 0x80 && (c & 0xC0) == 0x80) ? 3 : 0;
+  }
+  if (a == 0xED) {
+    return (n >= 3 && b >= 0x80 && b <= 0x9F && (c & 0xC0) == 0x80) ? 3 : 0;
+  }
+  if (a == 0xF0) {
+    return (n >= 4 && b >= 0x90 && b <= 0xBF && (c & 0xC0) == 0x80 && (d & 0xC0) == 0x80) ? 4 : 0;
+  }
+  if (a >= 0xF1 && a <= 0xF3) {
+    return (n >= 4 && (b & 0xC0) == 0x80 && (c & 0xC0) == 0x80 && (d & 0xC0) == 0x80) ? 4 : 0;
+  }
+  if (a == 0xF4) {
+    return (n >= 4 && b >= 0x80 && b <= 0x8F && (c & 0xC0) == 0x80 && (d & 0xC0) == 0x80) ? 4 : 0;
+  }
   return 0;
 }
 
@@ -205,3 +229,69 @@ O *lean_array_mk(O *list) {
   lean_dec_ref_cold(list);
   return &a->h;
 }
+
+O *lean_array_push(O *a, O *v) {
+  Arr *arr = (Arr *)a;
+  if (arr->h.rc == 1 && arr->size < arr->cap) {
+    arr->f[arr->size++] = v;
+    return a;
+  }
+  size_t n = arr->size;
+  size_t ncap = (arr->h.rc == 1) ? (arr->cap ? arr->cap * 2 : 4) : (n + 1);
+  if (ncap <= n) ncap = n + 1;
+  if (ncap > ((size_t)-1 - sizeof(Arr)) / sizeof(O *)) rt_stop("out of memory");
+  Arr *r = (Arr *)lean_alloc_object(sizeof(Arr) + ncap * sizeof(O *));
+  r->h.rc = 1; r->h.cs_sz = 0; r->h.other = 0; r->h.tag = 246;
+  r->size = n + 1; r->cap = ncap;
+  if (arr->h.rc == 1) {
+    for (size_t i = 0; i < n; i++) r->f[i] = arr->f[i];
+    r->f[n] = v;
+    lean_free_object(a);
+  } else {
+    for (size_t i = 0; i < n; i++) {
+      O *elem = arr->f[i];
+      if (!SC(elem) && elem->rc > 0) elem->rc++;
+      r->f[i] = elem;
+    }
+    r->f[n] = v;
+    lean_dec_ref_cold(a);
+  }
+  return &r->h;
+}
+
+O *lean_array_to_list(O *a) {
+  Arr *arr = (Arr *)a;
+  int exclusive = (arr->h.rc == 1);
+  O *res = BOX(0);
+  size_t i = arr->size;
+  while (i > 0) {
+    i--;
+    O *elem = arr->f[i];
+    if (!exclusive && !SC(elem) && elem->rc > 0) elem->rc++;
+    Ctor *c = (Ctor *)lean_alloc_object(sizeof(Ctor) + 2 * sizeof(O *));
+    c->h.rc = 1; c->h.cs_sz = 0; c->h.other = 2; c->h.tag = 1;
+    c->f[0] = elem;
+    c->f[1] = res;
+    res = &c->h;
+  }
+  if (exclusive) lean_free_object(a);
+  else lean_dec_ref_cold(a);
+  return res;
+}
+
+// --- Small-int helpers (`--small-nat` mode: 32-bit signed tagged scalars, matching lean.h)
+O *lean_int_neg_succ_of_nat(O *a) {
+  if (!SC(a)) rt_stop("int overflow");
+  size_t n = (uintptr_t)a >> 1;
+  if (n > (size_t)INT32_MAX) rt_stop("int overflow");
+  int64_t v = -(int64_t)(n + 1);
+  return BOX((uint32_t)(int32_t)v);
+}
+
+O *lean_big_int64_to_int(int64_t n) { (void)n; rt_stop("int overflow"); return BOX(0); }
+O *lean_big_int_to_nat(O *a) { (void)a; rt_stop("int overflow"); return BOX(0); }
+O *lean_int_big_add(O *a, O *b) { (void)a; (void)b; rt_stop("int overflow"); return BOX(0); }
+O *lean_int_big_sub(O *a, O *b) { (void)a; (void)b; rt_stop("int overflow"); return BOX(0); }
+O *lean_int_big_neg(O *a) { (void)a; rt_stop("int overflow"); return BOX(0); }
+uint8_t lean_int_big_eq(O *a, O *b) { (void)a; (void)b; rt_stop("int overflow"); return 0; }
+uint8_t lean_int_big_lt(O *a, O *b) { (void)a; (void)b; rt_stop("int overflow"); return 0; }

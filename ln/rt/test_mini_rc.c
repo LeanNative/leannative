@@ -24,6 +24,11 @@ extern O *lean_mk_string_unchecked(const char *, size_t, size_t);
 extern O *lean_string_to_utf8(O *);
 extern O *lean_string_mk(O *);
 extern O *lean_string_append(O *, O *);
+extern O *lean_array_mk(O *);
+extern O *lean_array_push(O *, O *);
+extern O *lean_array_to_list(O *);
+extern O *lean_int_neg_succ_of_nat(O *);
+extern int32_t rt_utf8_strict(uint32_t, uint32_t, uint32_t, uint32_t, size_t);
 extern void lean_internal_panic_unreachable(void);
 
 #define BOX(n) ((O *)(uintptr_t)(((size_t)(n) << 1) | 1))
@@ -297,6 +302,66 @@ static void test_panic_unreachable(void) {
   CHECK(strcmp(buf, "stop: unreachable\n") == 0, "panic_unreachable stderr mismatch");
 }
 
+static void test_array_push_to_list(void) {
+  // Exclusive push with growth, then COW shared push, then array_to_list on both exclusive and shared.
+  O *a = lean_array_mk(BOX(0));
+  O *s1 = lean_mk_string_unchecked("one", 3, 3);
+  O *s2 = lean_mk_string_unchecked("two", 3, 3);
+  O *s3 = lean_mk_string_unchecked("three", 5, 5);
+  a = lean_array_push(a, s1);
+  a = lean_array_push(a, s2);
+  CHECK(((Arr *)a)->size == 2 && ((Arr *)a)->f[0] == s1 && ((Arr *)a)->f[1] == s2,
+        "exclusive array_push wrong");
+
+  // Shared COW push leaves original intact and increments element refcounts.
+  a->rc = 2;
+  O *b = lean_array_push(a, s3);
+  CHECK(b != a && a->rc == 1 && ((Arr *)a)->size == 2 && ((Arr *)b)->size == 3,
+        "shared array_push COW wrong");
+  CHECK(s1->rc == 2 && s2->rc == 2 && s3->rc == 1, "shared array_push element rc wrong");
+
+  // Shared array_to_list preserves array and increments elements.
+  a->rc = 2;
+  O *la = lean_array_to_list(a);
+  CHECK(a->rc == 1 && ((Ctor *)la)->f[0] == s1 && ((Ctor *)((Ctor *)la)->f[1])->f[0] == s2,
+        "shared array_to_list wrong");
+
+  // Exclusive array_to_list consumes array without leaking.
+  O *lb = lean_array_to_list(b);
+  CHECK(((Ctor *)lb)->f[0] == s1 && ((Ctor *)((Ctor *)((Ctor *)lb)->f[1])->f[1])->f[0] == s3,
+        "exclusive array_to_list wrong");
+
+  lean_dec_ref_cold(la);
+  lean_dec_ref_cold(lb);
+  lean_dec_ref_cold(a);
+  CHECK(rt_live == 0, "array_push / array_to_list leaked");
+}
+
+static void test_int_neg_succ(void) {
+  O *m1 = lean_int_neg_succ_of_nat(BOX(0));
+  O *m2 = lean_int_neg_succ_of_nat(BOX(1));
+  O *m42 = lean_int_neg_succ_of_nat(BOX(41));
+  CHECK((int32_t)((uintptr_t)m1 >> 1) == -1, "neg_succ 0 != -1");
+  CHECK((int32_t)((uintptr_t)m2 >> 1) == -2, "neg_succ 1 != -2");
+  CHECK((int32_t)((uintptr_t)m42 >> 1) == -42, "neg_succ 41 != -42");
+  CHECK(rt_live == 0, "int_neg_succ allocated heap");
+}
+
+static void test_utf8_strict(void) {
+  // Valid 1-, 2-, 3-, 4-byte UTF-8 sequences.
+  CHECK(rt_utf8_strict('A', 0, 0, 0, 1) == 1, "1-byte ASCII");
+  CHECK(rt_utf8_strict(0xCE, 0xB1, 0, 0, 2) == 2, "2-byte alpha");
+  CHECK(rt_utf8_strict(0xE2, 0x88, 0x92, 0, 3) == 3, "3-byte minus");
+  CHECK(rt_utf8_strict(0xF0, 0x9D, 0x84, 0x9E, 4) == 4, "4-byte treble clef");
+  // Rejected: overlong, surrogate, >U+10FFFF, truncated, stray continuation.
+  CHECK(rt_utf8_strict(0xC0, 0xAF, 0, 0, 2) == 0, "overlong 2-byte");
+  CHECK(rt_utf8_strict(0xE0, 0x80, 0xAF, 0, 3) == 0, "overlong 3-byte");
+  CHECK(rt_utf8_strict(0xED, 0xA0, 0x80, 0, 3) == 0, "UTF-16 surrogate");
+  CHECK(rt_utf8_strict(0xF4, 0x90, 0x80, 0x80, 4) == 0, ">U+10FFFF");
+  CHECK(rt_utf8_strict(0xE2, 0x88, 0x92, 0, 2) == 0, "truncated 3-byte");
+  CHECK(rt_utf8_strict(0x80, 0, 0, 0, 1) == 0, "stray continuation");
+}
+
 int main(void) {
   test_dec_ref_cold();
   test_byte_array_push();
@@ -304,8 +369,11 @@ int main(void) {
   test_string_to_utf8();
   test_string_mk();
   test_string_append();
+  test_array_push_to_list();
+  test_int_neg_succ();
+  test_utf8_strict();
   test_panic_unreachable();
   CHECK(rt_live == 0, "leaked objects remain at exit");
-  printf("test_mini_rc: 7 groups passed, rt_live=%llu\n", (unsigned long long)rt_live);
+  printf("test_mini_rc: 10 groups passed, rt_live=%llu\n", (unsigned long long)rt_live);
   return 0;
 }

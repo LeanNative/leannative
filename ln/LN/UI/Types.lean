@@ -1,7 +1,9 @@
 module
+prelude
 
 public import LN.Core.Codec
 meta import LN.Meta.UiSchema
+meta import Init
 
 /-! What a node's properties are made of. -/
 

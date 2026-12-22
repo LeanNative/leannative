@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Core.Codec
+meta import Init
 
 /-!
 What a UI language is. `Schema` lists the kinds of node, and for each its properties, its slots (the places for a

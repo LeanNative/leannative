@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Core.Wire
+meta import Init
 
 /-!
 Typed tree patches for any `Schema` and their total semantics `applyPatch` / `applyPatches`.

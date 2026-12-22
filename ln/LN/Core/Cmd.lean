@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Core.Wire
+meta import Init
 
 /-!
 Commands, subscriptions, host requests, and the single monotonic `Book` that numbers every call,
@@ -74,10 +76,20 @@ abbrev SubKey := CapId × ByteArray
 @[expose] def SubsValid {Msg : Type} (subs : List (Sub Msg)) : Prop :=
   (subs.map Sub.key).Nodup
 
+/-- Membership test for `SubKey` using `DecidableEq` directly (keeps `LN.Core.Cmd` in pure `Init`). -/
+@[expose] def memSubKey (k : SubKey) : List SubKey → Bool
+  | [] => false
+  | x :: xs => decide (k = x) || memSubKey k xs
+
+private theorem memSubKey_iff {k : SubKey} : ∀ {ks : List SubKey}, memSubKey k ks = true ↔ k ∈ ks
+  | [] => by simp [memSubKey]
+  | x :: xs => by
+    rw [memSubKey, Bool.or_eq_true, decide_eq_true_eq, memSubKey_iff, List.mem_cons]
+
 /-- First duplicate key in a list of keys, if any. -/
 @[expose] def firstDupKey : List SubKey → Option SubKey
   | [] => none
-  | k :: ks => if k ∈ ks then some k else firstDupKey ks
+  | k :: ks => if memSubKey k ks then some k else firstDupKey ks
 
 /-- Refuses duplicate subscriptions by returning the first duplicate `(cap, req)` key. -/
 @[expose] def Sub.dup? {Msg : Type} (subs : List (Sub Msg)) : Option SubKey :=
@@ -88,8 +100,11 @@ theorem firstDupKey_none : ∀ {ks : List SubKey}, firstDupKey ks = none ↔ ks.
   | k :: ks => by
     rw [firstDupKey, List.nodup_cons]
     split
-    · next h => exact iff_of_false nofun fun hn => hn.1 h
-    · next h => rw [firstDupKey_none]; exact ⟨fun hn => ⟨h, hn⟩, (·.2)⟩
+    · next h => exact iff_of_false nofun fun hn => hn.1 (memSubKey_iff.1 h)
+    · next h =>
+      have hnot : k ∉ ks := fun hm => h (memSubKey_iff.2 hm)
+      rw [firstDupKey_none]
+      exact ⟨fun hn => ⟨hnot, hn⟩, (·.2)⟩
 
 theorem Sub.dup?_none {Msg : Type} {subs : List (Sub Msg)} : Sub.dup? subs = none ↔ SubsValid subs :=
   firstDupKey_none

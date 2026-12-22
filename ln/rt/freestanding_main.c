@@ -1,6 +1,7 @@
-// Freestanding execution driver for `Tests.FreestandingProbe` (`scripts/check-freestanding.sh`).
+// Freestanding execution driver for `LN.Core` + `LN.UI` + `LN.Render` + `Tests.Simple`
+// via `Tests.FreestandingProbe` (`scripts/check-freestanding.sh`).
 // Links ONLY against `lean-silicon emit-mini-rt --small-nat` + `rt/mini_supp.c` + compiled
-// `Tests.FreestandingProbe` + real transitive `Init.*` initializers + system libc.
+// `LN.*`/`Tests.*` + real transitive `Init.*` initializers + system libc.
 #include <stdint.h>
 #include <stdio.h>
 
@@ -11,8 +12,8 @@ extern uint64_t rt_total;
 extern void lean_initialize_runtime_module(void);
 extern void lean_dec_ref_cold(O *o);
 extern O *runtime_initialize_ln_Tests_FreestandingProbe(uint8_t builtin);
-extern uint64_t ln_fs_run(uint8_t tag);
-extern uint64_t ln_fs_digest(uint8_t tag);
+extern uint64_t ln_fs_run(uint8_t seed);
+extern uint64_t ln_fs_digest(uint8_t seed);
 
 int main(void) {
   lean_initialize_runtime_module();
@@ -27,13 +28,13 @@ int main(void) {
   // Warm up lazy `_closed_*` once-cells (marked persistent on first call).
   uint64_t r0 = ln_fs_run(0x11);
   uint64_t d0 = ln_fs_digest(0x11);
-  if (r0 != 0x3f) {
-    fprintf(stderr, "FAIL: warmup ln_fs_run(0x11) returned 0x%llx (expected 0x3f)\n",
+  if (r0 != 0xff) {
+    fprintf(stderr, "FAIL: warmup ln_fs_run(0x11) returned 0x%llx (expected 0xff)\n",
             (unsigned long long)r0);
     return 1;
   }
-  if (d0 != 0xc65f7fa2cb764393ULL) {
-    fprintf(stderr, "FAIL: warmup ln_fs_digest(0x11) returned %016llx (expected c65f7fa2cb764393)\n",
+  if (d0 != 0x1c0dc01b0128a1b6ULL) {
+    fprintf(stderr, "FAIL: warmup ln_fs_digest(0x11) returned %016llx (expected 1c0dc01b0128a1b6)\n",
             (unsigned long long)d0);
     return 1;
   }
@@ -41,25 +42,25 @@ int main(void) {
   uint64_t allocs_before = rt_total;
 
   // Repeated calls must allocate transient objects and free ALL of them (transient_live == 0).
-  const uint8_t tags[4] = { 0x2A, 0x7F, 0x00, 0xFF };
+  const uint8_t seeds[4] = { 0x2A, 0x7F, 0x00, 0xFF };
   const uint64_t expected_digests[4] = {
-    0x33edc64b11e40265ULL,
-    0xfc8c5e68a5126bb0ULL,
-    0x5444b08b86eac029ULL,
-    0x07de1e11e7721609ULL,
+    0x394cc5f0ab06aad0ULL,
+    0x22ea30405632f48aULL,
+    0xf6f7d4b1a5eb299aULL,
+    0x45e12344d58d8614ULL,
   };
   uint64_t digests[4] = { 0, 0, 0, 0 };
   for (int i = 0; i < 4; i++) {
-    uint64_t r = ln_fs_run(tags[i]);
-    if (r != 0x3f) {
-      fprintf(stderr, "FAIL: ln_fs_run(0x%02x) returned 0x%llx (expected 0x3f)\n",
-              (unsigned)tags[i], (unsigned long long)r);
+    uint64_t r = ln_fs_run(seeds[i]);
+    if (r != 0xff) {
+      fprintf(stderr, "FAIL: ln_fs_run(0x%02x) returned 0x%llx (expected 0xff)\n",
+              (unsigned)seeds[i], (unsigned long long)r);
       return 1;
     }
-    digests[i] = ln_fs_digest(tags[i]);
+    digests[i] = ln_fs_digest(seeds[i]);
     if (digests[i] != expected_digests[i]) {
-      fprintf(stderr, "FAIL: digest mismatch for tag 0x%02x: got %016llx, expected %016llx\n",
-              (unsigned)tags[i], (unsigned long long)digests[i],
+      fprintf(stderr, "FAIL: digest mismatch for seed 0x%02x: got %016llx, expected %016llx\n",
+              (unsigned)seeds[i], (unsigned long long)digests[i],
               (unsigned long long)expected_digests[i]);
       return 1;
     }
@@ -77,7 +78,7 @@ int main(void) {
     return 1;
   }
 
-  printf("freestanding: PASS (4/4 checks=0x3f, digests=%016llx,%016llx,%016llx,%016llx, "
+  printf("freestanding: PASS (8/8 checks=0xff, digests=%016llx,%016llx,%016llx,%016llx, "
          "warmup=%016llx, persistent=%llu [init=%llu], transient_allocs=%llu, transient_live=%llu)\n",
          (unsigned long long)digests[0], (unsigned long long)digests[1],
          (unsigned long long)digests[2], (unsigned long long)digests[3],

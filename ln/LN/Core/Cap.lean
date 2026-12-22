@@ -1,6 +1,13 @@
 module
+prelude
 
+public import Init.Data.Char.Package
+public import Init.Data.String.Csimp
+public import Init.Data.String.Legacy
+public import Init.Data.String.Length
+public import Init.Data.String.TakeDrop
 public import LN.Core.Cmd
+meta import Init
 
 /-!
 One declaration per capability (`Cap Req Resp`) generating its wire codec, typed `Cmd`/`Sub`

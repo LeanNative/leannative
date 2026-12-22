@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Core.Cap
+meta import Init
 
 /-!
 Pure structured worker monad for Lean-side capability work (files, chunked streaming, delays,

@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Render.Diff
+meta import Init
 
 /-!
 Correctness proofs for the pure-Lean reconciler (`LN.Render`):

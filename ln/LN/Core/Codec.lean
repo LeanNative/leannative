@@ -1,4 +1,13 @@
 module
+prelude
+public import Init.Prelude
+public import Init.Core
+public import Init.Data.ByteArray.Basic
+public import Init.Data.String.Basic
+public import Init.Data.List.Basic
+public import Init.Data.UInt.Basic
+public import Init.Data.Int.Basic
+meta import Init
 
 /-!
 Values as bytes. `put` appends a value to a buffer, `get` reads one at a place. Every codec carries three laws:

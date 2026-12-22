@@ -1,6 +1,9 @@
 module
+prelude
 
+public import Init.Data.List.MapIdx
 public import LN.Core.Tree
+meta import Init
 
 /-!
 `Sat P view`: every message the view can send satisfies `P`, whatever the event and its value. An app shows that its

@@ -1,6 +1,8 @@
 module
+prelude
 
 public import LN.Render.Patch
+meta import Init
 
 /-!
 Pure tree reconciler `diff : Wire σ → Wire σ → List (Patch σ)` for any `Schema`.
