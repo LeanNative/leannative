@@ -133,22 +133,26 @@ rule out (an option that is not there) is refused, as is a slot it does not have
   | none => none
 
 theorem read_write {k : σ.Kind} {p : σ.Props k} {i : Nat} {s : σ.Slot k} (h : (σ.slots k)[i]? = some s)
-    (v : σ.Payload k p s) : read k p i (write k p s v) = some ⟨s, v⟩ := by
-  simp [read, h, write, Codec.whole?_alone]
+    (v : σ.Payload k p s) (hf : (Schema.Data.payloadCodec k p s).fits v) : read k p i (write k p s v) = some ⟨s, v⟩ := by
+  simp [read, h, write, Codec.whole?_alone _ hf]
 
 /-- A value has one form: what was read is what `write` gives. -/
 theorem read_eq_some {k : σ.Kind} {p : σ.Props k} {i : Nat} {b : ByteArray} {s : σ.Slot k} {v : σ.Payload k p s} :
-    read k p i b = some ⟨s, v⟩ ↔ (σ.slots k)[i]? = some s ∧ b = write k p s v := by
+    read k p i b = some ⟨s, v⟩ ↔
+      (σ.slots k)[i]? = some s ∧ (Schema.Data.payloadCodec k p s).fits v ∧ b = write k p s v := by
   constructor
   · intro h
     unfold read at h
     split at h
     · next s' hs =>
       split at h
-      · next v' hv => cases h; exact ⟨hs, (Codec.alone_of_whole? hv).symm⟩
+      · next v' hv =>
+        cases h
+        obtain ⟨hf, he⟩ := Codec.alone_of_whole? hv
+        exact ⟨hs, hf, he.symm⟩
       · cases h
     · cases h
-  · rintro ⟨hs, rfl⟩; exact read_write hs v
+  · rintro ⟨hs, hf, rfl⟩; exact read_write hs v hf
 end
 
 /-! ## The Booleans of a node's slots -/
@@ -163,9 +167,9 @@ instance slotsCodec (k : σ.Kind) : Codec (σ.Slot k → Bool) where
     | some (bs, j) => if bs.length = (σ.slots k).length then some ((Data.freeze k (pick (σ.slots k) bs)).1, j) else none
     | none => none
   grow f b := Codec.putAll_grow _ (fun x _ => Codec.bool.grow x) b
-  law f b s hs := by
+  law f b s _ hs := by
     have h := Codec.getAll_putAll (get := Codec.bool.get) ((σ.slots k).map f) (fun x _ => Codec.bool.grow x) b s
-      (fun x _ b _ => Codec.bool.law x b s) hs
+      (fun x _ b _ => Codec.bool.law x b s trivial) hs
     rw [List.length_map] at h
     split
     · next bs j e =>
@@ -183,8 +187,8 @@ instance slotsCodec (k : σ.Kind) : Codec (σ.Slot k → Bool) where
       · next hl =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        obtain ⟨_, h2, h3, h4⟩ := Codec.getAll_canon (put := Codec.bool.put) (Codec.bool.canon s) _ i bs _ hi e
-        refine ⟨h2, h3, ?_⟩
+        obtain ⟨_, _, h2, h3, h4⟩ := Codec.getAll_canon (put := Codec.bool.put) (Codec.bool.canon s) _ i bs _ hi e
+        refine ⟨trivial, h2, h3, ?_⟩
         rw [(Data.freeze k _).2, map_pick (σ.slots_nodup k) hl]; exact h4
       · cases h
     · cases h

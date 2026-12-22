@@ -41,13 +41,18 @@ it. The value stays raw: its node reads it (`Schema.read`). -/
   | some (v, e) => if v = wireVersion then some e else none
   | none => none
 
-theorem Event.decode_encode (e : Event) : decode e.encode = some e := by
-  simp [decode, encode, Codec.whole?_alone]
+theorem Event.decode_encode (e : Event) (hf : eventCodec.fits e) : decode e.encode = some e := by
+  have h : Codec.whole? (α := UInt8 × Event) (Codec.alone (wireVersion, e)) = some (wireVersion, e) :=
+    Codec.whole?_alone (wireVersion, e) ⟨trivial, hf⟩
+  simp [decode, encode, h]
 
-theorem Event.decode_eq_some {b : ByteArray} {e : Event} : decode b = some e ↔ b = e.encode := by
-  refine ⟨fun h => ?_, fun h => h ▸ decode_encode e⟩
+theorem Event.decode_eq_some {b : ByteArray} {e : Event} :
+    decode b = some e ↔ eventCodec.fits e ∧ b = e.encode := by
+  refine ⟨fun h => ?_, fun ⟨hf, h⟩ => h ▸ decode_encode e hf⟩
   unfold decode at h; split at h
-  · next v e' he => split at h <;> cases h; next hv => subst hv; exact Codec.whole?_iff.1 he
+  · next v e' he =>
+    split at h <;> cases h
+    next hv => subst hv; obtain ⟨⟨_, hf⟩, heq⟩ := Codec.whole?_iff.1 he; exact ⟨hf, heq⟩
   · cases h
 
 namespace Tree
@@ -151,17 +156,32 @@ theorem put_pos (t : Wire σ) (b : ByteArray) : b.size < (put t b).size := by
   exact Nat.lt_of_lt_of_le (Codec.Solid.pos (⟨k, i, d, p, h⟩ : Head σ) b) <|
     ((Codec.nat.grow _ _).trans <| Codec.putAll_grow cs (fun c _ => put_grow c) _).size_le
 
-theorem get_put : ∀ {depth : Nat} (t : Wire σ), t.Within depth → ∀ b s : ByteArray, Starts (put t b) s →
+mutual
+/-- Every varint in `t` fits within `Codec.maxVarintBytes`. -/
+@[expose] def Fits : Wire σ → Prop
+  | node k i d p h cs => headCodec.fits ⟨k, i, d, p, h⟩ ∧ cs.length < Codec.maxVarint ∧ FitsAll cs
+@[expose] def FitsAll : List (Wire σ) → Prop
+  | [] => True
+  | c :: cs => Fits c ∧ FitsAll cs
+end
+
+theorem fitsAll_iff : ∀ cs : List (Wire σ), FitsAll cs ↔ ∀ c ∈ cs, Fits c
+  | [] => by simp [FitsAll]
+  | c :: cs => by simp [FitsAll, fitsAll_iff cs]
+
+theorem get_put : ∀ {depth : Nat} (t : Wire σ), t.Within depth → t.Fits → ∀ b s : ByteArray, Starts (put t b) s →
     get s depth b.size = some (t, (put t b).size)
-  | 0, t, hd, _, _, _ => absurd (hd [] t rfl).1 (by simp)
-  | depth + 1, node k i d p h cs, hd, b, s, hs => by
+  | 0, t, hd, _, _, _, _ => absurd (hd [] t rfl).1 (by simp)
+  | depth + 1, node k i d p h cs, hd, hf, b, s, hs => by
     rw [put, putKids_eq, putHead] at hs ⊢
+    obtain ⟨hfh, hflen, hfcs⟩ := hf
+    rw [fitsAll_iff] at hfcs
     have g := Codec.putAll_grow cs (fun c _ => put_grow c)
       (Codec.nat.put cs.length (headCodec.put (⟨k, i, d, p, h⟩ : Head σ) b))
-    have h1 := headCodec.law _ b s ((Codec.nat.grow _ _).trans (g.trans hs))
-    have h2 := Codec.nat.law cs.length _ s (g.trans hs)
+    have h1 := headCodec.law _ b s hfh ((Codec.nat.grow _ _).trans (g.trans hs))
+    have h2 := Codec.nat.law cs.length _ s hflen (g.trans hs)
     have h3 := Codec.getAll_putAll (get := fun s => get s depth) cs (fun c _ => put_grow c) _ s
-      (fun c hc b' _ hs' => get_put c ((within_succ.1 hd).2 c hc) b' s hs') hs
+      (fun c hc b' _ hs' => get_put c ((within_succ.1 hd).2 c hc) (hfcs c hc) b' s hs') hs
     have h4 := Codec.putAll_length (put := put) cs (fun c _ => put_pos c)
       (Codec.nat.put cs.length (headCodec.put (⟨k, i, d, p, h⟩ : Head σ) b))
     have h5 := hs.size_le
@@ -169,7 +189,7 @@ theorem get_put : ∀ {depth : Nat} (t : Wire σ), t.Within depth → ∀ b s : 
     rw [ite_eq_left (by omega)]
 
 theorem get_canon {s : ByteArray} : ∀ {depth i : Nat} {t : Wire σ} {j : Nat}, i ≤ s.size →
-    get s depth i = some (t, j) → i ≤ j ∧ j ≤ s.size ∧ put t (s.extract 0 i) = s.extract 0 j
+    get s depth i = some (t, j) → t.Fits ∧ i ≤ j ∧ j ≤ s.size ∧ put t (s.extract 0 i) = s.extract 0 j
   | 0, _, _, _, _, h => by cases h
   | depth + 1, i, t, j, hi, h => by
     rw [get] at h
@@ -181,11 +201,11 @@ theorem get_canon {s : ByteArray} : ∀ {depth i : Nat} {t : Wire σ} {j : Nat},
         · split at h
           · next cs j3 h3 =>
             cases h
-            obtain ⟨a1, a2, a3⟩ := headCodec.canon s i _ _ hi h1
-            obtain ⟨b1, b2, b3⟩ := Codec.nat.canon s j1 n j2 a2 h2
-            obtain ⟨c1, c2, c3, c4⟩ := Codec.getAll_canon (put := put) (get := fun s => get s depth)
+            obtain ⟨hfh, a1, a2, a3⟩ := headCodec.canon s i _ _ hi h1
+            obtain ⟨hfn, b1, b2, b3⟩ := Codec.nat.canon s j1 n j2 a2 h2
+            obtain ⟨hfcs, c1, c2, c3, c4⟩ := Codec.getAll_canon (put := put) (get := fun s => get s depth)
               (fun i a j hi h => get_canon hi h) n j2 cs j b2 h3
-            refine ⟨by omega, c3, ?_⟩
+            refine ⟨⟨hfh, c1 ▸ hfn, (fitsAll_iff cs).2 hfcs⟩, by omega, c3, ?_⟩
             rw [put, putKids_eq, putHead, a3, c1, b3, c4]
           · cases h
         · cases h
@@ -203,16 +223,16 @@ theorem get_canon {s : ByteArray} : ∀ {depth i : Nat} {t : Wire σ} {j : Nat},
     else none
   | none => none
 
-theorem decode_encode {t : Wire σ} (h : t.Valid) : decode t.encode = some t := by
-  have h1 := Codec.byte.law wireVersion .empty (encode t) (put_grow t _)
-  have h2 := get_put t h.nodes (Codec.byte.put wireVersion .empty) (encode t) (.refl _)
+theorem decode_encode {t : Wire σ} (h : t.Valid) (hf : t.Fits) : decode t.encode = some t := by
+  have h1 := Codec.byte.law wireVersion .empty (encode t) trivial (put_grow t _)
+  have h2 := get_put t h.nodes hf (Codec.byte.put wireVersion .empty) (encode t) (.refl _)
   rw [ByteArray.size_empty] at h1
   simp only [decode, h1, h2, ite_true, fault?_none.2 h]
   simp [encode]
 
-/-- `decode` gives exactly the valid trees, each from its own encoding. -/
-theorem decode_eq_some {b : ByteArray} {t : Wire σ} : decode b = some t ↔ t.Valid ∧ b = t.encode := by
-  refine ⟨fun h => ?_, fun ⟨h, e⟩ => e ▸ decode_encode h⟩
+/-- `decode` gives exactly the valid trees whose varints fit, each from its own encoding. -/
+theorem decode_eq_some {b : ByteArray} {t : Wire σ} : decode b = some t ↔ t.Valid ∧ t.Fits ∧ b = t.encode := by
+  refine ⟨fun h => ?_, fun ⟨h, hf, e⟩ => e ▸ decode_encode h hf⟩
   unfold decode at h
   split at h
   · next v i hv =>
@@ -223,9 +243,9 @@ theorem decode_eq_some {b : ByteArray} {t : Wire σ} : decode b = some t ↔ t.V
         split at h <;> cases h
         next hj =>
         obtain ⟨rfl, hf⟩ := hj
-        obtain ⟨_, a2, a3⟩ := Codec.byte.canon b 0 v i (by omega) hv
-        obtain ⟨_, _, b3⟩ := get_canon a2 ht
-        refine ⟨fault?_none.1 hf, ?_⟩
+        obtain ⟨_, _, a2, a3⟩ := Codec.byte.canon b 0 v i (by omega) hv
+        obtain ⟨hft, _, _, b3⟩ := get_canon a2 ht
+        refine ⟨fault?_none.1 hf, hft, ?_⟩
         rw [ByteArray.extract_zero_size, ← a3, ByteArray.extract_same, hv'] at b3
         exact b3.symm
       · cases h

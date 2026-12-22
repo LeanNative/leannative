@@ -80,8 +80,9 @@ jobs:
           echo "changed:"; sed 's/^/  /' "$RUNNER_TEMP/changed"
           # documentation: Markdown anywhere but a JOURNEYS_SPEC.md (the journeys check those), docs/, LICENSE
           code=$(grep -vE '(^docs/|^LICENSE$|\.md$)' "$RUNNER_TEMP/changed" || true)
+          old_code=$(grep -vE '(^ln/|^docs/|^LICENSE$|\.md$)' "$RUNNER_TEMP/changed" || true)
           specs=$(grep -E 'JOURNEYS_SPEC\.md$' "$RUNNER_TEMP/changed" || true)
-          run=1; [ -z "$code$specs" ] && run=0
+          run=1; [ -z "$old_code$specs" ] && run=0
           full=0; [ "$FULL_LABEL" = true ] && full=1
           nd=0; grep -q '^examples/native-demo/' "$RUNNER_TEMP/changed" && nd=1
           ba=0; grep -q '^examples/bluetooth-auth/' "$RUNNER_TEMP/changed" && ba=1
@@ -394,6 +395,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/lean-silicon-bin"
           cp "$RUNNER_TEMP/lean-silicon-src/.lake/build/bin/lean-silicon" "$RUNNER_TEMP/lean-silicon-bin/lean-silicon"
           rm -rf "$RUNNER_TEMP/lean-silicon-src"
+      - name: Mini runtime supplement RC tests
+        env:
+          LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon
+        run: bash scripts/check-mini-rc.sh
       - name: Same output from C and lean-silicon backends
         env:
           LEAN_SILICON: ${{ runner.temp }}/lean-silicon-bin/lean-silicon

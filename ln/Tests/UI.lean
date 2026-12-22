@@ -51,7 +51,7 @@ def genSub : (depth : Nat) → Gen Page
     let h ← Gen.oneOf (.col kids) [.row kids, .list kids, .section (← word) "" kids, .screen (← word) tap kids,
       .sheet "" tap kids, .empty "" (← word) "" kids, .disclosure "" true toString kids,
       .text (← word) .body, .button (← word) .primary tap, .field "" (← word) id tap, leaf,
-      .stepper "" (← Gen.nat 0 70000) 0 (2 ^ 70) toString, .alert "" "" [.button "" .plain tap]]
+      .stepper "" (← Gen.nat 0 70000) 0 (2 ^ 63 - 1) toString, .alert "" "" [.button "" .plain tap]]
     let h := h.identified "sub"
     if ← Gen.bool then return h.decor (← genDecor) else return h
 
@@ -220,6 +220,14 @@ public def ui : List Case := [
     refused "a list's row without an id" [1, 9, 0, 0, 1, 6, 0, 0, 0]
     refused "an empty id on the root" [1, 6, 1, 0, 0, 0]
     refused "a split below a col" [1, 1, 0, 0, 1, 15, 0, 0, 0, 0]
+    let over20 : ByteArray := ⟨Array.replicate 20 0x80⟩
+    check ((Codec.nat.get over20 0).isNone) "a 20-byte all-0x80 varint was accepted by Codec.nat.get"
+    check ((Codec.nat.get ⟨Array.replicate 20 0x81⟩ 0).isNone) "a 20-byte all-0x81 varint was accepted by Codec.nat.get"
+    check ((Codec.nat.get (Codec.putNat (2 ^ 63) .empty) 0).isNone) "2^63 varint exceeded 9-byte cap"
+    check (Codec.nat.get (Codec.putNat (2 ^ 63 - 1) .empty) 0 == some (2 ^ 63 - 1, 9)) "2^63 - 1 did not decode in 9 bytes"
+    refused "a 20-byte all-0x80 kind varint" (1 :: over20.toList ++ [0, 0, 0])
+    refused "a 20-byte all-0x80 child-count varint" ([1, 1, 0, 0] ++ over20.toList)
+    check ((Event.decode ⟨#[1] ++ over20.data ++ #[0, 0, 0, 0]⟩).isNone) "an event with a 20-byte all-0x80 frame was taken"
     check ((Event.decode ⟨#[1, 0x80, 0, 0, 0, 0, 0]⟩).isNone) "an event with a padded frame was taken"
     check ((Event.decode ⟨#[1, 0, 0, 0, 0, 0]⟩).isSome) "an event was refused",
 

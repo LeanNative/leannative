@@ -1,0 +1,283 @@
+// Reference-count and COW unit tests for ln/rt/mini_supp.c linked against lean-silicon's MiniRt.
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef struct { int32_t rc; uint16_t cs_sz; uint8_t other, tag; } O;
+typedef struct { O h; O *f[]; } Ctor;
+typedef struct { O h; void *fun; uint16_t arity, nfixed; O *f[]; } Clo;
+typedef struct { O h; size_t size, cap; O *f[]; } Arr;
+typedef struct { O h; size_t size, cap; uint8_t d[]; } SArr;
+typedef struct { O h; size_t size, cap, len; char d[]; } Str;
+
+extern uint64_t rt_live;
+extern O *lean_alloc_object(size_t);
+extern O *lean_alloc_sarray(unsigned, size_t, size_t);
+extern void lean_dec_ref_cold(O *);
+extern O *lean_byte_array_push(O *, uint8_t);
+extern O *lean_byte_array_copy_slice(O *, O *, O *, O *, O *, uint8_t);
+extern O *lean_mk_string_unchecked(const char *, size_t, size_t);
+extern O *lean_string_to_utf8(O *);
+extern O *lean_string_mk(O *);
+extern O *lean_string_append(O *, O *);
+extern void lean_internal_panic_unreachable(void);
+
+#define BOX(n) ((O *)(uintptr_t)(((size_t)(n) << 1) | 1))
+
+#define CHECK(cond, msg) do { \
+  if (!(cond)) { \
+    fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, msg); \
+    exit(1); \
+  } \
+} while (0)
+
+static O *mk_ctor1(uint8_t tag, O *child) {
+  Ctor *c = (Ctor *)lean_alloc_object(sizeof(Ctor) + sizeof(O *));
+  c->h.rc = 1; c->h.cs_sz = 0; c->h.other = 1; c->h.tag = tag;
+  c->f[0] = child;
+  return &c->h;
+}
+
+static O *mk_cons(uint32_t ch, O *tail) {
+  Ctor *c = (Ctor *)lean_alloc_object(sizeof(Ctor) + 2 * sizeof(O *));
+  c->h.rc = 1; c->h.cs_sz = 0; c->h.other = 2; c->h.tag = 1;
+  c->f[0] = BOX(ch);
+  c->f[1] = tail;
+  return &c->h;
+}
+
+static O *mk_clo1(O *captured) {
+  Clo *c = (Clo *)lean_alloc_object(sizeof(Clo) + sizeof(O *));
+  c->h.rc = 1; c->h.cs_sz = 0; c->h.other = 0; c->h.tag = 245;
+  c->fun = NULL; c->arity = 2; c->nfixed = 1;
+  c->f[0] = captured;
+  return &c->h;
+}
+
+static O *mk_arr2(O *a, O *b) {
+  Arr *r = (Arr *)lean_alloc_object(sizeof(Arr) + 2 * sizeof(O *));
+  r->h.rc = 1; r->h.cs_sz = 0; r->h.other = 0; r->h.tag = 246;
+  r->size = 2; r->cap = 2;
+  r->f[0] = a; r->f[1] = b;
+  return &r->h;
+}
+
+static O *mk_bytes(const uint8_t *data, size_t size, size_t cap) {
+  SArr *a = (SArr *)lean_alloc_sarray(1, size, cap);
+  for (size_t i = 0; i < size; i++) a->d[i] = data[i];
+  return &a->h;
+}
+
+static void test_dec_ref_cold(void) {
+  // Scalar and persistent objects are untouched.
+  lean_dec_ref_cold(BOX(42));
+  CHECK(rt_live == 0, "scalar dec changed rt_live");
+
+  O *pers = mk_ctor1(0, BOX(7));
+  pers->rc = 0;
+  uint64_t live_pers = rt_live;
+  lean_dec_ref_cold(pers);
+  CHECK(rt_live == live_pers, "persistent dec freed object");
+  // Restore rc to 1 so we can free it cleanly.
+  pers->rc = 1;
+  lean_dec_ref_cold(pers);
+  CHECK(rt_live == 0, "restored persistent object leaked");
+
+  // Mixed ctor -> closure -> array -> shared leaf graph.
+  O *leaf = lean_mk_string_unchecked("leaf", 4, 4);
+  leaf->rc = 2;
+  O *arr = mk_arr2(leaf, mk_ctor1(0, BOX(1)));
+  O *clo = mk_clo1(arr);
+  O *root = mk_ctor1(0, clo);
+  root->rc = 2;
+  lean_dec_ref_cold(root);
+  CHECK(root->rc == 1 && leaf->rc == 2, "shared root dec did not decrement properly");
+  lean_dec_ref_cold(root);
+  CHECK(rt_live == 1 && leaf->rc == 1, "shared leaf not preserved with rc == 1");
+  lean_dec_ref_cold(leaf);
+  CHECK(rt_live == 0, "leaf leaked");
+
+  // Deep chain (50,000 nodes) verifies iterative drop with no stack overflow.
+  O *chain = BOX(0);
+  for (int i = 0; i < 50000; i++) chain = mk_ctor1(0, chain);
+  CHECK(rt_live == 50000, "chain allocation count mismatch");
+  lean_dec_ref_cold(chain);
+  CHECK(rt_live == 0, "deep chain leaked");
+}
+
+static void test_byte_array_push(void) {
+  // Exclusive in-place push.
+  const uint8_t init[2] = { 10, 20 };
+  O *a = mk_bytes(init, 2, 4);
+  O *b = lean_byte_array_push(a, 30);
+  CHECK(b == a, "exclusive push with spare capacity reallocated");
+  CHECK(((SArr *)b)->size == 3 && ((SArr *)b)->d[2] == 30, "exclusive push content wrong");
+
+  // Exclusive growth push.
+  O *c = lean_byte_array_push(b, 40);
+  O *d = lean_byte_array_push(c, 50);
+  CHECK(d != c, "exclusive push at full capacity did not grow");
+  CHECK(((SArr *)d)->size == 5 && ((SArr *)d)->d[4] == 50, "grown push content wrong");
+
+  // Shared COW push leaves original unchanged and decrements its rc.
+  d->rc = 2;
+  O *e = lean_byte_array_push(d, 99);
+  CHECK(e != d, "shared push mutated in place");
+  CHECK(d->rc == 1 && ((SArr *)d)->size == 5 && ((SArr *)d)->d[0] == 10, "shared original corrupted");
+  CHECK(((SArr *)e)->size == 6 && ((SArr *)e)->d[5] == 99, "shared copy wrong");
+  lean_dec_ref_cold(d);
+  lean_dec_ref_cold(e);
+  CHECK(rt_live == 0, "byte_array_push leaked");
+}
+
+static void test_byte_array_copy_slice(void) {
+  const uint8_t src_data[5] = { 1, 2, 3, 4, 5 };
+  const uint8_t dst_data[3] = { 9, 9, 9 };
+  O *src = mk_bytes(src_data, 5, 5);
+  O *dst = mk_bytes(dst_data, 3, 8);
+
+  // Exclusive in-place copy_slice (src is borrowed).
+  O *r1 = lean_byte_array_copy_slice(src, BOX(1), dst, BOX(2), BOX(3), 0);
+  CHECK(r1 == dst, "exclusive copy_slice with capacity reallocated");
+  CHECK(src->rc == 1, "borrowed src rc changed");
+  CHECK(((SArr *)r1)->size == 5, "copy_slice size wrong");
+  const uint8_t exp1[5] = { 9, 9, 2, 3, 4 };
+  CHECK(memcmp(((SArr *)r1)->d, exp1, 5) == 0, "exclusive copy_slice bytes wrong");
+
+  // Shared COW copy_slice with growth and clamped length.
+  r1->rc = 2;
+  O *r2 = lean_byte_array_copy_slice(src, BOX(2), r1, BOX(99), BOX(99), 0);
+  CHECK(r2 != r1, "shared copy_slice mutated in place");
+  CHECK(r1->rc == 1 && ((SArr *)r1)->size == 5, "shared dst rc/size corrupted");
+  CHECK(((SArr *)r2)->size == 8, "clamped copy_slice size wrong");
+  const uint8_t exp2[8] = { 9, 9, 2, 3, 4, 3, 4, 5 };
+  CHECK(memcmp(((SArr *)r2)->d, exp2, 8) == 0, "shared copy_slice bytes wrong");
+
+  // Out-of-bounds src offset returns dst unchanged.
+  O *r3 = lean_byte_array_copy_slice(src, BOX(5), r2, BOX(0), BOX(2), 0);
+  CHECK(r3 == r2 && ((SArr *)r3)->size == 8, "oob copy_slice changed dst");
+
+  // Zero-length copy returns dst unchanged.
+  O *r4 = lean_byte_array_copy_slice(src, BOX(0), r3, BOX(0), BOX(0), 0);
+  CHECK(r4 == r3 && ((SArr *)r4)->size == 8, "zero-len copy_slice changed dst");
+
+  lean_dec_ref_cold(r1);
+  lean_dec_ref_cold(r4);
+  lean_dec_ref_cold(src);
+  CHECK(rt_live == 0, "byte_array_copy_slice leaked");
+}
+
+static void test_string_to_utf8(void) {
+  // Exclusive string consumed.
+  O *s1 = lean_mk_string_unchecked("hé", 3, 2);
+  O *b1 = lean_string_to_utf8(s1);
+  const uint8_t exp[3] = { 'h', 0xc3, 0xa9 };
+  CHECK(((SArr *)b1)->size == 3 && memcmp(((SArr *)b1)->d, exp, 3) == 0, "exclusive to_utf8 wrong");
+  lean_dec_ref_cold(b1);
+  CHECK(rt_live == 0, "exclusive to_utf8 leaked");
+
+  // Shared string decremented, not freed.
+  O *s2 = lean_mk_string_unchecked("", 0, 0);
+  s2->rc = 2;
+  O *b2 = lean_string_to_utf8(s2);
+  CHECK(s2->rc == 1 && ((SArr *)b2)->size == 0, "shared empty to_utf8 wrong");
+  lean_dec_ref_cold(b2);
+  lean_dec_ref_cold(s2);
+  CHECK(rt_live == 0, "shared to_utf8 leaked");
+}
+
+static void test_string_mk(void) {
+  // Empty list.
+  O *e = lean_string_mk(BOX(0));
+  CHECK(((Str *)e)->size == 1 && ((Str *)e)->len == 0 && ((Str *)e)->d[0] == 0, "empty string_mk wrong");
+  lean_dec_ref_cold(e);
+  CHECK(rt_live == 0, "empty string_mk leaked");
+
+  // 1-, 2-, 3-, and 4-byte UTF-8 codepoints: 'A', U+00E9, U+20AC, U+1D11E.
+  O *tail = mk_cons(0x1D11E, BOX(0));
+  tail->rc = 2; // Share tail to verify COW / refcount decrement.
+  O *list = mk_cons('A', mk_cons(0x00E9, mk_cons(0x20AC, tail)));
+  O *s = lean_string_mk(list);
+  const char exp[] = { 'A', (char)0xc3, (char)0xa9, (char)0xe2, (char)0x82, (char)0xac,
+                       (char)0xf0, (char)0x9d, (char)0x84, (char)0x9e, 0 };
+  CHECK(((Str *)s)->len == 4 && ((Str *)s)->size == sizeof(exp), "utf8 string_mk lengths wrong");
+  CHECK(memcmp(((Str *)s)->d, exp, sizeof(exp)) == 0, "utf8 string_mk bytes wrong");
+  CHECK(tail->rc == 1, "shared tail rc not decremented");
+  lean_dec_ref_cold(s);
+  lean_dec_ref_cold(tail);
+  CHECK(rt_live == 0, "string_mk leaked");
+}
+
+static void test_string_append(void) {
+  // Exclusive growth append (second arg is borrowed).
+  O *a = lean_mk_string_unchecked("ab", 2, 2);
+  O *b = lean_mk_string_unchecked("cde", 3, 3);
+  O *c = lean_string_append(a, b);
+  CHECK(b->rc == 1, "borrowed append rhs rc changed");
+  CHECK(((Str *)c)->size == 6 && ((Str *)c)->len == 5 && strcmp(((Str *)c)->d, "abcde") == 0,
+        "grown string_append wrong");
+
+  // Exclusive in-place append (alloc_str doubled cap to 12).
+  O *d = lean_string_append(c, b);
+  CHECK(d == c, "exclusive string_append with spare capacity reallocated");
+  CHECK(((Str *)d)->size == 9 && ((Str *)d)->len == 8 && strcmp(((Str *)d)->d, "abcdecde") == 0,
+        "in-place string_append wrong");
+
+  // Shared COW append leaves original untouched.
+  d->rc = 2;
+  O *e = lean_string_append(d, b);
+  CHECK(e != d, "shared string_append mutated in place");
+  CHECK(d->rc == 1 && strcmp(((Str *)d)->d, "abcdecde") == 0, "shared append original corrupted");
+  CHECK(strcmp(((Str *)e)->d, "abcdecdecde") == 0 && ((Str *)e)->len == 11, "shared append result wrong");
+
+  // Empty append.
+  O *empty = lean_mk_string_unchecked("", 0, 0);
+  O *f = lean_string_append(e, empty);
+  CHECK(strcmp(((Str *)f)->d, "abcdecdecde") == 0 && ((Str *)f)->len == 11, "empty append wrong");
+
+  lean_dec_ref_cold(d);
+  lean_dec_ref_cold(f);
+  lean_dec_ref_cold(b);
+  lean_dec_ref_cold(empty);
+  CHECK(rt_live == 0, "string_append leaked");
+}
+
+static void test_panic_unreachable(void) {
+  int pfd[2];
+  CHECK(pipe(pfd) == 0, "pipe failed");
+  pid_t pid = fork();
+  CHECK(pid >= 0, "fork failed");
+  if (pid == 0) {
+    close(pfd[0]);
+    dup2(pfd[1], STDERR_FILENO);
+    close(pfd[1]);
+    lean_internal_panic_unreachable();
+    _exit(99);
+  }
+  close(pfd[1]);
+  char buf[128];
+  ssize_t n = read(pfd[0], buf, sizeof(buf) - 1);
+  close(pfd[0]);
+  buf[n > 0 ? n : 0] = 0;
+  int status = 0;
+  CHECK(waitpid(pid, &status, 0) == pid, "waitpid failed");
+  CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 3, "panic_unreachable exit code != 3");
+  CHECK(strcmp(buf, "stop: unreachable\n") == 0, "panic_unreachable stderr mismatch");
+}
+
+int main(void) {
+  test_dec_ref_cold();
+  test_byte_array_push();
+  test_byte_array_copy_slice();
+  test_string_to_utf8();
+  test_string_mk();
+  test_string_append();
+  test_panic_unreachable();
+  CHECK(rt_live == 0, "leaked objects remain at exit");
+  printf("test_mini_rc: 7 groups passed, rt_live=%llu\n", (unsigned long long)rt_live);
+  return 0;
+}

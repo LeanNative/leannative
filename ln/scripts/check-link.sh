@@ -40,9 +40,35 @@ if [ "$OS" = "Darwin" ]; then
   LINK_FLAGS=(-Wl,-dead_strip)
   EXTRA_LIBS=(-lc++ -liconv)
 else
-  CC_CMD=(cc -O2 -DNDEBUG -w -ffunction-sections -fdata-sections -I"$INC")
+  if [ -x "$SYSROOT/bin/clang" ]; then
+    CC_BIN="$SYSROOT/bin/clang"
+  else
+    CC_BIN="cc"
+  fi
+  CC_CMD=("$CC_BIN" -O2 -DNDEBUG -w -ffunction-sections -fdata-sections -I"$INC")
   LINK_FLAGS=(-Wl,--gc-sections)
-  EXTRA_LIBS=(-lstdc++ -lm -ldl -lpthread)
+  CXX_STATIC=()
+  CXX_DYNAMIC=()
+  for lib in libc++.a libc++abi.a libunwind.a; do
+    if [ -f "$SYSROOT/lib/$lib" ]; then
+      CXX_STATIC+=("$SYSROOT/lib/$lib")
+    elif [ -f "$SYSROOT/lib/libc/$lib" ]; then
+      CXX_STATIC+=("$SYSROOT/lib/libc/$lib")
+    fi
+  done
+  if [ ${#CXX_STATIC[@]} -eq 0 ]; then
+    for dir in "$SYSROOT/lib" "$SYSROOT/lib/libc"; do
+      if [ -f "$dir/libc++.so" ] || [ -f "$dir/libc++.so.1" ]; then
+        CXX_DYNAMIC+=(-L"$dir" -Wl,-rpath,"$dir")
+      fi
+    done
+    if [ ${#CXX_DYNAMIC[@]} -gt 0 ]; then
+      CXX_DYNAMIC+=(-lc++)
+    else
+      CXX_DYNAMIC=(-lstdc++)
+    fi
+  fi
+  EXTRA_LIBS=("${CXX_DYNAMIC[@]}" -lm -ldl -lpthread)
 fi
 
 for m in "${MODS[@]}"; do
@@ -67,7 +93,7 @@ if [ "$OS" = "Darwin" ]; then
   xcrun clang -O2 "${LINK_FLAGS[@]}" -o "$TMP/app-link-sample" "${OBJS[@]}" "${LIBS[@]}" "${EXTRA_LIBS[@]}"
   strip -x "$TMP/app-link-sample"
 else
-  cc -O2 "${LINK_FLAGS[@]}" -o "$TMP/app-link-sample" "${OBJS[@]}" -Wl,--start-group "${LIBS[@]}" -Wl,--end-group "${EXTRA_LIBS[@]}"
+  "$CC_BIN" -O2 "${LINK_FLAGS[@]}" -o "$TMP/app-link-sample" "${OBJS[@]}" -Wl,--start-group "${LIBS[@]}" ${CXX_STATIC[@]+"${CXX_STATIC[@]}"} -Wl,--end-group "${EXTRA_LIBS[@]}"
   strip --strip-unneeded "$TMP/app-link-sample"
 fi
 

@@ -8,8 +8,9 @@ Values as bytes. `put` appends a value to a buffer, `get` reads one at a place. 
 - `canon`: what `get` read is what `put` would have written. So a value has one form and any other is refused, a
   number padded with a zero byte for one.
 
-Nothing here bounds the size of a message: whoever receives the bytes does. A list's count is refused at once when
-fewer bytes than that are left, so memory is bounded by the message.
+Varints are capped at `maxVarintBytes` (9 bytes, 63 bits) so untrusted bytes cannot force big-`Nat` allocation before
+length or range checks refuse them. A list's count is refused at once when fewer bytes than that are left, so memory
+is bounded by the message.
 -/
 
 public section
@@ -38,10 +39,11 @@ end Starts
 class Codec (α : Type) where
   put : α → ByteArray → ByteArray
   get : ByteArray → Nat → Option (α × Nat)
+  fits : α → Prop := fun _ => True
   grow : ∀ a b, Starts b (put a b)
-  law : ∀ a b s, Starts (put a b) s → get s b.size = some (a, (put a b).size)
+  law : ∀ a b s, fits a → Starts (put a b) s → get s b.size = some (a, (put a b).size)
   canon : ∀ s i a j, i ≤ s.size → get s i = some (a, j) →
-    i ≤ j ∧ j ≤ s.size ∧ put a (s.extract 0 i) = s.extract 0 j
+    fits a ∧ i ≤ j ∧ j ≤ s.size ∧ put a (s.extract 0 i) = s.extract 0 j
 
 /-- A codec that writes at least one byte for every value: what a list's elements need, for its count to be held to
 the bytes that are left. -/
@@ -54,7 +56,7 @@ variable {α β : Type}
 
 theorem Solid.lt [c : Codec α] [Solid α] {s : ByteArray} {i j : Nat} {a : α} (hi : i ≤ s.size)
     (h : c.get s i = some (a, j)) : i < j := by
-  obtain ⟨_, hj, e⟩ := c.canon s i a j hi h
+  obtain ⟨_, _, hj, e⟩ := c.canon s i a j hi h
   have := Solid.pos a (s.extract 0 i)
   rw [e] at this; simp only [ByteArray.size_extract] at this; omega
 
@@ -64,7 +66,7 @@ instance byte : Codec UInt8 where
   put x b := b.push x
   get s i := if h : i < s.size then some (s[i], i + 1) else none
   grow x b := .push b x
-  law x b s := by
+  law x b s _ := by
     rintro ⟨c, rfl⟩
     have h : b.size < (b.push x ++ c).size := by simp [ByteArray.size_append]; omega
     rw [dite_eq_left h, ByteArray.getElem_append_left (by simp)]
@@ -78,7 +80,7 @@ instance byte : Codec UInt8 where
     · next hlt =>
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      refine ⟨by omega, by omega, ByteArray.ext ?_⟩
+      refine ⟨trivial, by omega, by omega, ByteArray.ext ?_⟩
       simp only [ByteArray.data_push, ByteArray.data_extract, ByteArray.getElem_eq_getElem_data]
       exact Array.push_extract_getElem hlt
     · cases h
@@ -97,8 +99,9 @@ theorem get_byte (s : ByteArray) (i : Nat) :
       | some a => some (a, j)
       | none => none
     | none => none
+  fits a := c.fits (to a)
   grow a := c.grow (to a)
-  law a b s hs := by simp [c.law (to a) b s hs, h]
+  law a b s hf hs := by simp [c.law (to a) b s hf hs, h]
   canon s i a j hi hg := by
     split at hg
     · next b k hb =>
@@ -106,7 +109,9 @@ theorem get_byte (s : ByteArray) (i : Nat) :
       · next a' ha =>
         simp only [Option.some.injEq, Prod.mk.injEq] at hg
         obtain ⟨rfl, rfl⟩ := hg
-        rw [h' _ _ ha]; exact c.canon s i b _ hi hb
+        obtain ⟨hfb, h1, h2, h3⟩ := c.canon s i b _ hi hb
+        rw [← h' _ _ ha] at hfb h3
+        exact ⟨hfb, h1, h2, h3⟩
       · cases hg
     · cases hg
 
@@ -127,8 +132,8 @@ instance unit : Codec Unit where
   put _ b := b
   get _ i := some ((), i)
   grow _ := .refl
-  law _ _ _ _ := rfl
-  canon s i a j hi h := by cases h; exact ⟨Nat.le_refl _, hi, rfl⟩
+  law _ _ _ _ _ := rfl
+  canon s i a j hi h := by cases h; exact ⟨trivial, Nat.le_refl _, hi, rfl⟩
 
 instance empty : Codec Empty where
   put x := nomatch x
@@ -154,9 +159,10 @@ instance sigma {β : α → Type} [c : Codec α] [d : ∀ a, Codec (β a)] : Cod
       | some (b, k) => some (⟨a, b⟩, k)
       | none => none
     | none => none
+  fits x := c.fits x.1 ∧ (d x.1).fits x.2
   grow x b := (c.grow x.1 b).trans ((d x.1).grow x.2 _)
-  law x b s hs := by
-    simp only [c.law x.1 b s (((d x.1).grow x.2 _).trans hs), (d x.1).law x.2 _ s hs]
+  law x b s hf hs := by
+    simp only [c.law x.1 b s hf.1 (((d x.1).grow x.2 _).trans hs), (d x.1).law x.2 _ s hf.2 hs]
   canon s i a j hi h := by
     split at h
     · next a' k ha =>
@@ -164,9 +170,9 @@ instance sigma {β : α → Type} [c : Codec α] [d : ∀ a, Codec (β a)] : Cod
       · next b k' hb =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        obtain ⟨h1, h2, h3⟩ := c.canon s i a' k hi ha
-        obtain ⟨h4, h5, h6⟩ := (d a').canon s k b _ h2 hb
-        exact ⟨Nat.le_trans h1 h4, h5, by rw [h3, h6]⟩
+        obtain ⟨hfa, h1, h2, h3⟩ := c.canon s i a' k hi ha
+        obtain ⟨hfb, h4, h5, h6⟩ := (d a').canon s k b _ h2 hb
+        exact ⟨⟨hfa, hfb⟩, Nat.le_trans h1 h4, h5, by rw [h3, h6]⟩
       · cases h
     · cases h
 
@@ -182,6 +188,12 @@ instance [c : Codec α] [Codec β] [h : Solid β] : Solid (α × β) :=
   ⟨fun a b => Nat.lt_of_le_of_lt (c.grow a.1 b).size_le (h.pos a.2 _)⟩
 
 /-! ## Numbers: seven bits a byte, the low ones first, the high bit set when more follow -/
+
+/-- Maximum bytes `Codec.nat.get` reads for one LEB128 varint (9 bytes = 63 bits). -/
+@[expose] def maxVarintBytes : Nat := 9
+
+/-- Exclusive upper bound for varints accepted by `Codec.nat.get` (`2 ^ 63`). -/
+@[expose] def maxVarint : Nat := 2 ^ (7 * maxVarintBytes)
 
 @[expose] def putNat (n : Nat) (b : ByteArray) : ByteArray :=
   if n < 128 then b.push n.toUInt8 else putNat (n / 128) (b.push (n % 128 + 128).toUInt8)
@@ -205,6 +217,7 @@ where
     | fuel + 1, i, unit, sum => if h : i < s.size then
         let x := s[i].toNat
         if x < 128 then if x = 0 ∧ unit ≠ 1 then none else some (sum + x * unit, i + 1)
+        else if fuel = 0 then none
         else go fuel (i + 1) (unit * 128) (sum + (x - 128) * unit)
       else none
 
@@ -219,16 +232,20 @@ private theorem getNatFast_go (s : ByteArray) : ∀ fuel i unit sum, 0 < unit �
     · simp only []
       split
       · rfl
-      · rw [getNatFast_go s fuel _ _ _ (by omega)]
-        have h1 : unit * 128 ≠ 1 := by omega
-        rcases getNat s fuel (i + 1) with _ | ⟨_ | n, k⟩
-        · rfl
-        · simp [h1]
-        · simp only [Nat.add_one_ne_zero, false_and, ite_false]
-          have h2 : ¬ ((n + 1) * 128 + (s[i].toNat - 128) = 0 ∧ unit ≠ 1) := by omega
-          rw [ite_eq_right h2]
-          simp only [Option.some.injEq, Prod.mk.injEq, and_true]
-          rw [Nat.add_mul ((n + 1) * 128), Nat.mul_assoc (n + 1), Nat.mul_comm 128 unit]; omega
+      · cases fuel with
+        | zero => simp [getNat]
+        | succ fuel' =>
+          simp only [Nat.add_one_ne_zero, ite_false]
+          rw [getNatFast_go s (fuel' + 1) _ _ _ (by omega)]
+          have h1 : unit * 128 ≠ 1 := by omega
+          rcases getNat s (fuel' + 1) (i + 1) with _ | ⟨_ | n, k⟩
+          · rfl
+          · simp [h1]
+          · simp only [Nat.add_one_ne_zero, false_and, ite_false]
+            have h2 : ¬ ((n + 1) * 128 + (s[i].toNat - 128) = 0 ∧ unit ≠ 1) := by omega
+            rw [ite_eq_right h2]
+            simp only [Option.some.injEq, Prod.mk.injEq, and_true]
+            rw [Nat.add_mul ((n + 1) * 128), Nat.mul_assoc (n + 1), Nat.mul_comm 128 unit]; omega
     · rfl
 
 @[csimp] theorem getNat_eq_fast : @getNat = @getNatFast := by
@@ -258,49 +275,72 @@ theorem putNat_lt (n : Nat) (b : ByteArray) : b.size < (putNat n b).size := by
     have := Starts.size_le (putNat_grow (n / 128) (b.push (n % 128 + 128).toUInt8))
     simp only [ByteArray.size_push] at this; omega
 
-theorem getNat_putNat (n : Nat) : ∀ b s fuel, Starts (putNat n b) s → s.size ≤ b.size + fuel →
+theorem putNat_size_le (n : Nat) : ∀ b k, 0 < k → n < 2 ^ (7 * k) → (putNat n b).size ≤ b.size + k := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro b k hk hbound
+    by_cases h : n < 128
+    · rw [putNat_small h]; simp; omega
+    · rw [putNat_big h]
+      obtain ⟨k, rfl⟩ : ∃ k', k = k' + 1 := ⟨k - 1, by omega⟩
+      have hdiv : n / 128 < 2 ^ (7 * k) := by
+        rw [Nat.mul_succ, Nat.pow_add] at hbound
+        have h128 : (2 : Nat) ^ 7 = 128 := by decide
+        rw [h128] at hbound; omega
+      have hk' : 0 < k := by
+        cases k with
+        | zero => simp at hdiv; omega
+        | succ _ => omega
+      have := ih (n / 128) (by omega) (b.push (n % 128 + 128).toUInt8) k hk' hdiv
+      simp only [ByteArray.size_push] at this; omega
+
+theorem getNat_putNat (n : Nat) : ∀ b s fuel, Starts (putNat n b) s → (putNat n b).size ≤ b.size + fuel →
     getNat s fuel b.size = some (n, (putNat n b).size) := by
   induction n using Nat.strongRecOn with
   | _ n ih =>
     intro b s fuel hs hf
     have hlt := Nat.lt_of_lt_of_le (putNat_lt n b) (Starts.size_le hs)
+    have hpos : 0 < fuel := by have := putNat_lt n b; omega
     obtain ⟨fuel, rfl⟩ : ∃ f, fuel = f + 1 := ⟨fuel - 1, by omega⟩
     unfold getNat
     rw [dite_eq_left hlt]
     by_cases h : n < 128
     · rw [putNat_small h] at hs ⊢
-      have hb := byte.law _ b s hs
+      have hb := byte.law _ b s trivial hs
       change (if h : b.size < s.size then some (s[b.size], b.size + 1) else none) = some (_, (b.push _).size) at hb
       rw [dite_eq_left hlt] at hb
       simp only [Option.some.injEq, Prod.mk.injEq] at hb
       have hn : n.toUInt8.toNat = n := by simp; omega
       rw [hb.1, hn, ite_eq_left h]; simp
-    · rw [putNat_big h] at hs ⊢
-      have hb := byte.law _ b s ((putNat_grow _ _).trans hs)
+    · rw [putNat_big h] at hs hf ⊢
+      have hb := byte.law _ b s trivial ((putNat_grow _ _).trans hs)
       change (if h : b.size < s.size then some (s[b.size], b.size + 1) else none) = some (_, (b.push _).size) at hb
       rw [dite_eq_left hlt] at hb
       simp only [Option.some.injEq, Prod.mk.injEq] at hb
       have hx : (n % 128 + 128).toUInt8.toNat = n % 128 + 128 := by simp; omega
-      have := ih (n / 128) (by omega) (b.push (n % 128 + 128).toUInt8) s fuel hs (by simp; omega)
+      have := ih (n / 128) (by omega) (b.push (n % 128 + 128).toUInt8) s fuel hs (by rw [ByteArray.size_push]; omega)
       rw [ByteArray.size_push] at this
       rw [hb.1, hx, this, ite_eq_right (by omega)]
       obtain ⟨m, hm⟩ : ∃ m, n / 128 = m + 1 := ⟨n / 128 - 1, by omega⟩
       rw [hm]; simp only [Option.some.injEq, Prod.mk.injEq, and_true]; omega
 
 theorem getNat_canon (s : ByteArray) : ∀ fuel i n j, getNat s fuel i = some (n, j) →
-    i ≤ j ∧ j ≤ s.size ∧ putNat n (s.extract 0 i) = s.extract 0 j
+    n < 2 ^ (7 * fuel) ∧ i ≤ j ∧ j ≤ s.size ∧ putNat n (s.extract 0 i) = s.extract 0 j
   | 0, _, _, _, h => by cases h
   | fuel + 1, i, n, j, h => by
     unfold getNat at h
     split at h
     · next hi =>
       have push : ∀ x : UInt8, x = s[i] → (s.extract 0 i).push x = s.extract 0 (i + 1) := fun x hx =>
-        hx ▸ (byte.canon s i s[i] (i + 1) (by omega) (by change dite _ _ _ = _; rw [dite_eq_left hi])).2.2
+        hx ▸ (byte.canon s i s[i] (i + 1) (by omega) (by change dite _ _ _ = _; rw [dite_eq_left hi])).2.2.2
       split at h
       · next hx =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        refine ⟨by omega, by omega, ?_⟩
+        have h128 : (128 : Nat) ≤ 2 ^ (7 * (fuel + 1)) := by
+          have : (2 : Nat) ^ 7 = 128 := by decide
+          rw [← this]; exact Nat.pow_le_pow_right (by decide) (by omega)
+        refine ⟨by omega, by omega, by omega, ?_⟩
         rw [putNat_small hx]; exact push _ (by simp)
       · next hx =>
         split at h
@@ -308,9 +348,11 @@ theorem getNat_canon (s : ByteArray) : ∀ fuel i n j, getNat s fuel i = some (n
         · next n' k hk =>
           simp only [Option.some.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
-          obtain ⟨h1, h2, h3⟩ := getNat_canon s fuel (i + 1) _ _ hk
+          obtain ⟨hbound, h1, h2, h3⟩ := getNat_canon s fuel (i + 1) _ _ hk
           have hb : s[i].toNat < 256 := s[i].toNat_lt
-          refine ⟨by omega, h2, ?_⟩
+          have hpow : 2 ^ (7 * (fuel + 1)) = 2 ^ (7 * fuel) * 128 := by
+            rw [Nat.mul_succ, Nat.pow_add]
+          refine ⟨by omega, by omega, h2, ?_⟩
           rw [putNat_big (by omega), push _ (by
             have e : ((n' + 1) * 128 + (s[i].toNat - 128)) % 128 + 128 = s[i].toNat := by omega
             rw [e]; simp)]
@@ -321,10 +363,17 @@ theorem getNat_canon (s : ByteArray) : ∀ fuel i n j, getNat s fuel i = some (n
 
 instance nat : Codec Nat where
   put := putNat
-  get s i := getNat s (s.size - i) i
+  get s i := getNat s (min (s.size - i) maxVarintBytes) i
+  fits n := n < maxVarint
   grow := putNat_grow
-  law n b s hs := getNat_putNat n b s _ hs (by omega)
-  canon s i n j _ h := getNat_canon s _ i n j h
+  law n b s hn hs := by
+    have hlen := putNat_size_le n b maxVarintBytes (by decide) hn
+    have hsz := hs.size_le
+    exact getNat_putNat n b s _ hs (by omega)
+  canon s i n j _ h := by
+    obtain ⟨hbound, h1, h2, h3⟩ := getNat_canon s _ i n j h
+    refine ⟨Nat.lt_of_lt_of_le hbound (Nat.pow_le_pow_right (by decide) ?_), h1, h2, h3⟩
+    unfold maxVarintBytes; omega
 
 instance : Solid Nat := ⟨putNat_lt⟩
 
@@ -358,9 +407,10 @@ instance bytes : Codec ByteArray where
   get s i := match nat.get s i with
     | some (n, j) => if j + n ≤ s.size then some (s.extract j (j + n), j + n) else none
     | none => none
+  fits x := x.size < maxVarint
   grow x b := (putNat_grow _ b).trans (.append _ _)
-  law x b s hs := by
-    rw [nat.law x.size b s ((Starts.append _ _).trans hs), put_nat]
+  law x b s hf hs := by
+    rw [nat.law x.size b s hf ((Starts.append _ _).trans hs), put_nat]
     obtain ⟨c, rfl⟩ := hs
     have hle : (putNat x.size b).size + x.size ≤ ((putNat x.size b ++ x) ++ c).size := by
       simp only [ByteArray.size_append]; omega
@@ -373,9 +423,9 @@ instance bytes : Codec ByteArray where
       · next hk =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        obtain ⟨h1, h2, h3⟩ := nat.canon s i n k hi hn
+        obtain ⟨hfn, h1, h2, h3⟩ := nat.canon s i n k hi hn
         have hz : (s.extract k (k + n)).size = n := by simp only [ByteArray.size_extract]; omega
-        refine ⟨by omega, hk, ?_⟩
+        refine ⟨by change (s.extract k (k + n)).size < maxVarint; rw [hz]; exact hfn, by omega, hk, ?_⟩
         rw [hz, ← put_nat, h3, ByteArray.extract_append_extract]
         congr 1 <;> omega
       · cases h
@@ -454,11 +504,12 @@ theorem getAll_putAll {put : α → ByteArray → ByteArray} {get : ByteArray �
     simp only [List.length_cons, getAll, h1, h2]; rfl
 
 /-- What `canon` says, of items one after another. -/
-theorem getAll_canon {put : α → ByteArray → ByteArray} {get : ByteArray → Nat → Option (α × Nat)} {s : ByteArray}
-    (hc : ∀ i a j, i ≤ s.size → get s i = some (a, j) → i ≤ j ∧ j ≤ s.size ∧ put a (s.extract 0 i) = s.extract 0 j) :
+theorem getAll_canon {put : α → ByteArray → ByteArray} {get : ByteArray → Nat → Option (α × Nat)} {fits : α → Prop}
+    {s : ByteArray}
+    (hc : ∀ i a j, i ≤ s.size → get s i = some (a, j) → fits a ∧ i ≤ j ∧ j ≤ s.size ∧ put a (s.extract 0 i) = s.extract 0 j) :
     ∀ n i xs j, i ≤ s.size → getAll get s n i = some (xs, j) →
-      xs.length = n ∧ i ≤ j ∧ j ≤ s.size ∧ putAll put xs (s.extract 0 i) = s.extract 0 j
-  | 0, i, xs, j, hi, h => by cases h; exact ⟨rfl, Nat.le_refl _, hi, rfl⟩
+      (∀ x ∈ xs, fits x) ∧ xs.length = n ∧ i ≤ j ∧ j ≤ s.size ∧ putAll put xs (s.extract 0 i) = s.extract 0 j
+  | 0, i, xs, j, hi, h => by cases h; exact ⟨by simp, rfl, Nat.le_refl _, hi, rfl⟩
   | n + 1, i, xs, j, hi, h => by
     rw [getAll] at h
     split at h
@@ -468,9 +519,10 @@ theorem getAll_canon {put : α → ByteArray → ByteArray} {get : ByteArray →
       · next ys k' hy =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        obtain ⟨h1, h2, h3⟩ := hc _ _ _ hi hx
-        obtain ⟨h4, h5, h6, h7⟩ := getAll_canon hc n k ys _ h2 hy
-        refine ⟨by simp [h4], by omega, h6, ?_⟩
+        obtain ⟨hfx, h1, h2, h3⟩ := hc _ _ _ hi hx
+        obtain ⟨hfys, h4, h5, h6, h7⟩ := getAll_canon hc n k ys _ h2 hy
+        refine ⟨by intro y hy; rcases List.mem_cons.1 hy with rfl | hy; exact hfx; exact hfys y hy,
+          by simp [h4], by omega, h6, ?_⟩
         change putAll put ys (put x _) = _
         rw [h3, h7]
       · cases h
@@ -480,21 +532,22 @@ instance list [c : Codec α] [Solid α] : Codec (List α) where
   get s i := match nat.get s i with
     | some (n, j) => if n ≤ s.size - j then getAll c.get s n j else none
     | none => none
+  fits xs := xs.length < maxVarint ∧ ∀ x ∈ xs, c.fits x
   grow xs b := (nat.grow _ b).trans (putAll_grow xs (fun x _ => c.grow x) _)
-  law xs b s hs := by
-    rw [nat.law xs.length b s ((putAll_grow xs (fun x _ => c.grow x) _).trans hs)]
+  law xs b s hf hs := by
+    rw [nat.law xs.length b s hf.1 ((putAll_grow xs (fun x _ => c.grow x) _).trans hs)]
     have h1 := putAll_length (put := c.put) xs (fun x _ => Solid.pos x) (nat.put xs.length b)
     have h2 := hs.size_le
     simp only []
     rw [ite_eq_left (by omega)]
-    exact getAll_putAll xs (fun x _ => c.grow x) _ s (fun x _ b _ => c.law x b s) hs
+    exact getAll_putAll xs (fun x _ => c.grow x) _ s (fun x hx b _ => c.law x b s (hf.2 x hx)) hs
   canon s i xs j hi h := by
     split at h
     · next n k hn =>
       split at h
-      · obtain ⟨h1, h2, h3⟩ := nat.canon s i n k hi hn
-        obtain ⟨h4, h5, h6, h7⟩ := getAll_canon (fun i a j => c.canon s i a j) n k xs j h2 h
-        exact ⟨by omega, h6, by rw [h4, h3, h7]⟩
+      · obtain ⟨hfn, h1, h2, h3⟩ := nat.canon s i n k hi hn
+        obtain ⟨hfxs, h4, h5, h6, h7⟩ := getAll_canon (fun i a j => c.canon s i a j) n k xs j h2 h
+        exact ⟨⟨h4 ▸ hfn, hfxs⟩, by omega, h6, by rw [h4, h3, h7]⟩
       · cases h
     · cases h
 
@@ -511,26 +564,30 @@ instance option [c : Codec α] : Codec (Option α) where
       | some (a, k) => some (some a, k)
       | none => none
     | none => none
+  fits
+    | none => True
+    | some a => c.fits a
   grow
     | none, b => bool.grow false b
     | some a, b => (bool.grow true b).trans (c.grow a _)
   law
-    | none, b, s, hs => by simp only [bool.law false b s hs]
-    | some a, b, s, hs => by simp only [bool.law true b s ((c.grow a _).trans hs), c.law a _ s hs]
+    | none, b, s, _, hs => by simp only [bool.law false b s trivial hs]
+    | some a, b, s, hf, hs => by simp only [bool.law true b s trivial ((c.grow a _).trans hs), c.law a _ s hf hs]
   canon s i a j hi h := by
     split at h
     · next k hk =>
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      exact bool.canon s i false _ hi hk
+      obtain ⟨_, h1, h2, h3⟩ := bool.canon s i false _ hi hk
+      exact ⟨trivial, h1, h2, h3⟩
     · next k hk =>
-      obtain ⟨h1, h2, h3⟩ := bool.canon s i true _ hi hk
+      obtain ⟨_, h1, h2, h3⟩ := bool.canon s i true _ hi hk
       split at h
       · next a' k' ha =>
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        obtain ⟨h4, h5, h6⟩ := c.canon s k a' _ h2 ha
-        exact ⟨by omega, h5, by simp only [h3, h6]⟩
+        obtain ⟨hfa, h4, h5, h6⟩ := c.canon s k a' _ h2 ha
+        exact ⟨hfa, by omega, h5, by simp only [h3, h6]⟩
       · cases h
     · cases h
 
@@ -563,23 +620,23 @@ instance [c : Codec α] : Solid (Option α) := ⟨fun
   | some (a, j) => if j = s.size then some a else none
   | none => none
 
-theorem whole?_alone [c : Codec α] (a : α) : whole? (alone a) = some a := by
-  have := c.law a .empty (alone a) (.refl _)
+theorem whole?_alone [c : Codec α] (a : α) (hf : c.fits a) : whole? (alone a) = some a := by
+  have := c.law a .empty (alone a) hf (.refl _)
   rw [ByteArray.size_empty] at this
   simp only [whole?, this]; simp [alone]
 
-theorem alone_of_whole? [c : Codec α] {s : ByteArray} {a : α} (h : whole? s = some a) : alone a = s := by
+theorem alone_of_whole? [c : Codec α] {s : ByteArray} {a : α} (h : whole? s = some a) : c.fits a ∧ alone a = s := by
   unfold whole? at h
   split at h
   · next a' j hg =>
     split at h <;> cases h
     next hj =>
-    obtain ⟨_, _, e⟩ := c.canon s 0 a j (by omega) hg
-    rw [ByteArray.extract_same, hj, ByteArray.extract_zero_size] at e; exact e
+    obtain ⟨hf, _, _, e⟩ := c.canon s 0 a j (by omega) hg
+    rw [ByteArray.extract_same, hj, ByteArray.extract_zero_size] at e; exact ⟨hf, e⟩
   · cases h
 
-theorem whole?_iff [Codec α] {s : ByteArray} {a : α} : whole? s = some a ↔ s = alone a :=
-  ⟨fun h => (alone_of_whole? h).symm, fun h => h ▸ whole?_alone a⟩
+theorem whole?_iff [c : Codec α] {s : ByteArray} {a : α} : whole? s = some a ↔ c.fits a ∧ s = alone a :=
+  ⟨fun h => let ⟨hf, e⟩ := alone_of_whole? h; ⟨hf, e.symm⟩, fun ⟨hf, h⟩ => h ▸ whole?_alone a hf⟩
 
 end Codec
 

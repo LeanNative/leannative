@@ -255,9 +255,10 @@ in that slot, or cannot read the value. Whether the message is still what was me
   | none => false
 
 /-- At a node with a handler in the slot, a value written for it makes that handler's message. -/
-theorem fire_write {k id d p h cs} {i : Nat} {s : σ.Slot k} (hs : (σ.slots k)[i]? = some s) (v : σ.Payload k p s) :
+theorem fire_write {k id d p h cs} {i : Nat} {s : σ.Slot k} (hs : (σ.slots k)[i]? = some s) (v : σ.Payload k p s)
+    (hf : (Schema.Data.payloadCodec k p s).fits v) :
     fire (node (F := Handler msg) k id d p h cs) i (Schema.write k p s v) = (h s).map (· v) := by
-  simp only [fire, Schema.read_write hs]
+  simp only [fire, Schema.read_write hs v hf]
 
 theorem takes_toWire (n : View σ msg) (i : Nat) (b : ByteArray) : n.toWire.takes i b = (n.fire i b).isSome := by
   cases n with | node k id d p h cs =>

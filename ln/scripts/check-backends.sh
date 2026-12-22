@@ -33,24 +33,48 @@ MODS=(
   Tests/BackendProbe
 )
 
+CXX_STATIC=()
 if [ "$OS" = "Darwin" ] && [ "$ARCH" = "arm64" ]; then
   SILICON_FLAGS=(--arch arm64 --format macho64 --platform macos --minos 15.0)
   CC_CMD=(xcrun clang -arch arm64 -mmacosx-version-min=15.0 -O2 -DNDEBUG -w)
   SHIM_CC="xcrun clang -arch arm64"
   LINK_FLAGS=(-Wl,-dead_strip)
   EXTRA_LIBS=(-lc++ -liconv)
-elif [ "$OS" = "Linux" ] && [ "$ARCH" = "x86_64" ]; then
-  SILICON_FLAGS=(--arch x86_64 --format elf64)
-  CC_CMD=(cc -O2 -DNDEBUG -w -ffunction-sections -fdata-sections)
-  SHIM_CC="cc"
+elif [ "$OS" = "Linux" ] && { [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "aarch64" ]; }; then
+  if [ "$ARCH" = "x86_64" ]; then
+    SILICON_FLAGS=(--arch x86_64 --format elf64)
+  else
+    SILICON_FLAGS=(--arch arm64 --format elf64)
+  fi
+  if [ -x "$SYSROOT/bin/clang" ]; then
+    CC_BIN="$SYSROOT/bin/clang"
+  else
+    CC_BIN="cc"
+  fi
+  CC_CMD=("$CC_BIN" -O2 -DNDEBUG -w -ffunction-sections -fdata-sections)
+  SHIM_CC="$CC_BIN"
   LINK_FLAGS=(-Wl,--gc-sections)
-  EXTRA_LIBS=(-lstdc++ -lm -ldl -lpthread)
-elif [ "$OS" = "Linux" ] && [ "$ARCH" = "aarch64" ]; then
-  SILICON_FLAGS=(--arch arm64 --format elf64)
-  CC_CMD=(cc -O2 -DNDEBUG -w -ffunction-sections -fdata-sections)
-  SHIM_CC="cc"
-  LINK_FLAGS=(-Wl,--gc-sections)
-  EXTRA_LIBS=(-lstdc++ -lm -ldl -lpthread)
+  CXX_DYNAMIC=()
+  for lib in libc++.a libc++abi.a libunwind.a; do
+    if [ -f "$SYSROOT/lib/$lib" ]; then
+      CXX_STATIC+=("$SYSROOT/lib/$lib")
+    elif [ -f "$SYSROOT/lib/libc/$lib" ]; then
+      CXX_STATIC+=("$SYSROOT/lib/libc/$lib")
+    fi
+  done
+  if [ ${#CXX_STATIC[@]} -eq 0 ]; then
+    for dir in "$SYSROOT/lib" "$SYSROOT/lib/libc"; do
+      if [ -f "$dir/libc++.so" ] || [ -f "$dir/libc++.so.1" ]; then
+        CXX_DYNAMIC+=(-L"$dir" -Wl,-rpath,"$dir")
+      fi
+    done
+    if [ ${#CXX_DYNAMIC[@]} -gt 0 ]; then
+      CXX_DYNAMIC+=(-lc++)
+    else
+      CXX_DYNAMIC=(-lstdc++)
+    fi
+  fi
+  EXTRA_LIBS=("${CXX_DYNAMIC[@]}" -lm -ldl -lpthread)
 else
   echo "check-backends: unsupported host $OS $ARCH" >&2
   exit 2
@@ -90,8 +114,8 @@ if [ "$OS" = "Darwin" ]; then
   "${CC_CMD[@]}" "${LINK_FLAGS[@]}" -o "$TMP/probe-c" "${C_OBJS[@]}" "${LIBS[@]}" "${EXTRA_LIBS[@]}"
   "${CC_CMD[@]}" "${LINK_FLAGS[@]}" -o "$TMP/probe-silicon" "${S_OBJS[@]}" "${LIBS[@]}" "${EXTRA_LIBS[@]}"
 else
-  "${CC_CMD[@]}" "${LINK_FLAGS[@]}" -o "$TMP/probe-c" "${C_OBJS[@]}" -Wl,--start-group "${LIBS[@]}" -Wl,--end-group "${EXTRA_LIBS[@]}"
-  "${CC_CMD[@]}" "${LINK_FLAGS[@]}" -o "$TMP/probe-silicon" "${S_OBJS[@]}" -Wl,--start-group "${LIBS[@]}" -Wl,--end-group "${EXTRA_LIBS[@]}"
+  "${CC_CMD[@]}" "${LINK_FLAGS[@]}" -o "$TMP/probe-c" "${C_OBJS[@]}" -Wl,--start-group "${LIBS[@]}" ${CXX_STATIC[@]+"${CXX_STATIC[@]}"} -Wl,--end-group "${EXTRA_LIBS[@]}"
+  "${CC_CMD[@]}" "${LINK_FLAGS[@]}" -o "$TMP/probe-silicon" "${S_OBJS[@]}" -Wl,--start-group "${LIBS[@]}" ${CXX_STATIC[@]+"${CXX_STATIC[@]}"} -Wl,--end-group "${EXTRA_LIBS[@]}"
 fi
 
 "$TMP/probe-c" > "$TMP/out-c.txt"
