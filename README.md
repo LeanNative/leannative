@@ -401,7 +401,8 @@ docs/BRIDGES.md             capabilities that need an app-owned bridge (Swift-on
   ios-release.yml           the reusable release workflow for an app (TestFlight, GitHub release)
   check.yml                 this repository's own CI in tiers (docs/CI.md): on a pull request, make check, every
                             example's builds and `simple`'s journey as a simulator smoke test; on `main`, also every
-                            UI test and journey and the media; nightly, native-demo's UI tests under Mac Catalyst
+                            UI test and journey and the media; nightly, native-demo's UI tests under Mac Catalyst;
+                            and ln/'s build and tests when it changes
 framework/
   lean/                     Lake package `leannative`
     LeanNative/                Html, Wire, Erase, Program, Spec, Cmd (proven core); Json, Cli, CmdCli, Selftest,
@@ -420,6 +421,8 @@ examples/
   simple/                   the smallest useful app, one capability
   bluetooth-auth/           Face ID, Bluetooth LE and the keychain, with a scripted sensor for test mode
   native-demo/              every capability in one app, no Swift
+ln/                         the rewrite, started beside framework/ on a newer compiler: its pins, test framework
+                            and `lntool doctor`; no app uses it yet (ln/README.md)
 ```
 
 Until 2026-10-28 the framework also had a generated mode: `elmgen` printed a SwiftUI app from the proven

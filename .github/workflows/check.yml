@@ -17,9 +17,12 @@ name: check
 #   a pull request that touches examples/native-demo or examples/bluetooth-auth also runs that example's
 #               journeys and spec check (without media)
 #
-# `check`: the one status the ruleset requires. It passes when `changes` passed and `old-stack` passed or was
-# skipped because the pull request changed only documentation; anything else fails it, so a failure upstream
-# can never turn into a skipped, and so passing, required check.
+# `ln-headless` (Linux), the new tree `ln/`, when a pull request changes it or this workflow, and on `main`: its
+#   build, its tests and `lntool doctor --headless`, on the toolchain ln/lean-toolchain names.
+#
+# `check`: the one status the ruleset requires. It passes when `changes` passed and `old-stack` and `ln-headless`
+# each passed or were skipped because the pull request changed nothing they check; anything else fails it, so a
+# failure upstream can never turn into a skipped, and so passing, required check.
 #
 # `ui-catalyst` (nightly, and a manual run): native-demo's UI tests under Mac Catalyst, with the real mouse and
 # keyboard of the runner's logged-in session, so always on GitHub's runner. `old-stack` may run on the
@@ -53,6 +56,7 @@ jobs:
       full: ${{ steps.what.outputs.full }}
       native_demo: ${{ steps.what.outputs.native_demo }}
       bluetooth_auth: ${{ steps.what.outputs.bluetooth_auth }}
+      ln: ${{ steps.what.outputs.ln }}
     steps:
       # a pull request's checkout is the merge commit: with its parents, HEAD^1 is the base it merges into
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,7 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" != pull_request ]; then
-            printf 'run=1\nfull=1\nnative_demo=1\nbluetooth_auth=1\n' >> "$GITHUB_OUTPUT"
+            printf 'run=1\nfull=1\nnative_demo=1\nbluetooth_auth=1\nln=1\n' >> "$GITHUB_OUTPUT"
             echo "a $EVENT run: everything"
             exit 0
           fi
@@ -80,8 +84,10 @@ jobs:
           full=0; [ "$FULL_LABEL" = true ] && full=1
           nd=0; grep -q '^examples/native-demo/' "$RUNNER_TEMP/changed" && nd=1
           ba=0; grep -q '^examples/bluetooth-auth/' "$RUNNER_TEMP/changed" && ba=1
-          printf 'run=%s\nfull=%s\nnative_demo=%s\nbluetooth_auth=%s\n' "$run" "$full" "$nd" "$ba" >> "$GITHUB_OUTPUT"
-          echo "run=$run full=$full native-demo journeys=$nd bluetooth-auth journeys=$ba"
+          # of the changed files that are not documentation, so a change to ln/'s Markdown alone runs nothing
+          ln=0; grep -qE '^(ln/|\.github/workflows/check\.yml$)' <<< "$code" && ln=1
+          printf 'run=%s\nfull=%s\nnative_demo=%s\nbluetooth_auth=%s\nln=%s\n' "$run" "$full" "$nd" "$ba" "$ln" >> "$GITHUB_OUTPUT"
+          echo "run=$run full=$full native-demo journeys=$nd bluetooth-auth journeys=$ba ln=$ln"
 
   old-stack:
     needs: changes
@@ -339,11 +345,50 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # The new tree, headless. The toolchain is ln/lean-toolchain's, a leanplusplus/lean4 release, not framework/'s.
+  ln-headless:
+    needs: changes
+    if: needs.changes.outputs.ln == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ln
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: elan and the toolchain ln/lean-toolchain names
+        run: |
+          set -euo pipefail
+          ELAN_INIT="$(mktemp)"
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/58e8d545e33641f66dbcbd22c4283109e71757be/elan-init.sh -o "$ELAN_INIT"
+          printf '4bacca9502cb89736fe63d2685abc2947cfbf34dc87673504f1bb4c43eda9264  %s\n' "$ELAN_INIT" | shasum -a 256 -c -
+          sh "$ELAN_INIT" -y --default-toolchain none --no-modify-path
+          rm -f "$ELAN_INIT"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+          "$HOME/.elan/bin/lean" --version
+      - name: lake build
+        run: lake build --wfail
+      - name: lntest
+        run: lake exe lntest --ndjson "$RUNNER_TEMP/lntest.ndjson"
+      - name: lntool doctor
+        run: lake exe lntool doctor --headless
+      - name: Preserve the test results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ln-headless-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/lntest.ndjson
+          if-no-files-found: warn
+          retention-days: 14
+
   # The status the ruleset requires. A skipped job counts as passed there, so this one never is: it runs
-  # whatever happened above, and passes only when `changes` passed and `old-stack` passed, or was skipped because
-  # the pull request changed only documentation.
+  # whatever happened above, and passes only when `changes` passed and `old-stack` and `ln-headless` each passed,
+  # or were skipped because the pull request changed nothing they check.
   check:
-    needs: [changes, old-stack]
+    needs: [changes, old-stack, ln-headless]
     if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -352,15 +397,22 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           OLD_STACK: ${{ needs.old-stack.result }}
+          LN_HEADLESS: ${{ needs.ln-headless.result }}
           RUN: ${{ needs.changes.outputs.run }}
+          LN: ${{ needs.changes.outputs.ln }}
         run: |
-          echo "changes: $CHANGES; old-stack: $OLD_STACK (run=$RUN)"
+          echo "changes: $CHANGES; old-stack: $OLD_STACK (run=$RUN); ln-headless: $LN_HEADLESS (ln=$LN)"
           [ "$CHANGES" = success ] || { echo "::error::changes: $CHANGES"; exit 1; }
           if [ "$RUN" = 1 ]; then
             [ "$OLD_STACK" = success ] || { echo "::error::old-stack: $OLD_STACK"; exit 1; }
           else
             [ "$OLD_STACK" = skipped ] || { echo "::error::old-stack: $OLD_STACK on a documentation-only change"; exit 1; }
             echo "documentation only: nothing to build"
+          fi
+          if [ "$LN" = 1 ]; then
+            [ "$LN_HEADLESS" = success ] || { echo "::error::ln-headless: $LN_HEADLESS"; exit 1; }
+          else
+            [ "$LN_HEADLESS" = skipped ] || { echo "::error::ln-headless: $LN_HEADLESS on a change outside ln/"; exit 1; }
           fi
 
   # the UI tests under Mac Catalyst, nightly, on the runner's own logged-in session: the kit's click and
