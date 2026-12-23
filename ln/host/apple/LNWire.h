@@ -297,6 +297,8 @@ void ln_buf_free(LNBuf *b);
 bool ln_buf_push(LNBuf *b, uint8_t v);
 bool ln_buf_append(LNBuf *b, const uint8_t *data, size_t len);
 
+bool ln_put_bool(LNBuf *b, bool v);
+bool ln_get_bool(const uint8_t *s, size_t len, size_t *pos, bool *out);
 bool ln_put_nat(LNBuf *b, uint64_t n);
 bool ln_get_nat(const uint8_t *s, size_t len, size_t *pos, uint64_t *out);
 bool ln_put_bytes(LNBuf *b, const uint8_t *data, size_t n);
@@ -352,6 +354,9 @@ typedef struct {
     uint8_t *(*set_env_fn)(uint64_t handle, uint32_t width, uint8_t dark, size_t *out_len);
     uint8_t *(*drain_asks_fn)(uint64_t handle, size_t *out_len);
     void (*free_fn)(uint64_t handle);
+    uint8_t *(*fire_timer_fn)(uint64_t handle, uint64_t timer_id, size_t *out_len);
+    uint8_t *(*emit_sub_fn)(uint64_t handle, uint64_t sub_id, const uint8_t *payload, size_t payload_len,
+                            size_t *out_len);
 } LNHostBackend;
 
 #ifdef __cplusplus

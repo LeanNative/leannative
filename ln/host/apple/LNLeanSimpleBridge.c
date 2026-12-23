@@ -15,6 +15,8 @@ extern lean_obj_res ln_simple_take_patches(uint64_t handle);
 extern lean_obj_res ln_simple_step_event(uint64_t handle, lean_obj_arg event_bytes);
 extern lean_obj_res ln_simple_reply_cap(uint64_t handle, uint64_t call_id, uint8_t is_ok,
                                         uint32_t err_code, lean_obj_arg payload);
+extern lean_obj_res ln_simple_fire_timer(uint64_t handle, uint64_t timer_id);
+extern lean_obj_res ln_simple_emit_sub(uint64_t handle, uint64_t sub_id, lean_obj_arg payload);
 extern lean_obj_res ln_simple_set_env(uint64_t handle, uint32_t width, uint8_t dark);
 extern lean_obj_res ln_simple_drain_asks(uint64_t handle);
 extern lean_obj_res ln_simple_free(uint64_t handle);
@@ -108,6 +110,18 @@ static void bridge_free(uint64_t handle) {
     lean_dec(res);
 }
 
+static uint8_t *bridge_fire_timer(uint64_t handle, uint64_t timer_id, size_t *out_len) {
+    lean_obj_res res = ln_simple_fire_timer(handle, timer_id);
+    return ln_consume_io_byte_array(res, out_len);
+}
+
+static uint8_t *bridge_emit_sub(uint64_t handle, uint64_t sub_id, const uint8_t *payload,
+                                size_t payload_len, size_t *out_len) {
+    lean_object *ba = ln_make_byte_array(payload, payload_len);
+    lean_obj_res res = ln_simple_emit_sub(handle, sub_id, ba);
+    return ln_consume_io_byte_array(res, out_len);
+}
+
 LNHostBackend ln_simple_backend(void) {
     LNHostBackend b = {
         .init_fn = bridge_init,
@@ -117,6 +131,8 @@ LNHostBackend ln_simple_backend(void) {
         .set_env_fn = bridge_set_env,
         .drain_asks_fn = bridge_drain_asks,
         .free_fn = bridge_free,
+        .fire_timer_fn = bridge_fire_timer,
+        .emit_sub_fn = bridge_emit_sub,
     };
     return b;
 }
