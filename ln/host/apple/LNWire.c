@@ -141,11 +141,11 @@ static bool ln_get_byte(const uint8_t *s, size_t len, size_t *pos, uint8_t *out)
     return true;
 }
 
-static bool ln_put_bool(LNBuf *b, bool v) {
+bool ln_put_bool(LNBuf *b, bool v) {
     return ln_buf_push(b, v ? 1u : 0u);
 }
 
-static bool ln_get_bool(const uint8_t *s, size_t len, size_t *pos, bool *out) {
+bool ln_get_bool(const uint8_t *s, size_t len, size_t *pos, bool *out) {
     uint8_t v = 0;
     if (!ln_get_byte(s, len, pos, &v)) return false;
     if (v == 0) { *out = false; return true; }

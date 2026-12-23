@@ -12,21 +12,21 @@ version = 1
 # The compiler. Its toolchain id is the one line of the file named here, which elan also reads, and is written
 # nowhere else; {version} in an asset's name is that id's version.
 compiler.toolchain-file = lean-toolchain
-compiler.githash = 18178a9bec181778a94853331aa30a1fca6712af
+compiler.githash = 3a726320f43ebca1b93894487d33bc5839a5d03f
 compiler.darwin_aarch64.asset = lean-{version}-darwin_aarch64.tar.zst
-compiler.darwin_aarch64.sha256 = 0aed4a76d8e6df889d6cbef0027881f5f4d6bdafbdf7c4edf7f55cde5e6b24dc
+compiler.darwin_aarch64.sha256 = 87629143401eaef8f2efa81e68a6c1a40abf1b7e57a6fdf0be2dec6b7abd6cbf
 compiler.darwin.asset = lean-{version}-darwin.tar.zst
-compiler.darwin.sha256 = 7773913d0440afd98f4870272654ab036e7050d79afe93736e2ccc9329c07dba
+compiler.darwin.sha256 = 1c03a9b3051c5f09472b1250bb9dbfc74cd356ca0f83877283314b3b37b87be3
 compiler.linux.asset = lean-{version}-linux.tar.zst
-compiler.linux.sha256 = 9eae553663185a5c084ed6011e8f15a722fd3189cc7486e9c0f6c13c0bb468d1
+compiler.linux.sha256 = 6fbefe86cdfa9b79a5118cc85cef6319b338129ce29c7ed13edbc492c209dc3a
 
 # lean-silicon, the native backend: pinned release binaries built from this commit.
 lean-silicon.repo = leanplusplus/lean-silicon
-lean-silicon.version = v0.2.0
-lean-silicon.commit = 1ee5e1a6cc0f87451edc5248bd2d1af3649f58ba
-lean-silicon.darwin_aarch64.sha256 = 57d0437344d5642fe710fc8679f8f1e6e1c3d6a1c49713be511b7f098cffba15
-lean-silicon.linux.sha256 = b990be25042e8e3b4acc8a2a5accd783c3f2a48ead9779768e7f683907ef8a3d
+lean-silicon.version = v0.2.1
+lean-silicon.commit = 3933f92a8c66e26b1ce086488d5499ed1d23cd7b
+lean-silicon.darwin_aarch64.sha256 = e10d615aa442d3ee68d4c115f82d10a24ee7975bf106e8f4505a2d0acf96d078
+lean-silicon.linux.sha256 = 7b55dbe83a5f8ce684c6068ab602f590f5eaaa184452903369fe6780c74c2689
 
 # The runtime libraries for each Apple target.
 runtime.version = v0
-runtime.sha256 = a6d26e477e9ef2be2cb0a2fbfbf16bfdb77c09761df54a0320e563f4c0585cc4
+runtime.sha256 = fe55f1eea76ee1b5ef6f3556efe9baf18267c7738b670f0d0f857f6719f97aa8

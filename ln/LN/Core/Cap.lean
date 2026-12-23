@@ -421,9 +421,135 @@ namespace Caps
   sampleResp := some "dark"
   fake _ := .ok none
 
+/-- Write a UTF-8 value to the app's key-value / keychain store. -/
+@[expose] def kvSet : Cap (String × String) Bool where
+  id := ⟨0x0202⟩
+  name := "kv.set"
+  layout := "string*string->bool"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := ("lastSensor", "LeanNative HR")
+  sampleResp := true
+  fake _ := .ok true
+
+/-- Delete a key from the app's key-value / keychain store. -/
+@[expose] def kvDelete : Cap String Bool where
+  id := ⟨0x0203⟩
+  name := "kv.delete"
+  layout := "string->bool"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := "lastSensor"
+  sampleResp := true
+  fake _ := .ok true
+
+/-- Authenticate the user (Face ID / Touch ID / passcode) with a reason string.
+Returns `(ok, detail)`. -/
+@[expose] def auth : Cap String (Bool × String) where
+  id := ⟨0x0401⟩
+  name := "auth"
+  layout := "string->bool*string"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := "Unlock your heart-rate monitor"
+  sampleResp := (true, "")
+  fake _ := .ok (true, "")
+
+/-- Query the host Bluetooth central state (`poweredOn`, `poweredOff`, etc.). -/
+@[expose] def bleState : Cap Unit String where
+  id := ⟨0x0501⟩
+  name := "ble.state"
+  layout := "unit->string"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := ()
+  sampleResp := "poweredOn"
+  fake _ := .ok "poweredOn"
+
+/-- Scan for and connect to the first peripheral advertising the given BLE service UUID.
+Returns `(ok, idOrError, peripheralName)`. -/
+@[expose] def bleConnect : Cap String (Bool × (String × String)) where
+  id := ⟨0x0502⟩
+  name := "ble.connect"
+  layout := "string->bool*string*string"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := "180D"
+  sampleResp := (true, ("fake-heart-rate-sensor", "LeanNative HR"))
+  fake svc :=
+    if svc == "180D" || svc == "180d" then .ok (true, ("fake-heart-rate-sensor", "LeanNative HR"))
+    else .ok (false, ("timeout", ""))
+
+/-- Disconnect a connected BLE peripheral by its id. -/
+@[expose] def bleClose : Cap String Bool where
+  id := ⟨0x0503⟩
+  name := "ble.close"
+  layout := "string->bool"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := "fake-heart-rate-sensor"
+  sampleResp := true
+  fake _ := .ok true
+
+/-- Write raw bytes to a BLE characteristic on a connected peripheral: `(sensorId, charUuid, payload)`. -/
+@[expose] def bleWrite : Cap (String × (String × ByteArray)) Bool where
+  id := ⟨0x0504⟩
+  name := "ble.write"
+  layout := "string*string*bytes->bool"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := ("fake-heart-rate-sensor", ("2A39", ByteArray.mk #[1]))
+  sampleResp := true
+  fake req := .ok ((req.2.1 == "2A39" || req.2.1 == "2a39") && req.2.2 == ByteArray.mk #[1])
+
+/-- Standing subscription for BLE Heart Rate Measurement notifications on `sensorId`.
+Payloads carry `(isBeat, bpm, disconnectReason)`. -/
+@[expose] def bleMeasurements : Cap String (Bool × (Nat × String)) where
+  id := ⟨0x0505⟩
+  name := "ble.measurements"
+  layout := "string->bool*nat*string"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := "fake-heart-rate-sensor"
+  sampleResp := (true, (72, ""))
+  fake _ := .ok (true, (72, ""))
+
+/-- Read the current UTF-8 text from the host clipboard. -/
+@[expose] def clipboardGet : Cap Unit String where
+  id := ⟨0x0601⟩
+  name := "clipboard.get"
+  layout := "unit->string"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := ()
+  sampleResp := "Select these words."
+  fake _ := .ok "Select these words."
+
+/-- Invoke a named host probe (used by `Examples.NativeDemo` Probes & TCP echo). -/
+@[expose] def probeRun : Cap String String where
+  id := ⟨0x0602⟩
+  name := "probe.run"
+  layout := "string->string"
+  reqCodec := inferInstance
+  respCodec := inferInstance
+  sampleReq := "bgtask.refreshStatus"
+  sampleResp := "{\"status\":\"available\"}"
+  fake name := .ok s!"ok:{name}"
+
 /-- The declared capability registry locked by `ln/caps.lock`. -/
 @[expose] def registry : List Cap.Entry :=
-  [openUrl.toEntry, kvGet.toEntry]
+  [ openUrl.toEntry
+  , kvGet.toEntry
+  , kvSet.toEntry
+  , kvDelete.toEntry
+  , auth.toEntry
+  , bleState.toEntry
+  , bleConnect.toEntry
+  , bleClose.toEntry
+  , bleWrite.toEntry
+  , bleMeasurements.toEntry
+  , clipboardGet.toEntry
+  , probeRun.toEntry ]
 
 /-- Default fakes for all declared capabilities. -/
 @[expose] def defaultFakes : List CapFake :=

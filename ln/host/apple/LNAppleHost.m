@@ -2,7 +2,8 @@
 #import <CoreImage/CoreImage.h>
 
 /* Built-in capability IDs matching ln/LN/Core/Cap.lean */
-static const uint64_t kLNCapOpenUrl = 0x0101ULL;
+static const uint64_t kLNCapOpenUrl      = 0x0101ULL;
+static const uint64_t kLNCapClipboardGet = 0x0601ULL;
 
 static NSString *LNNSString(LNStr s) {
     if (!s.data || s.len == 0) return @"";
@@ -59,12 +60,13 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
 - (void)emitNode:(LNHostNode *)hnode slot:(uint64_t)slot natValue:(uint64_t)val;
 - (void)openExternalURLString:(NSString *)urlStr completion:(void (^ _Nullable)(BOOL opened))completion;
 - (void)presentShareText:(NSString *)text isFile:(BOOL)isFile fromView:(UIView *)source;
+- (void)handleSheetDidDismiss:(LNHostNode *)sheetNode;
 @end
 
 /**
  * Mirrors one node of the live `Wire UI` tree alongside its native UIKit views.
  */
-@interface LNHostNode : NSObject
+@interface LNHostNode : NSObject <UITabBarDelegate, UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, weak, nullable) LNAppleHost *host;
 @property (nonatomic, weak, nullable) LNHostNode *parent;
 @property (nonatomic, assign) LNNode *wire; /* non-owning pointer into host.wireRoot */
@@ -81,13 +83,21 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
 @property (nonatomic, strong, nullable) UITextView *textView;
 @property (nonatomic, strong, nullable) UISwitch *toggleSwitch;
 @property (nonatomic, strong, nullable) UISegmentedControl *segmented;
+@property (nonatomic, strong, nullable) UITabBar *tabBar;
 @property (nonatomic, strong, nullable) UIStepper *stepper;
 @property (nonatomic, strong, nullable) UIImageView *imageView;
 @property (nonatomic, strong, nullable) UIRefreshControl *refreshControl;
+@property (nonatomic, strong, nullable) UIViewController *modalContentVC;
+@property (nonatomic, strong, nullable) UINavigationController *modalNavVC;
+@property (nonatomic, copy, nullable) NSArray<NSString *> *cachedSegmentTitles;
+@property (nonatomic, copy, nullable) NSArray<NSString *> *cachedTabKey;
 @property (nonatomic, assign) BOOL suppressControlEvents;
+@property (nonatomic, assign) BOOL hadAutofocus;
 
 - (void)syncPropsAndDecor;
 - (void)syncSlots;
+- (void)syncSplitVisibility;
+- (void)onScreenBack;
 @end
 
 @implementation LNHostNode
@@ -117,13 +127,25 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             break;
         }
         case LN_KIND_COL:
-        case LN_KIND_ROW:
-        case LN_KIND_TOOLBAR: {
+        case LN_KIND_ROW: {
             UIStackView *sv = [[UIStackView alloc] init];
             sv.axis = (n->kind == LN_KIND_COL) ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
             sv.spacing = (n->kind == LN_KIND_COL) ? 8.0 : 12.0;
             sv.alignment = (n->kind == LN_KIND_COL) ? UIStackViewAlignmentFill : UIStackViewAlignmentCenter;
             sv.distribution = UIStackViewDistributionFill;
+            sv.translatesAutoresizingMaskIntoConstraints = NO;
+            self.childrenStack = sv;
+            self.view = sv;
+            break;
+        }
+        case LN_KIND_TOOLBAR: {
+            UIStackView *sv = [[UIStackView alloc] init];
+            sv.axis = UILayoutConstraintAxisHorizontal;
+            sv.spacing = 12.0;
+            sv.alignment = UIStackViewAlignmentCenter;
+            sv.distribution = UIStackViewDistributionEqualSpacing;
+            sv.layoutMargins = UIEdgeInsetsMake(4.0, 0.0, 4.0, 0.0);
+            sv.layoutMarginsRelativeArrangement = YES;
             sv.translatesAutoresizingMaskIntoConstraints = NO;
             self.childrenStack = sv;
             self.view = sv;
@@ -311,8 +333,7 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             self.view = row;
             break;
         }
-        case LN_KIND_SCREEN:
-        case LN_KIND_SHEET: {
+        case LN_KIND_SCREEN: {
             UIScrollView *scroll = [[UIScrollView alloc] init];
             scroll.backgroundColor = [UIColor systemGroupedBackgroundColor];
             scroll.alwaysBounceVertical = YES;
@@ -337,55 +358,102 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             self.view = scroll;
             break;
         }
+        case LN_KIND_SHEET: {
+            /* Zero-height hidden placeholder in parent layout; real content lives in modalNavVC */
+            UIView *placeholder = [[UIView alloc] init];
+            placeholder.hidden = YES;
+            placeholder.translatesAutoresizingMaskIntoConstraints = NO;
+            self.view = placeholder;
+
+            UIViewController *vc = [[UIViewController alloc] init];
+            vc.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+
+            UIScrollView *scroll = [[UIScrollView alloc] init];
+            scroll.backgroundColor = [UIColor systemGroupedBackgroundColor];
+            scroll.alwaysBounceVertical = YES;
+            scroll.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+            scroll.translatesAutoresizingMaskIntoConstraints = NO;
+            [vc.view addSubview:scroll];
+
+            UIStackView *content = [[UIStackView alloc] init];
+            content.axis = UILayoutConstraintAxisVertical;
+            content.spacing = 16.0;
+            content.alignment = UIStackViewAlignmentFill;
+            content.translatesAutoresizingMaskIntoConstraints = NO;
+            [scroll addSubview:content];
+
+            [NSLayoutConstraint activateConstraints:@[
+                [scroll.topAnchor constraintEqualToAnchor:vc.view.topAnchor],
+                [scroll.bottomAnchor constraintEqualToAnchor:vc.view.bottomAnchor],
+                [scroll.leadingAnchor constraintEqualToAnchor:vc.view.leadingAnchor],
+                [scroll.trailingAnchor constraintEqualToAnchor:vc.view.trailingAnchor],
+                [content.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:16.0],
+                [content.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24.0],
+                [content.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16.0],
+                [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16.0],
+                [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32.0],
+            ]];
+
+            UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+            nav.modalPresentationStyle = UIModalPresentationPageSheet;
+            nav.presentationController.delegate = self;
+
+            self.modalContentVC = vc;
+            self.modalNavVC = nav;
+            self.childrenStack = content;
+            break;
+        }
         case LN_KIND_TABS: {
-            UIStackView *outer = [[UIStackView alloc] init];
-            outer.axis = UILayoutConstraintAxisVertical;
-            outer.spacing = 12.0;
-            UISegmentedControl *seg = [[UISegmentedControl alloc] init];
-            [seg addTarget:self action:@selector(onSegmentedChanged:) forControlEvents:UIControlEventValueChanged];
+            UIView *container = [[UIView alloc] init];
+            container.backgroundColor = [UIColor systemGroupedBackgroundColor];
+            container.translatesAutoresizingMaskIntoConstraints = NO;
+
             UIStackView *body = [[UIStackView alloc] init];
             body.axis = UILayoutConstraintAxisVertical;
-            body.spacing = 12.0;
-            [outer addArrangedSubview:seg];
-            [outer addArrangedSubview:body];
-            self.segmented = seg;
+            body.alignment = UIStackViewAlignmentFill;
+            body.distribution = UIStackViewDistributionFill;
+            body.translatesAutoresizingMaskIntoConstraints = NO;
+
+            UITabBar *bar = [[UITabBar alloc] init];
+            bar.delegate = self;
+            bar.translatesAutoresizingMaskIntoConstraints = NO;
+
+            [container addSubview:body];
+            [container addSubview:bar];
+            [NSLayoutConstraint activateConstraints:@[
+                [body.topAnchor constraintEqualToAnchor:container.topAnchor],
+                [body.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+                [body.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+                [body.bottomAnchor constraintEqualToAnchor:bar.topAnchor],
+                [bar.leadingAnchor constraintEqualToAnchor:container.leadingAnchor],
+                [bar.trailingAnchor constraintEqualToAnchor:container.trailingAnchor],
+                [bar.bottomAnchor constraintEqualToAnchor:container.safeAreaLayoutGuide.bottomAnchor],
+            ]];
+
+            self.tabBar = bar;
             self.childrenStack = body;
-            self.view = outer;
+            self.view = container;
             break;
         }
         case LN_KIND_SPLIT: {
             UIStackView *sv = [[UIStackView alloc] init];
             sv.axis = UILayoutConstraintAxisHorizontal;
             sv.spacing = 1.0;
+            sv.alignment = UIStackViewAlignmentFill;
             sv.distribution = UIStackViewDistributionFillEqually;
+            sv.backgroundColor = [UIColor systemGroupedBackgroundColor];
+            sv.translatesAutoresizingMaskIntoConstraints = NO;
             self.childrenStack = sv;
             self.view = sv;
             break;
         }
         case LN_KIND_ALERT: {
-            UIStackView *box = [[UIStackView alloc] init];
-            box.axis = UILayoutConstraintAxisVertical;
-            box.spacing = 8.0;
-            box.layoutMargins = UIEdgeInsetsMake(16, 16, 16, 16);
-            box.layoutMarginsRelativeArrangement = YES;
-            box.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-            box.layer.cornerRadius = 12.0;
-            UILabel *title = [[UILabel alloc] init];
-            title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
-            title.numberOfLines = 0;
-            UILabel *msg = [[UILabel alloc] init];
-            msg.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
-            msg.numberOfLines = 0;
-            UIStackView *btns = [[UIStackView alloc] init];
-            btns.axis = UILayoutConstraintAxisHorizontal;
-            btns.spacing = 12.0;
-            [box addArrangedSubview:title];
-            [box addArrangedSubview:msg];
-            [box addArrangedSubview:btns];
-            self.primaryLabel = title;
-            self.secondaryLabel = msg;
-            self.childrenStack = btns;
-            self.view = box;
+            /* Zero-height hidden placeholder; presented natively via UIAlertController */
+            UIView *placeholder = [[UIView alloc] init];
+            placeholder.hidden = YES;
+            placeholder.translatesAutoresizingMaskIntoConstraints = NO;
+            self.view = placeholder;
+            self.childrenStack = nil;
             break;
         }
         case LN_KIND_PICKER: {
@@ -395,6 +463,7 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             row.alignment = UIStackViewAlignmentCenter;
             UILabel *lbl = [[UILabel alloc] init];
             lbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+            [lbl setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
             UISegmentedControl *seg = [[UISegmentedControl alloc] init];
             [seg addTarget:self action:@selector(onSegmentedChanged:) forControlEvents:UIControlEventValueChanged];
             [row addArrangedSubview:lbl];
@@ -440,13 +509,39 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             self.view = btn;
             break;
         }
-        case LN_KIND_PAGE:
-        case LN_KIND_DOCUMENT: {
+        case LN_KIND_PAGE: {
             UILabel *lbl = [[UILabel alloc] init];
             lbl.numberOfLines = 0;
             lbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
             self.primaryLabel = lbl;
             self.view = lbl;
+            break;
+        }
+        case LN_KIND_DOCUMENT: {
+            UIStackView *card = [[UIStackView alloc] init];
+            card.axis = UILayoutConstraintAxisVertical;
+            card.spacing = 10.0;
+            card.alignment = UIStackViewAlignmentLeading;
+            card.layoutMargins = UIEdgeInsetsMake(14.0, 14.0, 14.0, 14.0);
+            card.layoutMarginsRelativeArrangement = YES;
+            card.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+            card.layer.cornerRadius = 10.0;
+            card.translatesAutoresizingMaskIntoConstraints = NO;
+
+            UILabel *lbl = [[UILabel alloc] init];
+            lbl.numberOfLines = 0;
+            lbl.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+            [card addArrangedSubview:lbl];
+
+            UIButton *linkBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+            [linkBtn setTitle:@"Open the offer" forState:UIControlStateNormal];
+            linkBtn.accessibilityIdentifier = @"document-link";
+            [linkBtn addTarget:self action:@selector(onDocumentLinkTap) forControlEvents:UIControlEventTouchUpInside];
+            [card addArrangedSubview:linkBtn];
+
+            self.primaryLabel = lbl;
+            self.button = linkBtn;
+            self.view = card;
             break;
         }
         case LN_KIND_EMPTY: {
@@ -503,7 +598,9 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             UILabel *val = [[UILabel alloc] init];
             val.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
             val.textColor = [UIColor secondaryLabelColor];
+            [val setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
             UIStepper *st = [[UIStepper alloc] init];
+            st.stepValue = 1.0;
             [st addTarget:self action:@selector(onStepperChanged:) forControlEvents:UIControlEventValueChanged];
             [row addArrangedSubview:lbl];
             [row addArrangedSubview:val];
@@ -518,6 +615,39 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             self.view = [[UIView alloc] init];
             break;
         }
+    }
+}
+
+- (void)syncSplitVisibility {
+    LNNode *n = self.wire;
+    if (!n || n->kind != LN_KIND_SPLIT) return;
+    NSUInteger count = self.children.count;
+    if (count == 0) return;
+    BOOL narrow = (self.host.viewportWidth < 700);
+    NSUInteger activeIdx = (NSUInteger)n->props.split.shown;
+    if (activeIdx >= count) activeIdx = count - 1;
+    for (NSUInteger i = 0; i < count; i++) {
+        self.children[i].view.hidden = narrow ? (i != activeIdx) : NO;
+    }
+}
+
+- (void)maybeApplyAutofocus {
+    LNNode *n = self.wire;
+    BOOL want = n && n->decor.autofocus;
+    if (want && !self.hadAutofocus) {
+        self.hadAutofocus = YES;
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (s.textField && s.textField.window) {
+                [s.textField becomeFirstResponder];
+            } else if (s.textView && s.textView.window) {
+                [s.textView becomeFirstResponder];
+            }
+        });
+    } else if (!want) {
+        self.hadAutofocus = NO;
     }
 }
 
@@ -555,6 +685,9 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
                     cfg = [UIButtonConfiguration plainButtonConfiguration];
                     break;
             }
+            if (n->decor.selected && n->props.button.role == LN_BTN_PLAIN) {
+                cfg = [UIButtonConfiguration tintedButtonConfiguration];
+            }
             cfg.title = title;
             if (n->decor.symbol.len > 0) {
                 cfg.image = [UIImage systemImageNamed:LNNSString(n->decor.symbol)];
@@ -578,6 +711,7 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             }
             self.textField.accessibilityIdentifier = ident;
             self.textField.accessibilityLabel = self.textField.placeholder;
+            [self maybeApplyAutofocus];
             break;
         }
         case LN_KIND_INPUT: {
@@ -607,6 +741,7 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
                 self.textView.accessibilityIdentifier = ident;
                 self.textView.accessibilityLabel = (lbl.length > 0) ? lbl : ph;
             }
+            [self maybeApplyAutofocus];
             break;
         }
         case LN_KIND_TOGGLE: {
@@ -638,45 +773,74 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             break;
         }
         case LN_KIND_SCREEN: {
-            UIViewController *vc = self.host.rootViewController.topViewController;
-            if (vc) {
-                vc.navigationItem.title = LNNSString(n->props.screen.title);
-                self.host.rootViewController.navigationBar.prefersLargeTitles = n->props.screen.large_title;
-            }
-            break;
-        }
-        case LN_KIND_SHEET: {
             self.view.accessibilityIdentifier = ident;
             break;
         }
+        case LN_KIND_SHEET: {
+            self.modalContentVC.navigationItem.title = LNNSString(n->props.sheet.title);
+            self.modalNavVC.navigationBar.prefersLargeTitles = n->props.sheet.large_title;
+            self.modalContentVC.view.accessibilityIdentifier = ident;
+            if (@available(iOS 15.0, *)) {
+                UISheetPresentationController *sheet = self.modalNavVC.sheetPresentationController;
+                if (sheet) {
+                    sheet.detents = (n->props.sheet.size == LN_SHEET_MEDIUM)
+                        ? @[ [UISheetPresentationControllerDetent mediumDetent],
+                             [UISheetPresentationControllerDetent largeDetent] ]
+                        : @[ [UISheetPresentationControllerDetent largeDetent] ];
+                    sheet.prefersGrabberVisible = YES;
+                }
+            }
+            break;
+        }
         case LN_KIND_TABS: {
-            [self.segmented removeAllSegments];
+            NSMutableArray<NSString *> *key = [NSMutableArray arrayWithCapacity:n->props.tabs.labels.count * 2];
             for (size_t i = 0; i < n->props.tabs.labels.count; i++) {
-                [self.segmented insertSegmentWithTitle:LNNSString(n->props.tabs.labels.items[i])
-                                               atIndex:(NSUInteger)i
-                                              animated:NO];
+                [key addObject:LNNSString(n->props.tabs.labels.items[i])];
+                NSString *icon = (i < n->props.tabs.icons.count) ? LNNSString(n->props.tabs.icons.items[i]) : @"";
+                [key addObject:icon];
             }
-            if (n->props.tabs.selected < n->props.tabs.labels.count) {
-                self.segmented.selectedSegmentIndex = (NSInteger)n->props.tabs.selected;
+            if (![self.cachedTabKey isEqualToArray:key]) {
+                self.cachedTabKey = [key copy];
+                NSMutableArray<UITabBarItem *> *items = [NSMutableArray arrayWithCapacity:n->props.tabs.labels.count];
+                for (size_t i = 0; i < n->props.tabs.labels.count; i++) {
+                    NSString *title = LNNSString(n->props.tabs.labels.items[i]);
+                    NSString *iconName = (i < n->props.tabs.icons.count) ? LNNSString(n->props.tabs.icons.items[i]) : @"";
+                    UIImage *img = iconName.length > 0 ? [UIImage systemImageNamed:iconName] : nil;
+                    UITabBarItem *item = [[UITabBarItem alloc] initWithTitle:title image:img tag:(NSInteger)i];
+                    item.accessibilityIdentifier = [NSString stringWithFormat:@"tab-%zu", i];
+                    [items addObject:item];
+                }
+                [self.tabBar setItems:items animated:NO];
             }
-            self.segmented.accessibilityIdentifier = ident;
+            if (n->props.tabs.selected < self.tabBar.items.count) {
+                self.tabBar.selectedItem = self.tabBar.items[(NSUInteger)n->props.tabs.selected];
+            }
+            self.tabBar.accessibilityIdentifier = ident;
+            break;
+        }
+        case LN_KIND_SPLIT: {
+            self.view.accessibilityIdentifier = ident;
+            [self syncSplitVisibility];
             break;
         }
         case LN_KIND_ALERT: {
-            self.primaryLabel.text = LNNSString(n->props.alert.title);
-            self.secondaryLabel.text = LNNSString(n->props.alert.message);
             self.view.accessibilityIdentifier = ident;
             break;
         }
         case LN_KIND_PICKER: {
             self.primaryLabel.text = LNNSString(n->props.picker.label);
-            [self.segmented removeAllSegments];
+            NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithCapacity:n->props.picker.options.count];
             for (size_t i = 0; i < n->props.picker.options.count; i++) {
-                [self.segmented insertSegmentWithTitle:LNNSString(n->props.picker.options.items[i])
-                                               atIndex:(NSUInteger)i
-                                              animated:NO];
+                [titles addObject:LNNSString(n->props.picker.options.items[i])];
             }
-            if (n->props.picker.selected < n->props.picker.options.count) {
+            if (![self.cachedSegmentTitles isEqualToArray:titles]) {
+                self.cachedSegmentTitles = [titles copy];
+                [self.segmented removeAllSegments];
+                for (NSUInteger i = 0; i < titles.count; i++) {
+                    [self.segmented insertSegmentWithTitle:titles[i] atIndex:i animated:NO];
+                }
+            }
+            if (n->props.picker.selected < titles.count) {
                 self.segmented.selectedSegmentIndex = (NSInteger)n->props.picker.selected;
             }
             self.segmented.accessibilityIdentifier = ident;
@@ -723,6 +887,7 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
         case LN_KIND_DOCUMENT: {
             self.primaryLabel.text = LNNSString(n->props.document.doc);
             self.primaryLabel.accessibilityIdentifier = ident;
+            self.button.hidden = !n->slots[0];
             break;
         }
         case LN_KIND_EMPTY: {
@@ -733,11 +898,13 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             break;
         }
         case LN_KIND_DISCLOSURE: {
+            NSString *title = LNNSString(n->props.disclosure.title);
             NSString *prefix = n->props.disclosure.expanded ? @"▾ " : @"▸ ";
-            [self.button setTitle:[prefix stringByAppendingString:LNNSString(n->props.disclosure.title)]
+            [self.button setTitle:[prefix stringByAppendingString:title]
                          forState:UIControlStateNormal];
             self.childrenStack.hidden = !n->props.disclosure.expanded;
             self.button.accessibilityIdentifier = ident;
+            self.button.accessibilityLabel = title;
             break;
         }
         case LN_KIND_STEPPER: {
@@ -769,8 +936,10 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             self.toggleSwitch.enabled = n->slots[0];
             break;
         case LN_KIND_PICKER:
-        case LN_KIND_TABS:
             self.segmented.enabled = n->slots[0];
+            break;
+        case LN_KIND_TABS:
+            self.tabBar.userInteractionEnabled = n->slots[0];
             break;
         case LN_KIND_STEPPER:
             self.stepper.enabled = n->slots[0];
@@ -778,19 +947,10 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
         case LN_KIND_DISCLOSURE:
             self.button.enabled = n->slots[0];
             break;
+        case LN_KIND_DOCUMENT:
+            self.button.hidden = !n->slots[0];
+            break;
         case LN_KIND_SCREEN: {
-            UIViewController *vc = self.host.rootViewController.topViewController;
-            if (vc) {
-                if (n->slots[0]) {
-                    vc.navigationItem.leftBarButtonItem =
-                        [[UIBarButtonItem alloc] initWithTitle:@"Back"
-                                                         style:UIBarButtonItemStylePlain
-                                                        target:self
-                                                        action:@selector(onScreenBack)];
-                } else {
-                    vc.navigationItem.leftBarButtonItem = nil;
-                }
-            }
             if ([self.view isKindOfClass:[UIScrollView class]]) {
                 UIScrollView *sv = (UIScrollView *)self.view;
                 if (n->slots[1] && !self.refreshControl) {
@@ -810,6 +970,21 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     }
 }
 
+/* UITabBarDelegate */
+
+- (void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
+    (void)tabBar;
+    if (self.suppressControlEvents || !self.wire->slots[0]) return;
+    [self.host emitNode:self slot:0 natValue:(uint64_t)item.tag];
+}
+
+/* UIAdaptivePresentationControllerDelegate */
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    (void)presentationController;
+    [self.host handleSheetDidDismiss:self];
+}
+
 /* Control callbacks */
 
 - (void)onButtonTap {
@@ -826,6 +1001,11 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     }
     if (!self.wire->slots[0]) return;
     [self.host emitNode:self slot:0 body:NULL length:0];
+}
+
+- (void)onDocumentLinkTap {
+    if (self.suppressControlEvents || !self.wire->slots[0]) return;
+    [self.host emitNode:self slot:0 stringValue:@"http://127.0.0.1/link?who=me"];
 }
 
 - (void)onTextFieldChanged:(UITextField *)tf {
@@ -876,12 +1056,21 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     UINavigationController *_navController;
     uint64_t _currentFrame;
     uint64_t _rejectCount;
+    uint32_t _viewportWidth;
+    LNHostNode *_presentedModalNode;
+    UIViewController *_presentedModalVC;
+    __weak LNHostNode *_activeBackScreen;
+    NSMutableDictionary<NSNumber *, dispatch_source_t> *_timers;
+    NSMutableSet<NSNumber *> *_activeSubs;
 }
 
 - (instancetype)initWithBackend:(LNHostBackend)backend {
     self = [super init];
     if (self) {
         _backend = backend;
+        _viewportWidth = 390;
+        _timers = [NSMutableDictionary dictionary];
+        _activeSubs = [NSMutableSet set];
         _contentVC = [[UIViewController alloc] init];
         _contentVC.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
         _navController = [[UINavigationController alloc] initWithRootViewController:_contentVC];
@@ -903,9 +1092,19 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     [self stop];
 }
 
+- (UIScrollView * _Nullable)activeScrollViewInNode:(LNHostNode * _Nullable)cur {
+    if (!cur || cur.view.hidden) return nil;
+    if ([cur.view isKindOfClass:[UIScrollView class]]) return (UIScrollView *)cur.view;
+    for (LNHostNode *c in cur.children) {
+        UIScrollView *found = [self activeScrollViewInNode:c];
+        if (found) return found;
+    }
+    return nil;
+}
+
 - (void)applyKeyboardBottomInset:(CGFloat)inset {
-    if (![_hostRoot.view isKindOfClass:[UIScrollView class]]) return;
-    UIScrollView *sv = (UIScrollView *)_hostRoot.view;
+    UIScrollView *sv = [self activeScrollViewInNode:_hostRoot];
+    if (!sv) return;
     UIEdgeInsets ci = sv.contentInset;
     ci.bottom = inset;
     sv.contentInset = ci;
@@ -916,8 +1115,8 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
 
 - (void)onKeyboardFrameChange:(NSNotification *)note {
     CGRect endFrame = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
-    if (![_hostRoot.view isKindOfClass:[UIScrollView class]]) return;
-    UIScrollView *sv = (UIScrollView *)_hostRoot.view;
+    UIScrollView *sv = [self activeScrollViewInNode:_hostRoot];
+    if (!sv) return;
     CGRect local = [sv convertRect:endFrame fromView:nil];
     CGFloat overlap = CGRectGetMaxY(sv.bounds) - CGRectGetMinY(local);
     if (overlap < 0) overlap = 0;
@@ -932,10 +1131,12 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
 - (UINavigationController *)rootViewController { return _navController; }
 - (uint64_t)currentFrame { return _currentFrame; }
 - (uint64_t)rejectCount { return _rejectCount; }
+- (uint32_t)viewportWidth { return _viewportWidth; }
 
 - (void)startWithWidth:(uint32_t)width dark:(BOOL)dark {
     if (_handle != 0) [self stop];
-    _handle = _backend.init_fn(width, dark ? 1 : 0);
+    _viewportWidth = width > 0 ? width : 390;
+    _handle = _backend.init_fn(_viewportWidth, dark ? 1 : 0);
     if (_handle == 0) return;
     size_t len = 0;
     uint8_t *bytes = _backend.take_patches_fn(_handle, &len);
@@ -947,9 +1148,13 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
 }
 
 - (void)updateEnvWidth:(uint32_t)width dark:(BOOL)dark {
+    _viewportWidth = width > 0 ? width : 390;
+    if (_hostRoot) {
+        [self refreshSplitVisibilityInNode:_hostRoot];
+    }
     if (_handle == 0 || !_backend.set_env_fn) return;
     size_t len = 0;
-    uint8_t *bytes = _backend.set_env_fn(_handle, width, dark ? 1 : 0, &len);
+    uint8_t *bytes = _backend.set_env_fn(_handle, _viewportWidth, dark ? 1 : 0, &len);
     if (bytes) {
         [self handleStepResultBytes:bytes length:len];
         free(bytes);
@@ -957,7 +1162,36 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     [self drainPendingAsks];
 }
 
+- (void)refreshSplitVisibilityInNode:(LNHostNode *)node {
+    if (node.wire && node.wire->kind == LN_KIND_SPLIT) {
+        [node syncSplitVisibility];
+    }
+    for (LNHostNode *c in node.children) {
+        [self refreshSplitVisibilityInNode:c];
+    }
+}
+
+- (void)cancelAllTimersAndSubs {
+    for (dispatch_source_t t in _timers.allValues) {
+        dispatch_source_cancel(t);
+    }
+    [_timers removeAllObjects];
+    id<LNAppleHostDelegate> del = self.delegate;
+    if (del && [del respondsToSelector:@selector(lnHost:stopId:)]) {
+        for (NSNumber *sid in [_activeSubs copy]) {
+            [del lnHost:self stopId:sid.unsignedLongLongValue];
+        }
+    }
+    [_activeSubs removeAllObjects];
+}
+
 - (void)stop {
+    [self cancelAllTimersAndSubs];
+    if (_presentedModalVC && _presentedModalVC.presentingViewController) {
+        [_presentedModalVC dismissViewControllerAnimated:NO completion:nil];
+    }
+    _presentedModalNode = nil;
+    _presentedModalVC = nil;
     if (_handle != 0 && _backend.free_fn) {
         _backend.free_fn(_handle);
         _handle = 0;
@@ -981,6 +1215,9 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
             [hn.childrenStack addArrangedSubview:child.view];
         }
     }
+    if (wire->kind == LN_KIND_SPLIT) {
+        [hn syncSplitVisibility];
+    }
     return hn;
 }
 
@@ -992,14 +1229,19 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     UIView *v = hn.view;
     v.translatesAutoresizingMaskIntoConstraints = NO;
     [_contentVC.view addSubview:v];
+    BOOL pinToSafeTop = (hn.wire && (hn.wire->kind == LN_KIND_TABS || hn.wire->kind == LN_KIND_SPLIT));
+    NSLayoutYAxisAnchor *topAnchor = pinToSafeTop
+        ? _contentVC.view.safeAreaLayoutGuide.topAnchor
+        : _contentVC.view.topAnchor;
     [NSLayoutConstraint activateConstraints:@[
-        [v.topAnchor constraintEqualToAnchor:_contentVC.view.topAnchor],
+        [v.topAnchor constraintEqualToAnchor:topAnchor],
         [v.bottomAnchor constraintEqualToAnchor:_contentVC.view.bottomAnchor],
         [v.leadingAnchor constraintEqualToAnchor:_contentVC.view.leadingAnchor],
         [v.trailingAnchor constraintEqualToAnchor:_contentVC.view.trailingAnchor],
     ]];
     [hn syncPropsAndDecor];
     [hn syncSlots];
+    [hn syncSplitVisibility];
 }
 
 - (LNHostNode * _Nullable)hostNodeAtPath:(const uint64_t *)path length:(size_t)len {
@@ -1059,6 +1301,9 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
                 if (parent.childrenStack) {
                     [parent.childrenStack insertArrangedSubview:child.view atIndex:(NSUInteger)idx];
                 }
+                if (wparent->kind == LN_KIND_SPLIT) {
+                    [parent syncSplitVisibility];
+                }
             }
             break;
         }
@@ -1072,6 +1317,9 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
                     [parent.childrenStack removeArrangedSubview:child.view];
                 }
                 [child.view removeFromSuperview];
+                if (parent.wire && parent.wire->kind == LN_KIND_SPLIT) {
+                    [parent syncSplitVisibility];
+                }
             }
             break;
         }
@@ -1087,9 +1335,173 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
                     [parent.childrenStack removeArrangedSubview:child.view];
                     [parent.childrenStack insertArrangedSubview:child.view atIndex:to];
                 }
+                if (parent.wire && parent.wire->kind == LN_KIND_SPLIT) {
+                    [parent syncSplitVisibility];
+                }
             }
             break;
         }
+    }
+}
+
+/* Post-patch navigation bar & modal (sheet/alert) reconciliation */
+
+- (LNHostNode * _Nullable)findVisibleScreenInNode:(LNHostNode * _Nullable)cur {
+    if (!cur || !cur.wire) return nil;
+    if (cur.wire->kind == LN_KIND_SHEET || cur.wire->kind == LN_KIND_ALERT) return nil;
+    if (cur.view.hidden) return nil;
+    if (cur.wire->kind == LN_KIND_SCREEN) return cur;
+    for (LNHostNode *c in cur.children) {
+        LNHostNode *found = [self findVisibleScreenInNode:c];
+        if (found) return found;
+    }
+    return nil;
+}
+
+- (void)collectModalsInNode:(LNHostNode * _Nullable)cur
+                  outAlert:(LNHostNode * __autoreleasing *)outAlert
+                  outSheet:(LNHostNode * __autoreleasing *)outSheet {
+    if (!cur || !cur.wire) return;
+    if (cur.wire->kind == LN_KIND_ALERT) {
+        if (!*outAlert) *outAlert = cur;
+        return;
+    }
+    if (cur.wire->kind == LN_KIND_SHEET) {
+        if (!*outSheet) *outSheet = cur;
+        return;
+    }
+    if (cur.view.hidden) return;
+    for (LNHostNode *c in cur.children) {
+        [self collectModalsInNode:c outAlert:outAlert outSheet:outSheet];
+    }
+}
+
+- (UIAlertController *)buildAlertControllerForNode:(LNHostNode *)alertNode {
+    LNNode *n = alertNode.wire;
+    UIAlertControllerStyle style = (n->props.alert.style == LN_ALERT_ACTION_SHEET)
+        ? UIAlertControllerStyleActionSheet
+        : UIAlertControllerStyleAlert;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:LNNSString(n->props.alert.title)
+                                                                message:LNNSString(n->props.alert.message)
+                                                         preferredStyle:style];
+    __weak typeof(self) weakSelf = self;
+    for (LNHostNode *btnNode in alertNode.children) {
+        if (!btnNode.wire || btnNode.wire->kind != LN_KIND_BUTTON) continue;
+        NSString *title = LNNSString(btnNode.wire->props.button.label);
+        UIAlertActionStyle aStyle = UIAlertActionStyleDefault;
+        if (btnNode.wire->props.button.role == LN_BTN_DESTRUCTIVE) aStyle = UIAlertActionStyleDestructive;
+        else if (btnNode.wire->props.button.role == LN_BTN_CANCEL) aStyle = UIAlertActionStyleCancel;
+        __weak LNHostNode *weakBtn = btnNode;
+        UIAlertAction *act = [UIAlertAction actionWithTitle:title
+                                                      style:aStyle
+                                                    handler:^(UIAlertAction * _Nonnull action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            __strong LNHostNode *b = weakBtn;
+            if (!s || !b || !b.wire || !b.wire->slots[0]) return;
+            [s emitNode:b slot:0 body:NULL length:0];
+        }];
+        act.enabled = btnNode.wire->slots[0];
+        [ac addAction:act];
+    }
+    return ac;
+}
+
+- (void)presentModalNode:(LNHostNode *)modalNode {
+    if (!modalNode || !modalNode.wire) return;
+    if (modalNode.wire->kind == LN_KIND_SHEET) {
+        UIViewController *vc = modalNode.modalNavVC;
+        if (!vc) return;
+        _presentedModalNode = modalNode;
+        _presentedModalVC = vc;
+        if (_navController.view.window) {
+            [_navController presentViewController:vc animated:NO completion:nil];
+        } else {
+            __weak typeof(self) weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s && s->_presentedModalNode == modalNode && !vc.presentingViewController) {
+                    [s->_navController presentViewController:vc animated:NO completion:nil];
+                }
+            });
+        }
+    } else if (modalNode.wire->kind == LN_KIND_ALERT) {
+        UIAlertController *ac = [self buildAlertControllerForNode:modalNode];
+        _presentedModalNode = modalNode;
+        _presentedModalVC = ac;
+        if (_navController.view.window) {
+            [_navController presentViewController:ac animated:NO completion:nil];
+        } else {
+            __weak typeof(self) weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                __strong typeof(weakSelf) s = weakSelf;
+                if (s && s->_presentedModalNode == modalNode && !ac.presentingViewController) {
+                    [s->_navController presentViewController:ac animated:NO completion:nil];
+                }
+            });
+        }
+    }
+}
+
+- (void)reconcileChromeAndModals {
+    /* 1. Active visible screen drives navigation bar title & Back button */
+    LNHostNode *activeScreen = [self findVisibleScreenInNode:_hostRoot];
+    if (activeScreen && activeScreen.wire) {
+        NSString *title = LNNSString(activeScreen.wire->props.screen.title);
+        if (![_contentVC.navigationItem.title isEqualToString:title]) {
+            _contentVC.navigationItem.title = title;
+        }
+        _navController.navigationBar.prefersLargeTitles = activeScreen.wire->props.screen.large_title;
+        if (activeScreen.wire->slots[0]) {
+            if (_activeBackScreen != activeScreen || !_contentVC.navigationItem.leftBarButtonItem) {
+                UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithTitle:@"Back"
+                                                                         style:UIBarButtonItemStylePlain
+                                                                        target:activeScreen
+                                                                        action:@selector(onScreenBack)];
+                back.accessibilityIdentifier = @"nav-back";
+                _contentVC.navigationItem.leftBarButtonItem = back;
+                _activeBackScreen = activeScreen;
+            }
+        } else {
+            _contentVC.navigationItem.leftBarButtonItem = nil;
+            _activeBackScreen = nil;
+        }
+    }
+
+    /* 2. Active modal sheet / alert presentation */
+    LNHostNode *desiredAlert = nil;
+    LNHostNode *desiredSheet = nil;
+    [self collectModalsInNode:_hostRoot outAlert:&desiredAlert outSheet:&desiredSheet];
+    LNHostNode *desired = desiredAlert ?: desiredSheet;
+
+    if (_presentedModalNode == desired && ((_presentedModalVC != nil) == (desired != nil))) {
+        return;
+    }
+
+    UIViewController *oldVC = _presentedModalVC;
+    _presentedModalNode = nil;
+    _presentedModalVC = nil;
+
+    if (oldVC && oldVC.presentingViewController) {
+        __weak typeof(self) weakSelf = self;
+        [oldVC dismissViewControllerAnimated:NO completion:^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s && desired) {
+                [s presentModalNode:desired];
+            }
+        }];
+    } else if (desired) {
+        [self presentModalNode:desired];
+    }
+}
+
+- (void)handleSheetDidDismiss:(LNHostNode *)sheetNode {
+    if (_presentedModalNode == sheetNode) {
+        _presentedModalNode = nil;
+        _presentedModalVC = nil;
+    }
+    if (sheetNode.wire && sheetNode.wire->slots[0]) {
+        [self emitNode:sheetNode slot:0 body:NULL length:0];
     }
 }
 
@@ -1104,11 +1516,13 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
         for (size_t i = 0; i < res.patches.count; i++) {
             [self applySinglePatch:&res.patches.items[i]];
         }
+        [self reconcileChromeAndModals];
     } else if (res.status == LN_STEP_PRESENT) {
         _currentFrame = res.frame;
         for (size_t i = 0; i < res.patches.count; i++) {
             [self applySinglePatch:&res.patches.items[i]];
         }
+        [self reconcileChromeAndModals];
     }
     ln_step_result_free(&res);
 }
@@ -1189,9 +1603,18 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     ln_buf_free(&b);
 }
 
-/* Capability dispatch (`Out.ask`) */
+/* Capability, Timer & Subscription dispatch (`Out.ask`) */
 
-- (void)replyCallId:(uint64_t)callId isOk:(BOOL)isOk errCode:(uint32_t)errCode payload:(const uint8_t *)data length:(size_t)len {
+- (void)replyCallId:(uint64_t)callId isOk:(BOOL)isOk errCode:(uint32_t)errCode payload:(NSData * _Nullable)payload {
+    [self replyCallId:callId
+                 isOk:isOk
+              errCode:errCode
+         payloadBytes:(const uint8_t *)payload.bytes
+               length:(size_t)payload.length];
+}
+
+- (void)replyCallId:(uint64_t)callId isOk:(BOOL)isOk errCode:(uint32_t)errCode
+       payloadBytes:(const uint8_t *)data length:(size_t)len {
     if (_handle == 0 || !_backend.reply_cap_fn) return;
     size_t outLen = 0;
     uint8_t *resp = _backend.reply_cap_fn(_handle, callId, isOk ? 1 : 0, errCode, data, len, &outLen);
@@ -1200,6 +1623,51 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
         free(resp);
     }
     [self drainPendingAsks];
+}
+
+- (void)emitSubId:(uint64_t)subId payload:(NSData *)payload {
+    if (_handle == 0 || !_backend.emit_sub_fn) return;
+    if (![_activeSubs containsObject:@(subId)]) return;
+    size_t outLen = 0;
+    uint8_t *resp = _backend.emit_sub_fn(_handle, subId, (const uint8_t *)payload.bytes, (size_t)payload.length, &outLen);
+    if (resp) {
+        [self handleStepResultBytes:resp length:outLen];
+        free(resp);
+    }
+    [self drainPendingAsks];
+}
+
+- (void)fireTimerId:(uint64_t)timerId {
+    [_timers removeObjectForKey:@(timerId)];
+    if (_handle == 0 || !_backend.fire_timer_fn) return;
+    size_t outLen = 0;
+    uint8_t *resp = _backend.fire_timer_fn(_handle, timerId, &outLen);
+    if (resp) {
+        [self handleStepResultBytes:resp length:outLen];
+        free(resp);
+    }
+    [self drainPendingAsks];
+}
+
+- (void)scheduleTimerId:(uint64_t)timerId delayMs:(uint64_t)ms {
+    NSNumber *key = @(timerId);
+    dispatch_source_t existing = _timers[key];
+    if (existing) {
+        dispatch_source_cancel(existing);
+        [_timers removeObjectForKey:key];
+    }
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    uint64_t nsec = ms * NSEC_PER_MSEC;
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)nsec), DISPATCH_TIME_FOREVER, 5 * NSEC_PER_MSEC);
+    __weak typeof(self) weakSelf = self;
+    dispatch_source_set_event_handler(timer, ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        dispatch_source_cancel(timer);
+        [s fireTimerId:timerId];
+    });
+    _timers[key] = timer;
+    dispatch_resume(timer);
 }
 
 - (void)openExternalURLString:(NSString *)urlStr completion:(void (^ _Nullable)(BOOL opened))completion {
@@ -1241,30 +1709,69 @@ static UIColor *LNColorForTone(LNTone tone, UIColor *fallback) {
     free(bytes);
     if (!ok) return;
 
+    id<LNAppleHostDelegate> del = self.delegate;
     for (size_t i = 0; i < asks.count; i++) {
         const LNAsk *a = &asks.items[i];
-        if (a->tag == LN_ASK_CALL && a->cap == kLNCapOpenUrl) {
-            size_t pos = 0;
-            LNStr urlStr = { NULL, 0 };
-            if (ln_get_str(a->bytes, a->bytes_len, &pos, &urlStr) && pos == a->bytes_len) {
-                NSString *nsUrl = LNNSString(urlStr);
-                free(urlStr.data);
-                uint64_t callId = a->id;
-                __weak typeof(self) weakSelf = self;
-                [self openExternalURLString:nsUrl completion:^(BOOL opened) {
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        __strong typeof(weakSelf) strongSelf = weakSelf;
-                        if (!strongSelf) return;
-                        uint8_t respByte = opened ? 1u : 0u;
-                        [strongSelf replyCallId:callId isOk:YES errCode:0 payload:&respByte length:1];
-                    });
-                }];
-            } else {
-                free(urlStr.data);
-                [self replyCallId:a->id isOk:NO errCode:0xE001 payload:NULL length:0];
+        if (a->tag == LN_ASK_TIMER) {
+            [self scheduleTimerId:a->id delayMs:a->extra];
+        } else if (a->tag == LN_ASK_STOP) {
+            NSNumber *key = @(a->id);
+            dispatch_source_t t = _timers[key];
+            if (t) {
+                dispatch_source_cancel(t);
+                [_timers removeObjectForKey:key];
+            }
+            [_activeSubs removeObject:key];
+            if (del && [del respondsToSelector:@selector(lnHost:stopId:)]) {
+                [del lnHost:self stopId:a->id];
+            }
+        } else if (a->tag == LN_ASK_LISTEN) {
+            [_activeSubs addObject:@(a->id)];
+            NSData *reqData = (a->bytes && a->bytes_len > 0)
+                ? [NSData dataWithBytes:a->bytes length:a->bytes_len]
+                : [NSData data];
+            if (del && [del respondsToSelector:@selector(lnHost:startListenId:cap:request:)]) {
+                [del lnHost:self startListenId:a->id cap:a->cap request:reqData];
             }
         } else if (a->tag == LN_ASK_CALL) {
-            [self replyCallId:a->id isOk:NO errCode:0xE002 payload:NULL length:0];
+            NSData *reqData = (a->bytes && a->bytes_len > 0)
+                ? [NSData dataWithBytes:a->bytes length:a->bytes_len]
+                : [NSData data];
+            if (del && [del respondsToSelector:@selector(lnHost:handleCallId:cap:request:)] &&
+                [del lnHost:self handleCallId:a->id cap:a->cap request:reqData]) {
+                continue;
+            }
+            if (a->cap == kLNCapOpenUrl) {
+                size_t pos = 0;
+                LNStr urlStr = { NULL, 0 };
+                if (ln_get_str(a->bytes, a->bytes_len, &pos, &urlStr) && pos == a->bytes_len) {
+                    NSString *nsUrl = LNNSString(urlStr);
+                    free(urlStr.data);
+                    uint64_t callId = a->id;
+                    __weak typeof(self) weakSelf = self;
+                    [self openExternalURLString:nsUrl completion:^(BOOL opened) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            __strong typeof(weakSelf) strongSelf = weakSelf;
+                            if (!strongSelf) return;
+                            uint8_t respByte = opened ? 1u : 0u;
+                            [strongSelf replyCallId:callId isOk:YES errCode:0 payloadBytes:&respByte length:1];
+                        });
+                    }];
+                } else {
+                    free(urlStr.data);
+                    [self replyCallId:a->id isOk:NO errCode:0xE001 payloadBytes:NULL length:0];
+                }
+            } else if (a->cap == kLNCapClipboardGet) {
+                NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
+                NSData *utf8 = [clip dataUsingEncoding:NSUTF8StringEncoding];
+                LNBuf b;
+                ln_buf_init(&b);
+                ln_put_str(&b, (const char *)utf8.bytes, (size_t)utf8.length);
+                [self replyCallId:a->id isOk:YES errCode:0 payloadBytes:b.data length:b.len];
+                ln_buf_free(&b);
+            } else {
+                [self replyCallId:a->id isOk:NO errCode:0xE002 payloadBytes:NULL length:0];
+            }
         }
     }
     ln_ask_list_free(&asks);

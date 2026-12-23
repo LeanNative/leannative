@@ -122,69 +122,83 @@ def drainAsks (sess : Session Model Msg) : Session Model Msg × ByteArray :=
 
 end Session
 
-/-! ## `Examples.Simple` C ABI exports -/
+/-- Reusable handle-indexed table for C-exported `Session`s. -/
+abbrev SessionTable (Model Msg : Type) := IO.Ref (Array (Option (Session Model Msg)))
 
-abbrev SimpleSession := Session Examples.Simple.Model Examples.Simple.Msg
-
-initialize simpleSessions : IO.Ref (Array (Option SimpleSession)) ← IO.mkRef #[]
-
-private def allocSimple (sess : SimpleSession) : IO UInt64 := do
-  let arr ← simpleSessions.get
+def allocSession {Model Msg : Type} (table : SessionTable Model Msg) (sess : Session Model Msg) : IO UInt64 := do
+  let arr ← table.get
   for i in [0:arr.size] do
     if arr[i]!.isNone then
-      simpleSessions.set (arr.set! i (some sess))
+      table.set (arr.set! i (some sess))
       return (i + 1).toUInt64
-  simpleSessions.set (arr.push (some sess))
+  table.set (arr.push (some sess))
   return (arr.size + 1).toUInt64
 
-private def withSimple (handle : UInt64) (f : SimpleSession → SimpleSession × ByteArray) : IO ByteArray := do
+def withSession {Model Msg : Type} (table : SessionTable Model Msg) (handle : UInt64)
+    (f : Session Model Msg → Session Model Msg × ByteArray) : IO ByteArray := do
   if handle == 0 then return encodeError
   let idx := (handle - 1).toNat
-  let arr ← simpleSessions.get
+  let arr ← table.get
   if h : idx < arr.size then
     match arr[idx] with
     | some sess =>
       let (sess', out) := f sess
-      simpleSessions.set (arr.set! idx (some sess'))
+      table.set (arr.set! idx (some sess'))
       return out
     | none => return encodeError
   else return encodeError
 
+def freeSession {Model Msg : Type} (table : SessionTable Model Msg) (handle : UInt64) : IO Unit := do
+  if handle == 0 then return
+  let idx := (handle - 1).toNat
+  let arr ← table.get
+  if idx < arr.size then
+    table.set (arr.set! idx none)
+
+/-! ## `Examples.Simple` C ABI exports -/
+
+abbrev SimpleSession := Session Examples.Simple.Model Examples.Simple.Msg
+
+initialize simpleSessions : SessionTable Examples.Simple.Model Examples.Simple.Msg ← IO.mkRef #[]
+
 @[export ln_simple_init]
-def lnSimpleInit (width : UInt32) (dark : UInt8) : IO UInt64 := do
-  let sess := Session.init Examples.Simple.app { width, dark := dark != 0 }
-  allocSimple sess
+def lnSimpleInit (width : UInt32) (dark : UInt8) : IO UInt64 :=
+  allocSession simpleSessions (Session.init Examples.Simple.app { width, dark := dark != 0 })
 
 @[export ln_simple_take_patches]
 def lnSimpleTakePatches (handle : UInt64) : IO ByteArray :=
-  withSimple handle Session.takePatches
+  withSession simpleSessions handle Session.takePatches
 
 @[export ln_simple_step_event]
 def lnSimpleStepEvent (handle : UInt64) (eventBytes : ByteArray) : IO ByteArray :=
   match Event.decode eventBytes with
   | none => pure encodeError
-  | some ev => withSimple handle (Session.stepInput Examples.Simple.app · (.event ev))
+  | some ev => withSession simpleSessions handle (Session.stepInput Examples.Simple.app · (.event ev))
 
 @[export ln_simple_reply_cap]
 def lnSimpleReplyCap (handle : UInt64) (callId : UInt64) (isOk : UInt8) (errCode : UInt32)
     (payload : ByteArray) : IO ByteArray :=
   let res : Result := if isOk != 0 then .ok payload else .error ⟨errCode⟩
-  withSimple handle (Session.stepInput Examples.Simple.app · (.signal callId.toNat (.reply res)))
+  withSession simpleSessions handle (Session.stepInput Examples.Simple.app · (.signal callId.toNat (.reply res)))
+
+@[export ln_simple_fire_timer]
+def lnSimpleFireTimer (handle : UInt64) (timerId : UInt64) : IO ByteArray :=
+  withSession simpleSessions handle (Session.stepInput Examples.Simple.app · (.signal timerId.toNat .tick))
+
+@[export ln_simple_emit_sub]
+def lnSimpleEmitSub (handle : UInt64) (subId : UInt64) (payload : ByteArray) : IO ByteArray :=
+  withSession simpleSessions handle (Session.stepInput Examples.Simple.app · (.sub subId.toNat payload))
 
 @[export ln_simple_set_env]
 def lnSimpleSetEnv (handle : UInt64) (width : UInt32) (dark : UInt8) : IO ByteArray :=
-  withSimple handle (Session.stepInput Examples.Simple.app · (.env { width, dark := dark != 0 }))
+  withSession simpleSessions handle (Session.stepInput Examples.Simple.app · (.env { width, dark := dark != 0 }))
 
 @[export ln_simple_drain_asks]
 def lnSimpleDrainAsks (handle : UInt64) : IO ByteArray :=
-  withSimple handle Session.drainAsks
+  withSession simpleSessions handle Session.drainAsks
 
 @[export ln_simple_free]
-def lnSimpleFree (handle : UInt64) : IO Unit := do
-  if handle == 0 then return
-  let idx := (handle - 1).toNat
-  let arr ← simpleSessions.get
-  if idx < arr.size then
-    simpleSessions.set (arr.set! idx none)
+def lnSimpleFree (handle : UInt64) : IO Unit :=
+  freeSession simpleSessions handle
 
 end LN.Render.CAbi
