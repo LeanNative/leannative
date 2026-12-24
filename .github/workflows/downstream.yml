@@ -5,15 +5,13 @@ name: downstream
 # same commit of it. framework/scripts/downstream.py holds the table of consumers and every command below.
 #
 # `cell`: one job per consumer and leg. `pin` is the consumer's HEAD as it is, `main` the same HEAD with LeanNative
-# at this repository's main. Only its headless build and tests: no simulator, no signing. On Linux where the
-# packages are Lean alone; otherwise on the Mac `check.yml` uses.
+# at this repository's main. Only its headless build and tests: no simulator, no signing. Always runs on public
+# GitHub-hosted runners (`ubuntu-latest` where the packages are Lean alone, `macos-15` where building or linking
+# needs Apple's tools), never self-hosted runners, and only against public consumer repositories with no secrets.
 #
 # `downstream`: the table of results, in the run's summary; it fails when any cell did, except for a break the
 # script's table marks as known. On the nightly run, a consumer that passes with its pin and fails with main, known
 # or not, has one issue, "downstream: <consumer> breaks on main", which is closed when main passes again.
-#
-# The only secret is DOWNSTREAM_READ_TOKEN, and only a consumer the script's table marks private is given it. Without
-# it such a consumer is skipped, with a notice, and its output is never in these logs, which are public.
 on:
   schedule:
     - cron: "41 9 * * *"
@@ -40,7 +38,6 @@ jobs:
         id: plan
         env:
           CONSUMER: ${{ inputs.consumer || 'all' }}
-          DOWNSTREAM_READ_TOKEN: ${{ secrets.DOWNSTREAM_READ_TOKEN }}
         run: |
           set -euo pipefail
           cells=$(python3 -I framework/scripts/downstream.py plan --consumer "$CONSUMER")
@@ -54,7 +51,7 @@ jobs:
       fail-fast: false
       matrix:
         cell: ${{ fromJSON(needs.plan.outputs.cells) }}
-    runs-on: ${{ (matrix.cell.runner == 'linux' && 'ubuntu-latest') || vars.MACOS_RUNNER || 'macos-26' }}
+    runs-on: ${{ matrix.cell.runner == 'linux' && 'ubuntu-latest' || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,11 +72,10 @@ jobs:
       - name: Its headless build and tests
         env:
           CELL: ${{ toJSON(matrix.cell) }}
-          DOWNSTREAM_READ_TOKEN: ${{ !matrix.cell.public && secrets.DOWNSTREAM_READ_TOKEN || '' }}
         run: |
           python3 -I framework/scripts/downstream.py cell --cell "$CELL" \
             --work "$RUNNER_TEMP/downstream" --out "$RUNNER_TEMP/downstream-results"
-      # the result, and a public consumer's log
+      # the result and the cell's log
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:

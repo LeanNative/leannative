@@ -1,9 +1,10 @@
-"""Unit tests for scripts/downstream.py: what it reports, and what it never prints. No network and no Lean."""
+"""Unit tests for scripts/downstream.py: public-only policy, reporting, and cell execution. No network and no Lean."""
 import contextlib
 import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -17,8 +18,8 @@ spec.loader.exec_module(ds)
 SHA, MAIN, PIN = "a" * 40, "b" * 40, "c" * 40
 
 
-def cell(consumer="winnow", leg="main", public=True, sha=SHA, note=""):
-    return {"consumer": consumer, "leg": leg, "runner": "linux", "sha": sha, "main": MAIN, "public": public, "note": note}
+def cell(consumer="winnow", leg="main", sha=SHA, note=""):
+    return {"consumer": consumer, "leg": leg, "runner": "linux", "sha": sha, "main": MAIN, "note": note}
 
 
 def res(consumer, leg, status):
@@ -29,7 +30,7 @@ def res(consumer, leg, status):
 class Reports(unittest.TestCase):
     def test_only_main_failing_beside_a_passing_pin_is_mains_doing(self):
         for pin, main, broken in [("passed", "failed", True), ("passed", "known", True), ("failed", "failed", False), ("error", "failed", False),
-                                  ("passed", "error", False), ("passed", "passed", False), ("skipped", "skipped", False)]:
+                                  ("passed", "error", False), ("passed", "passed", False)]:
             with self.subTest(pin=pin, main=main):
                 got = ds.broken_by_main([res("winnow", "pin", pin), res("winnow", "main", main)])
                 self.assertEqual([r["consumer"] for r in got], ["winnow"] if broken else [])
@@ -90,21 +91,16 @@ class Cells(unittest.TestCase):
             work, results = Path(d) / "work", Path(d) / "results"
             (work / "winnow" / "LeanApp").mkdir(parents=True)
             with mock.patch.object(ds, "fetch", fetch), mock.patch.object(ds, "LOAD", load), \
-                    mock.patch.dict(ds.CONSUMERS["winnow"], checks=checks, **more), \
-                    mock.patch.dict(ds.os.environ, {ds.TOKEN: "hunter2"}):
+                    mock.patch.dict(ds.CONSUMERS["winnow"], checks=checks, **more):
                 r = ds.run_cell(c, work, results)
             self.assertEqual(json.loads((results / f"winnow-{c['leg']}.json").read_text()), r)
             return r, out.getvalue(), {f.name: f.read_text() for f in results.iterdir()}
 
-    def test_a_failure_stops_the_checks_and_the_token_never_reaches_them(self):
-        r, out, _ = self.run_cell(cell(), [(".", f"echo \"token=${{{ds.TOKEN}:-none}}\""), (".", "exit 3"), (".", "echo no")])
+    def test_a_failure_stops_the_checks(self):
+        r, out, _ = self.run_cell(cell(), [(".", "echo first"), (".", "exit 3"), (".", "echo skipped-after-fail")])
         self.assertEqual((r["status"], [s["exit"] for s in r["steps"]]), ("failed", [0, 0, 3]))
-        self.assertIn("token=none", out)
-
-    def test_a_private_consumers_output_is_not_published(self):
-        r, out, files = self.run_cell(cell(public=False), [(".", "echo $((6 * 7))42")])
-        self.assertEqual(r["status"], "passed")
-        self.assertNotIn("4242", out + "".join(files.values()))
+        self.assertIn("first", out)
+        self.assertNotIn("skipped-after-fail", out)
 
     def test_packages_that_do_not_load_are_a_failure(self):
         r, _, _ = self.run_cell(cell(), [(".", "echo no")], load="exit 1")
@@ -120,13 +116,12 @@ class Cells(unittest.TestCase):
         self.assertEqual(r["status"], "passed")
         self.assertIn("remove its `known`", r["note"])
 
-    def test_a_private_consumer_without_the_secret_is_skipped_and_a_bad_setup_is_an_error(self):
-        r, _, _ = self.run_cell(cell(public=False, sha=""), [])
-        self.assertEqual(r["status"], "skipped")
-        self.assertIn(ds.TOKEN, r["note"])
-
+    def test_a_bad_setup_is_an_error(self):
         r, _, _ = self.run_cell(cell(sha="", note="not found"), [])
         self.assertEqual((r["status"], r["note"]), ("error", "not found"))
+
+        r, _, _ = self.run_cell(cell(sha="", note=""), [])
+        self.assertEqual((r["status"], r["note"]), ("error", "no commit planned"))
 
         def broken(*_):
             raise ds.Setup("no network")
@@ -138,7 +133,7 @@ class Cells(unittest.TestCase):
                  "inputRev": PIN, "configFile": "lakefile.toml"}
         manifest = json.dumps({"packages": [{"type": "path", "name": "winnow"}, entry]})
 
-        def clone(url, sha, to, token=""):
+        def clone(url, sha, to):
             (to / "LeanApp").mkdir(parents=True)
             (to / "LeanApp" / "lake-manifest.json").write_text(manifest)
         for leg, rev in (("pin", PIN), ("main", MAIN)):
@@ -173,30 +168,31 @@ class Cells(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
-    def plan(self, token="", **private):
-        """The cells while the book cannot be read, and what was asked for with which token."""
-        asked = {}
-
-        def ls_remote(url, ref, token=""):
-            asked[url] = token
+    def plan(self, **extra):
+        """The cells while the book cannot be read."""
+        def ls_remote(url, ref):
             if url == ds.url_of("book"):
                 raise ds.Setup("not found")
             return MAIN if url == ds.LEANNATIVE else SHA
-        with mock.patch.object(ds, "ls_remote", ls_remote), mock.patch.dict(ds.CONSUMERS["winnow"], **private):
-            return {c["consumer"]: c for c in ds.plan("all", ("main",), token)}, asked
+        with mock.patch.object(ds, "ls_remote", ls_remote), mock.patch.dict(ds.CONSUMERS["winnow"], **extra):
+            return {c["consumer"]: c for c in ds.plan("all", ("main",))}
 
     def test_a_consumer_that_cannot_be_read_is_its_own_error_and_the_rest_still_run(self):
-        cells, _ = self.plan()
+        cells = self.plan()
         self.assertEqual({n: (c["sha"], c["note"]) for n, c in cells.items()},
                          {n: ("", "not found") if n == "book" else (SHA, "") for n in ds.CONSUMERS})
 
-    def test_only_a_private_consumer_is_read_with_the_token(self):
-        cells, asked = self.plan("hunter2", private=True)
-        self.assertEqual([u for u, t in asked.items() if t], [ds.url_of("winnow")])
-        self.assertEqual([n for n, c in cells.items() if not c["public"]], ["winnow"])
-        cells, asked = self.plan("", private=True)
-        self.assertNotIn(ds.url_of("winnow"), asked)
-        self.assertEqual((cells["winnow"]["sha"], cells["winnow"]["note"]), ("", ""))
+    def test_private_consumer_is_rejected(self):
+        with self.assertRaisesRegex(SystemExit, "public repositories only"):
+            self.plan(private=True)
+
+    def test_git_env_uses_no_credentials(self):
+        env = ds.git_env()
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+        self.assertEqual(env["GIT_CONFIG_KEY_0"], "credential.helper")
+        self.assertEqual(env["GIT_CONFIG_VALUE_0"], "")
+        self.assertNotIn("GIT_CONFIG_KEY_1", env)
 
     def test_git_is_tried_again_before_it_is_an_error(self):
         down, up = mock.Mock(returncode=128, stderr="reset by peer"), mock.Mock(returncode=0, stdout=f"{SHA}\tHEAD\n")
@@ -214,6 +210,7 @@ class Table(unittest.TestCase):
         for name, c in ds.CONSUMERS.items():
             with self.subTest(consumer=name):
                 self.assertIn(c["runner"], ("linux", "macos"))
+                self.assertNotIn("private", c)
                 self.assertTrue(c["checks"])
                 self.assertEqual("workspace" in c, "sibling" not in c)
                 if "known" in c:
@@ -221,6 +218,17 @@ class Table(unittest.TestCase):
                 if "sibling" in c:
                     self.assertRegex(c["known_good"], r"^[0-9a-f]{40}$")
         self.assertIn(f"One consumer ({', '.join(ds.CONSUMERS)}), or all", WORKFLOW.read_text())
+
+    def test_workflow_uses_only_public_hosted_runners_and_no_secrets(self):
+        non_comment = "\n".join(
+            line.split("#", 1)[0] for line in WORKFLOW.read_text().splitlines()
+        )
+        for forbidden in ("MACOS_RUNNER", "self-hosted", "laptop", "DOWNSTREAM_READ_TOKEN", "secrets."):
+            self.assertNotIn(forbidden, non_comment)
+        runs_on_lines = re.findall(r"^\s*runs-on:\s*(.+)$", non_comment, re.MULTILINE)
+        self.assertTrue(runs_on_lines)
+        for line in runs_on_lines:
+            self.assertRegex(line.strip(), r"^(ubuntu-latest|\$\{\{\s*matrix\.cell\.runner == 'linux' && 'ubuntu-latest' \|\| 'macos-15'\s*\}\})$")
 
 
 if __name__ == "__main__":

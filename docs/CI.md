@@ -60,24 +60,26 @@ still build the apps that depend on it? Each consumer is built twice, one job ea
   beside its own, that checkout is at the other commit.
 
 Only the headless part of each consumer's own checks runs: its Lean build and its test executables. No simulator, no
-app build, no signing. The consumers, their commands and the runner each needs are `CONSUMERS` in
+app build, no signing. Every cell runs exclusively on GitHub-hosted public runners (`ubuntu-latest` for Linux,
+`macos-15` for macOS) and never on self-hosted `MACOS_RUNNER` machines, matching the rule that self-hosted runners
+never execute code from outside this repository. Only public consumer repositories are supported, cloned anonymously
+with no credentials or secrets. The consumers, their commands and the runner each needs are `CONSUMERS` in
 `framework/scripts/downstream.py`.
 
 | Consumer | Repository | Pins LeanNative by | Runner |
 |---|---|---|---|
-| `mailvault` | posix4e/mailvault | a git `rev` in `app/lakefile.toml` | macOS (links CryptoKit) |
-| `winnow` | winnowwallet/winnow-lean | a git `rev` in `LeanApp/lakefile.toml` | Linux |
-| `deskpilot` | posix4e/deskpilot | nothing: a checkout at `../leannative`. Its pin leg builds `known_good` in `CONSUMERS`, a commit it was seen to pass at | macOS (Objective-C) |
-| `book` | posix4e/growing-verified-systems | a git `rev` in `code/vouch/lakefile.toml` | Linux |
+| `mailvault` | posix4e/mailvault | a git `rev` in `app/lakefile.toml` | `macos-15` (links CryptoKit) |
+| `winnow` | winnowwallet/winnow-lean | a git `rev` in `LeanApp/lakefile.toml` | `ubuntu-latest` |
+| `deskpilot` | posix4e/deskpilot | nothing: a checkout at `../leannative`. Its pin leg builds `known_good` in `CONSUMERS`, a commit it was seen to pass at | `macos-15` (Objective-C) |
+| `book` | posix4e/growing-verified-systems | a git `rev` in `code/vouch/lakefile.toml` | `ubuntu-latest` |
 
 The run's summary is a table of consumer, leg, result, consumer SHA and LeanNative SHA. A cell is one of:
 
 - `passed`.
 - `failed`: Lake could not load the packages with LeanNative in place, or one of the consumer's checks failed.
 - `known`: the main leg failed at the one command that the consumer's `known` entry in `CONSUMERS` names.
-- `error`: the consumer could not be read or cloned, a toolchain or LeanNative did not download, or the job left no
-  result. The other consumers still run.
-- `skipped`: the consumer is private and there is no secret to read it with.
+- `error`: the consumer could not be read or cloned anonymously, a toolchain or LeanNative did not download, or the job
+  left no result. The other consumers still run.
 
 Any `failed` or `error` fails the run. What the two legs say together:
 
@@ -89,16 +91,8 @@ Any `failed` or `error` fails the run. What the two legs say together:
   `known_good` forward to a `main` commit it passes at: while its pin leg fails, no break by `main` is reported.
 
 **A known break** keeps its issue open and is named in the summary, but does not fail the run, so that the next break
-does. It is not a pass. There is one: `deskpilot`'s journeys import `LeanNative.Journey.Wire` and
-`LeanNative.TagDeriving`, which #127 removed; its app, tests and command-line tool still have to build. Its journeys
-are its last check, so only a further break of the journeys themselves goes unseen. When the main leg passes again, the
-summary says to remove the entry.
-
-**The secret.** `DOWNSTREAM_READ_TOKEN` is needed only for a consumer marked `private` in `CONSUMERS`: a fine-grained
-token that can read that repository's contents and nothing else. Without it, such a consumer is skipped, with a notice.
-With it, the consumer's build output is still kept out of this repository's logs, which are public: the run says only
-which command failed. The four consumers above are public, so the workflow needs no secret for them, and one that
-can no longer be read is an `error`, not a skip.
+does. It is not a pass. Currently `CONSUMERS` has no `known` waivers. When a `known` entry is added, it names the
+consumer's last check; when the main leg passes again, the summary says to remove the entry.
 
 **One consumer by hand**: `gh workflow run downstream.yml -f consumer=winnow`, or the same commands on your own
 machine, where `--work` names an empty folder the consumer is cloned into:
