@@ -418,6 +418,9 @@ jobs:
           plutil -insert signingStyle -string automatic build/ExportOptions.plist
           plutil -insert teamID -string "$APP_TEAM_ID" build/ExportOptions.plist
           plutil -insert manageAppVersionAndBuildNumber -bool NO build/ExportOptions.plist
+          # The export copies with /usr/bin/rsync, which starts the `rsync` that PATH finds first as its other half.
+          # Homebrew's refuses Apple's options ("exportArchive Copy failed"), so the system's tools go first here.
+          export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
           xcodebuild -exportArchive -archivePath "build/$SCHEME.xcarchive" \
             -exportOptionsPlist build/ExportOptions.plist -exportPath build/export -allowProvisioningUpdates \
             -authenticationKeyPath "$SIGNING/AuthKey.p8" \
