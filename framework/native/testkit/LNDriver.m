@@ -43,7 +43,7 @@
 //   home, activate         (iOS) the Home button; the app brought back
 //   log {message}          into the test's log
 //   fail {message}         an XCTest failure with the host's message (the journey failed there), and a
-//                          screenshot attached ("journey failure")
+//                          screenshot attached ("journey-failure")
 //   end
 //
 // An element (`find`): {"id": identifier} (any type), {"tab": title} (a tab bar button; with no tab bar, a
@@ -696,6 +696,28 @@ static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags 
              @"enabled": LNBool(h.node.isEnabled), @"focused": LNBool(LNHasKeyboardFocus(h.node)), @"children": children};
 }
 
+/// Waits until two snapshots a tenth of a second apart have the same elements at the same places, so a key is not
+/// pressed while a sheet or a screen is still moving into or out of place (before the root responder and the main
+/// menu have settled).
+- (void)settle {
+    NSString *(^frames)(void) = ^NSString *{
+        NSMutableArray<NSString *> *out = [NSMutableArray arrayWithCapacity:self.hits.count];
+        for (LNHit *h in self.hits)
+            [out addObject:[NSString stringWithFormat:@"%ld:%@:%@", (long)h.node.elementType, h.node.identifier ?: @"", NSStringFromCGRect(h.node.frame)]];
+        return [out componentsJoinedByString:@"\n"];
+    };
+    if (![self look]) return;
+    NSString *before = frames();
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:LNStillTimeout];
+    while (deadline.timeIntervalSinceNow > 0) {
+        LNSleep(0.1);
+        if (![self look]) return;
+        NSString *now = frames();
+        if ([now isEqualToString:before]) return;
+        before = now;
+    }
+}
+
 /// The answer to one command.
 - (NSDictionary *)answer:(NSDictionary *)command ended:(BOOL *)ended {
     NSString *op = command[@"op"];
@@ -713,7 +735,7 @@ static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags 
     if ([op isEqualToString:@"fail"]) {
         // the screen as the journey failed, beside the failure
         XCTAttachment *screen = [XCTAttachment attachmentWithScreenshot:XCUIScreen.mainScreen.screenshot];
-        screen.name = @"journey failure";
+        screen.name = @"journey-failure";
         screen.lifetime = XCTAttachmentLifetimeKeepAlways;
         [self addAttachment:screen];
         XCTFail(@"%@", command[@"message"]);
@@ -747,6 +769,7 @@ static BOOL LNKeyOf(id name, id modifiers, NSString **key, XCUIKeyModifierFlags 
         NSString *key = nil, *why = nil;
         XCUIKeyModifierFlags flags = 0;
         if (!LNKeyOf(command[@"key"], command[@"modifiers"], &key, &flags, &why)) return @{@"ok": @NO, @"error": why};
+        [self settle];
         NSLog(@"journey key: %@ %@", command[@"modifiers"] ?: @[], command[@"key"]);
         [self event:^{ LNPressKey(self.app, key, flags); }];
         return @{@"ok": @YES};

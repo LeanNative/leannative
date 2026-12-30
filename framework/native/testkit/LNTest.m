@@ -1,4 +1,5 @@
 #import <objc/message.h>
+#import <objc/runtime.h>
 #import "LNTest.h"
 
 NSTimeInterval LNAppearTimeout = 20;
@@ -346,34 +347,61 @@ NSString *_Nullable LNMenuAction(XCUIApplication *app, XCUIElement *element, NSS
 }
 
 #if !TARGET_OS_MACCATALYST
-/// A key of the simulator's hardware keyboard, by its HID usage; NO when this XCTest has no such event, or did not send it.
-static BOOL LNPressUsage(uint32_t usage) {
+/// A key of the simulator's hardware keyboard, by its HID usage, held for `duration` seconds; NO when this XCTest has
+/// no such event, or did not send it.
+static BOOL LNPressUsageFor(uint32_t usage, double duration) {
     Class events = NSClassFromString(@"XCDeviceEvent");
     SEL make = NSSelectorFromString(@"deviceEventWithPage:usage:duration:"), perform = NSSelectorFromString(@"performDeviceEvent:error:");
     XCUIDevice *device = XCUIDevice.sharedDevice;
     if (![events respondsToSelector:make] || ![device respondsToSelector:perform]) return NO;
-    id event = ((id (*)(id, SEL, uint32_t, uint32_t, double))objc_msgSend)(events, make, 7, usage, 0.05);
+    id event = ((id (*)(id, SEL, uint32_t, uint32_t, double))objc_msgSend)(events, make, 7, usage, duration);
     return event && ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(device, perform, event, NULL);
+}
+
+/// The USB HID usage (page 7, US layout) of a key pressed with no modifiers; 0 when the key needs Shift or is unknown
+/// (`XCDeviceEvent` performs one gesture at a time, so modified keys use `typeKey:modifierFlags:`).
+static uint32_t LNUnmodifiedUsage(NSString *key) {
+    if ([key isEqualToString:XCUIKeyboardKeyReturn] || [key isEqualToString:@"\n"]) return 0x28;
+    if ([key isEqualToString:XCUIKeyboardKeyEscape]) return 0x29;
+    if ([key isEqualToString:XCUIKeyboardKeyDelete]) return 0x2a;
+    if ([key isEqualToString:XCUIKeyboardKeyTab]) return 0x2b;
+    if ([key isEqualToString:XCUIKeyboardKeySpace]) return 0x2c;
+    if ([key isEqualToString:XCUIKeyboardKeyRightArrow]) return 0x4f;
+    if ([key isEqualToString:XCUIKeyboardKeyLeftArrow]) return 0x50;
+    if ([key isEqualToString:XCUIKeyboardKeyDownArrow]) return 0x51;
+    if ([key isEqualToString:XCUIKeyboardKeyUpArrow]) return 0x52;
+    if (key.length != 1) return 0;
+    unichar c = [key characterAtIndex:0];
+    if (c >= 'a' && c <= 'z') return 0x04 + (c - 'a');
+    if (c >= '1' && c <= '9') return 0x1e + (c - '1');
+    if (c == '0') return 0x27;
+    switch (c) {
+        case ' ': return 0x2c; case '-': return 0x2d; case '=': return 0x2e;
+        case '[': return 0x2f; case ']': return 0x30; case '\\': return 0x31;
+        case ';': return 0x33; case '\'': return 0x34; case '`': return 0x35;
+        case ',': return 0x36; case '.': return 0x37; case '/': return 0x38;
+        default: return 0;
+    }
 }
 #endif
 
 void LNPressKey(XCUIApplication *app, NSString *key, XCUIKeyModifierFlags flags) {
 #if !TARGET_OS_MACCATALYST
-    // On iOS Simulator, the very first hardware key event in a freshly launched process triggers UIKit's lazy
-    // hardware-keyboard / UIMenuSystem initialization synchronously on the modifier key-down (~10-20 ms), which
-    // drops the modifier state (e.g. `cmd+k` arrives as plain `k`, `#` as plain `3`). A bare Shift press-and-release
-    // once per app instance primes UIKit without typing text or triggering any command.
-    static __weak XCUIApplication *warmedApp = nil;
-    if (app != warmedApp) {
-        warmedApp = app;
+    if (flags == XCUIKeyModifierNone) {
+        uint32_t usage = LNUnmodifiedUsage(key);
+        if (usage && LNPressUsageFor(usage, 0.05)) return;
+    }
+    // On iOS Simulator, the very first synthesized modifier key event (`typeKey:modifierFlags:`) in a freshly launched
+    // process triggers UIKit's lazy hardware-keyboard / UIMenuSystem initialization on modifier key-down, dropping the
+    // modifier (`cmd+[` arrives with `modifierFlags == 0`). `XCDeviceEvent` does not prime XCTest's synthesized modifier
+    // path in relaunched processes on iOS 26.5, so prime `performWithKeyModifiers:` once per launched `XCUIApplication`
+    // (tagged via associated object so heap-address reuse after `terminate` + `new` cannot skip it).
+    static const char LNWarmedKey = 0;
+    if (!objc_getAssociatedObject(app, &LNWarmedKey)) {
+        objc_setAssociatedObject(app, &LNWarmedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [XCUIElement performWithKeyModifiers:XCUIKeyModifierShift block:^{}];
     }
-    // a simulator takes XCUIKeyboardKeyReturn ("\r") as no key at all (seen on iOS 27.2: no key command, no field's
-    // return); "\n" is its Return key
     if ([key isEqualToString:XCUIKeyboardKeyReturn]) key = @"\n";
-    // and XCUIKeyboardKeyEscape as no key at all either (iOS 27.2: no press reaches the app), with nothing to type in its
-    // place: it is sent as the keyboard's own event, by its place on it (HID page 7, usage 0x29)
-    if ([key isEqualToString:XCUIKeyboardKeyEscape] && flags == XCUIKeyModifierNone && LNPressUsage(0x29)) return;
 #endif
     [app typeKey:key modifierFlags:flags];
 }
