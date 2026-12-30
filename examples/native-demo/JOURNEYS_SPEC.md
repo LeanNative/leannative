@@ -13,6 +13,7 @@ A person counts with '+1' as the Lean model does, types names into the greeting,
 - ✓ The keys 'cmd+k' and 'down' each count one: 'Count: 13', then 'Count: 14'
 - ✓ In 'Command keys', 'down', 'down' and 'up' choose 'Reply', then 'Snooze', and 'return' runs 'Snooze' while the field keeps the keyboard
 - ✓ Typed keys stay the field's: 'r' is typed, leaves 'Reply' the one choice, and 'return' runs 'Reply'
+- ✓ 'escape' closes 'Command keys' while its field has the keyboard, and 'Count: 14' stays
 - ✓ The keys '#' and 'G', typed with shift, are their buttons': 'Keys: #', then 'Keys: # G'; 'g' is another: 'Keys: # G g'
 - ✓ The keys 'j' and 'cmd+j' each count one: 'Count: 15', then 'Count: 16'; after 'cmd+f', 'j' is typed: 'Hello, j', and 'Count: 16' stays
 - ✓ Tapping 'noSuchControl', or 'Start' while it ticks, leaves 'Count: 0' as it was
@@ -31,6 +32,7 @@ A person opens and closes the sheet, pulls it down to close it, answers the aler
 - ✓ The Widgets tab shows 'Fee priority' and 'Copies'
 - ✓ 'Open sheet' shows 'Swipe down or tap Close.' until 'Close'
 - ✓ 'Open sheet' again, and a drag of 'Swipe down or tap Close.' downwards closes the sheet
+- ✓ The keys: 'escape' closes the sheet; 'Open a screen' in it, and 'escape' goes back from 'Pushed', as 'cmd+[' does
 - ✓ 'Alert' shows 'An alert' until its 'OK'
 - ✓ Holding the stepper's halves takes 'Copies' to '5' and back to '1'
 - ✓ The last probe, 'Push complete (the first notice)', is scrolled to, tapped and answered

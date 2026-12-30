@@ -87,7 +87,10 @@ def demo : Journey :=
       pressKey "return"
       see "Ran" is "Reply"
       expect (← focused (Find.field "Command")) "the command bar's field lost the keyboard to return"
-      click "Close"
+
+    -- escape is the shell's own key for a sheet's close, over the field that has the keyboard too
+    step "'escape' closes 'Command keys' while its field has the keyboard, and 'Count: 14' stays" do
+      pressKey "escape"
       seeNo (Find.labeled "Chosen")
       -- none of the bar's keys was +1's ↓
       see "Count: 14"
@@ -164,6 +167,20 @@ def widgets : Journey :=
       drag (.text (escapeRegex "Swipe down or tap Close.")) 0 600
       seeNo "Swipe down or tap Close."
       see (Find.labeled "Copies") is s!"{app.init.copies}"
+
+    -- the shell's own keys: escape closes a sheet, and goes back from a screen as cmd-[ does
+    step "The keys: 'escape' closes the sheet; 'Open a screen' in it, and 'escape' goes back from 'Pushed', as 'cmd+[' does" do
+      click (Find.button "Open sheet")
+      see "Swipe down or tap Close."
+      pressKey "escape"
+      seeNo "Swipe down or tap Close."
+      for key in ["escape", "cmd+["] do
+        click (Find.button "Open sheet")
+        click (Find.button "Open a screen")
+        see "Opened from the sheet."
+        pressKey key
+        seeNo "Opened from the sheet."
+        see (Find.labeled "Copies") is s!"{app.init.copies}"
 
     step "'Alert' shows 'An alert' until its 'OK'" do
       click (Find.button "Alert")
