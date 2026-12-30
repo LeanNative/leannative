@@ -910,8 +910,8 @@ on the keyboard's layout. Two nodes whose keys are written differently but are o
 `"shift+3"`) are two commands, and which of them UIKit runs is its own choice, not the tree's order: give a
 press one key.
 NativeDemoUITests' testShiftedKeysMatchTheirNodes presses `#` and Shift-3, `G` and Shift-G, and `$` and Shift-4
-for `"shift+4"`. The shell adds cmd-[ for a screen's back and escape
-for a sheet's close. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
+for `"shift+4"`. The shell adds cmd-[ and escape for a screen's back and escape
+for a sheet's close; escape is taken over a field too, but for one with marked text. What UIKit gives with no key at all: return in a field is its `submit`, return and escape
 answer an alert, and the edit keys work in a field.
 
 ## What is trusted

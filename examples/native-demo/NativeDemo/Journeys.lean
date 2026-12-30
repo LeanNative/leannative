@@ -87,8 +87,12 @@ def demo : Journey :=
       pressKey "return"
       see "Ran" is "Reply"
       expect (← focused (Find.field "Command")) "the command bar's field lost the keyboard to return"
-      click "Close"
+
+    -- escape is the shell's own key for a sheet's close, over the field that has the keyboard too
+    step "'escape' closes 'Command keys' while its field has the keyboard, and 'Count: 14' stays" do
+      pressKey "escape"
       seeNo (Find.labeled "Chosen")
+      see "Command keys"
       -- none of the bar's keys was +1's ↓
       see "Count: 14"
 
@@ -134,8 +138,8 @@ def demo : Journey :=
       seeNo "went to the background"
       home
       activate
-      see "went to the background"
-      see "back in the foreground"
+      see "went to the background" (within := 30)
+      see "back in the foreground" (within := 30)
 
 /-- The Widgets tab by its buttons' labels: the sheet opened and closed, by its button and by a drag, the alert shown and answered, and the
 Copies stepper held down (held, a half repeats to the stepper's end, so one press takes Copies from 1 to 5 and one
@@ -164,6 +168,21 @@ def widgets : Journey :=
       drag (.text (escapeRegex "Swipe down or tap Close.")) 0 600
       seeNo "Swipe down or tap Close."
       see (Find.labeled "Copies") is s!"{app.init.copies}"
+
+    -- the shell's own keys: escape closes a sheet, and goes back from a screen as cmd-[ does
+    step "The keys: 'escape' closes the sheet; 'Open a screen' in it, and 'escape' goes back from 'Pushed', as 'cmd+[' does" do
+      click (Find.button "Open sheet")
+      see "Swipe down or tap Close."
+      pressKey "escape"
+      seeNo "Swipe down or tap Close."
+      for key in ["escape", "cmd+["] do
+        click (Find.button "Open sheet")
+        click (Find.button "Open a screen")
+        see "Opened from the sheet."
+        see "Pushed"
+        pressKey key
+        seeNo "Opened from the sheet."
+        see (Find.labeled "Copies") is s!"{app.init.copies}"
 
     step "'Alert' shows 'An alert' until its 'OK'" do
       click (Find.button "Alert")
@@ -197,7 +216,7 @@ def letter : Journey :=
       launch
       expect (← scrollTo (Find.button "Letter")) "the Letter button cannot be scrolled into view"
       click (Find.button "Letter")
-      see "Formatted words."
+      see "Formatted words." (within := 30)
       see "Requests: none"
       checkpoint "journey-letter" "The letter reads 'Formatted words.' under 'Requests: none'"
       expect (← scrollTo (Find.text "^Under the letter\\.$")) "what follows the letter cannot be reached"

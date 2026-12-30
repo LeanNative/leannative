@@ -112,7 +112,8 @@ structure Decor where
   reaches what is on top: with a sheet up only the sheet's nodes, with an alert up none. A Mac lists the keys in
   its menu bar, each under its node's label. A key with neither `cmd` nor `ctrl` is text while a field is being
   typed in, and does nothing then (but see `overField`). The shell has two keys of its own, which an app's same
-  key replaces: `cmd+[` goes back from a screen and `escape` closes a sheet. -/
+  key replaces: `cmd+[` and `escape` go back from a screen, and `escape` closes a sheet, also while a field
+  is typed in (but for a word an input method is composing). -/
   key : String := ""
   /-- more key equivalents for the same node, each written as `key` is and each doing what `key` does: a
   letter beside a command key (`["e", "cmd+e"]` for Done), or two keys for one move (`["j", "down"]`). Each is

@@ -146,8 +146,9 @@ keeps its own `up`, `down` and `return`, and a field with a word being composed 
 text) keeps them until the word is done. Over a field the claimed `return` is the node's click and not the field's
 `submit`; the on-screen keyboard's return is no key and is still the field's. A Mac lists the keys in its menu bar under
 each node's label, where a system command of the same key gives way. Two keys are the shell's own unless a node
-takes them: `cmd+[` sends the `dismiss` of the screen a person would go back from, and `escape` that of a
-dismissable sheet. `keys` is a list of more key equivalents for the same node (`Html.keys`), each written and
+takes them: `cmd+[` and `escape` send the `dismiss` of the screen a person would go back from, and `escape` that of a
+dismissable sheet. Escape does so also while a field is being typed in, unless a word is being composed in it (an
+input method's marked text), whose own key it then is. `keys` is a list of more key equivalents for the same node (`Html.keys`), each written and
 handled as `key` is: a letter beside a command key, `["e","cmd+e"]`, or two keys for one move, `["j","down"]`.
 Each is a key of its own, listed under the node's label, and refused while a field is being typed in unless it has
 `cmd` or `ctrl` (`overField` is `key`'s claim alone); `key` comes first, then these in order, and a key the node

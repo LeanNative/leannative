@@ -1,3 +1,4 @@
+#import <objc/message.h>
 #import "LNTest.h"
 
 NSTimeInterval LNAppearTimeout = 20;
@@ -344,6 +345,18 @@ NSString *_Nullable LNMenuAction(XCUIApplication *app, XCUIElement *element, NSS
     return nil;
 }
 
+#if !TARGET_OS_MACCATALYST
+/// A key of the simulator's hardware keyboard, by its HID usage; NO when this XCTest has no such event, or did not send it.
+static BOOL LNPressUsage(uint32_t usage) {
+    Class events = NSClassFromString(@"XCDeviceEvent");
+    SEL make = NSSelectorFromString(@"deviceEventWithPage:usage:duration:"), perform = NSSelectorFromString(@"performDeviceEvent:error:");
+    XCUIDevice *device = XCUIDevice.sharedDevice;
+    if (![events respondsToSelector:make] || ![device respondsToSelector:perform]) return NO;
+    id event = ((id (*)(id, SEL, uint32_t, uint32_t, double))objc_msgSend)(events, make, 7, usage, 0.05);
+    return event && ((BOOL (*)(id, SEL, id, NSError **))objc_msgSend)(device, perform, event, NULL);
+}
+#endif
+
 void LNPressKey(XCUIApplication *app, NSString *key, XCUIKeyModifierFlags flags) {
 #if !TARGET_OS_MACCATALYST
     // On iOS Simulator, the very first hardware key event in a freshly launched process triggers UIKit's lazy
@@ -358,6 +371,9 @@ void LNPressKey(XCUIApplication *app, NSString *key, XCUIKeyModifierFlags flags)
     // a simulator takes XCUIKeyboardKeyReturn ("\r") as no key at all (seen on iOS 27.2: no key command, no field's
     // return); "\n" is its Return key
     if ([key isEqualToString:XCUIKeyboardKeyReturn]) key = @"\n";
+    // and XCUIKeyboardKeyEscape as no key at all either (iOS 27.2: no press reaches the app), with nothing to type in its
+    // place: it is sent as the keyboard's own event, by its place on it (HID page 7, usage 0x29)
+    if ([key isEqualToString:XCUIKeyboardKeyEscape] && flags == XCUIKeyModifierNone && LNPressUsage(0x29)) return;
 #endif
     [app typeKey:key modifierFlags:flags];
 }
