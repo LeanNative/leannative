@@ -92,6 +92,7 @@ def demo : Journey :=
     step "'escape' closes 'Command keys' while its field has the keyboard, and 'Count: 14' stays" do
       pressKey "escape"
       seeNo (Find.labeled "Chosen")
+      see "Command keys"
       -- none of the bar's keys was +1's ↓
       see "Count: 14"
 
@@ -178,6 +179,7 @@ def widgets : Journey :=
         click (Find.button "Open sheet")
         click (Find.button "Open a screen")
         see "Opened from the sheet."
+        see "Pushed"
         pressKey key
         seeNo "Opened from the sheet."
         see (Find.labeled "Copies") is s!"{app.init.copies}"
