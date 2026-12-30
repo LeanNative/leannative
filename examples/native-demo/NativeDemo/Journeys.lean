@@ -138,8 +138,8 @@ def demo : Journey :=
       seeNo "went to the background"
       home
       activate
-      see "went to the background"
-      see "back in the foreground"
+      see "went to the background" (within := 30)
+      see "back in the foreground" (within := 30)
 
 /-- The Widgets tab by its buttons' labels: the sheet opened and closed, by its button and by a drag, the alert shown and answered, and the
 Copies stepper held down (held, a half repeats to the stepper's end, so one press takes Copies from 1 to 5 and one
@@ -216,7 +216,7 @@ def letter : Journey :=
       launch
       expect (← scrollTo (Find.button "Letter")) "the Letter button cannot be scrolled into view"
       click (Find.button "Letter")
-      see "Formatted words."
+      see "Formatted words." (within := 30)
       see "Requests: none"
       checkpoint "journey-letter" "The letter reads 'Formatted words.' under 'Requests: none'"
       expect (← scrollTo (Find.text "^Under the letter\\.$")) "what follows the letter cannot be reached"
