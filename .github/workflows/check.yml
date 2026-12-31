@@ -256,8 +256,6 @@ jobs:
           SCHEME: NativeDemo
         run: |
           set -euo pipefail
-          framework/native/scripts/fetch_lean_x86_64.sh "$RUNNER_TEMP/lean-x86_64"
-          export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
           dd="$RUNNER_TEMP/native-demo/dd-catalyst"
           DERIVED_DATA="$dd" BUILD_LOG="$RUNNER_TEMP/native-demo/Debug-maccatalyst.log" framework/native/ci/build-ios Debug maccatalyst
           framework/native/ci/check-no-swift "$RUNNER_TEMP/native-demo/Debug-maccatalyst.log" "$dd/Build/Products/Debug-maccatalyst/$SCHEME.app"
@@ -519,8 +517,6 @@ jobs:
       - name: native-demo UI tests under Mac Catalyst
         run: |
           set -euo pipefail
-          framework/native/scripts/fetch_lean_x86_64.sh "$RUNNER_TEMP/lean-x86_64"
-          export LEAN_X86_64_PREFIX="$RUNNER_TEMP/lean-x86_64/lean-$(sed 's/.*:v//' framework/lean/lean-toolchain)-darwin"
           UI_PLATFORM=maccatalyst UI_OUT="$RUNNER_TEMP/ui" UI_BEFORE="$PWD/examples/native-demo/ios/ui-before" \
             DERIVED_DATA="$RUNNER_TEMP/dd" framework/native/ci/ui-tests
       - name: Save the Lean builds (nightly on main only)

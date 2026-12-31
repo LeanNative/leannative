@@ -111,26 +111,27 @@ private def decChild (o waiting : UInt64) : BaseIO UInt64 := do
     else
       return waiting
 
-private partial def decRange (base count idx waiting : UInt64) : BaseIO UInt64 := do
-  if idx < count then
+private def decRange (base count waiting : UInt64) : BaseIO UInt64 := do
+  let mut idx : UInt64 := 0
+  let mut w := waiting
+  while idx < count do
     let child ← loadU64 base (idx * 8)
-    let w' ← decChild child waiting
-    decRange base count (idx + 1) w'
-  else
-    pure waiting
+    w ← decChild child w
+    idx := idx + 1
+  pure w
 
 private def freeOne (o waiting : UInt64) : BaseIO UInt64 := do
   let tag ← loadU8 o 7
   let mut w := waiting
   if tag <= 243 then
     let numObjs := (← loadU8 o 6).toUInt64
-    w ← decRange (o + 8) numObjs 0 w
+    w ← decRange (o + 8) numObjs w
   else if tag == tagClosure then
     let numFixed := (← loadU16 o 18).toUInt64
-    w ← decRange (o + 24) numFixed 0 w
+    w ← decRange (o + 24) numFixed w
   else if tag == tagArray then
     let sz ← loadU64 o 8
-    w ← decRange (o + 24) sz 0 w
+    w ← decRange (o + 24) sz w
   else if tag == tagThunk then
     let v ← loadU64 o 8
     let c ← loadU64 o 16
@@ -152,11 +153,16 @@ private def freeOne (o waiting : UInt64) : BaseIO UInt64 := do
   c_free o
   pure w
 
-private partial def drainFreeList (cur waiting : UInt64) : BaseIO Unit := do
-  let w ← freeOne cur waiting
-  if w != 0 then
-    let nextW := (← loadU64 w 0) &&& 0x0000FFFFFFFFFFFF
-    drainFreeList w nextW
+private def drainFreeList (start : UInt64) : BaseIO Unit := do
+  let mut cur := start
+  let mut waiting : UInt64 := 0
+  while cur != 0 do
+    let w ← freeOne cur waiting
+    if w != 0 then
+      waiting := (← loadU64 w 0) &&& 0x0000FFFFFFFFFFFF
+      cur := w
+    else
+      cur := 0
 
 @[export lean_dec_ref_cold]
 def decRefCold (o : UInt64) : BaseIO Unit := do
@@ -166,12 +172,12 @@ def decRefCold (o : UInt64) : BaseIO Unit := do
   if rc == 0 then
     return -- persistent
   if rc == 1 then
-    drainFreeList o 0
+    drainFreeList o
   else if rc > 0x90000000 then
     -- MT object (`m_rc < 0` and not sticky): atomic +1
     let old ← atomicFetchAdd32 o 1
     if old == 0xFFFFFFFF then
-      drainFreeList o 0
+      drainFreeList o
 
 /-! ## 3. Non-Recursive `lean_mark_mt` (Converts ST Graph `m_rc > 0` to MT `m_rc = -rc`, Zero Lean Heap Alloc) -/
 
@@ -194,50 +200,46 @@ private def markMtPush (hdr obj : UInt64) : BaseIO Unit := do
   storeU64 buf (len * 8) obj
   storeU64 hdr 8 (len + 1)
 
-private partial def markMtRange (hdr base count idx : UInt64) : BaseIO Unit := do
-  if idx < count then
+private def markMtRange (hdr base count : UInt64) : BaseIO Unit := do
+  let mut idx : UInt64 := 0
+  while idx < count do
     markMtPush hdr (← loadU64 base (idx * 8))
-    markMtRange hdr base count (idx + 1)
-
-private partial def markMtLoop (hdr : UInt64) : BaseIO Unit := do
-  let len ← loadU64 hdr 8
-  if len == 0 then return
-  let newLen := len - 1
-  storeU64 hdr 8 newLen
-  let buf ← loadU64 hdr 0
-  let o ← loadU64 buf (newLen * 8)
-  let rc ← loadU32 o 0
-  if rc == 0 || rc >= 0x80000000 then
-    return ← markMtLoop hdr
-  -- Convert ST `m_rc > 0` to MT `-m_rc` (0 - rc)
-  storeU32 o 0 (0 - rc)
-  let tag ← loadU8 o 7
-  if tag <= 243 then
-    markMtRange hdr (o + 8) (← loadU8 o 6).toUInt64 0
-  else if tag == tagClosure then
-    markMtRange hdr (o + 24) (← loadU16 o 18).toUInt64 0
-  else if tag == tagArray then
-    markMtRange hdr (o + 24) (← loadU64 o 8) 0
-  else if tag == tagThunk then
-    markMtPush hdr (← loadU64 o 8)
-    markMtPush hdr (← loadU64 o 16)
-  else if tag == tagRef then
-    markMtPush hdr (← loadU64 o 8)
-  else if tag == tagTask then
-    markMtPush hdr (← loadU64 o 8)
-  markMtLoop hdr
+    idx := idx + 1
 
 @[export lean_mark_mt]
 def markMt (o : UInt64) : BaseIO Unit := do
   if o == 0 || isScalar o then return
-  let rc ← loadU32 o 0
-  if rc == 0 || rc >= 0x80000000 then return
+  let rc0 ← loadU32 o 0
+  if rc0 == 0 || rc0 >= 0x80000000 then return
   let hdr ← alloca 24
   storeU64 hdr 0 0
   storeU64 hdr 8 0
   storeU64 hdr 16 0
   markMtPush hdr o
-  markMtLoop hdr
+  while (← loadU64 hdr 8) != 0 do
+    let len ← loadU64 hdr 8
+    let newLen := len - 1
+    storeU64 hdr 8 newLen
+    let buf ← loadU64 hdr 0
+    let cur ← loadU64 buf (newLen * 8)
+    let rc ← loadU32 cur 0
+    if rc != 0 && rc < 0x80000000 then
+      -- Convert ST `m_rc > 0` to MT `-m_rc` (0 - rc)
+      storeU32 cur 0 (0 - rc)
+      let tag ← loadU8 cur 7
+      if tag <= 243 then
+        markMtRange hdr (cur + 8) (← loadU8 cur 6).toUInt64
+      else if tag == tagClosure then
+        markMtRange hdr (cur + 24) (← loadU16 cur 18).toUInt64
+      else if tag == tagArray then
+        markMtRange hdr (cur + 24) (← loadU64 cur 8)
+      else if tag == tagThunk then
+        markMtPush hdr (← loadU64 cur 8)
+        markMtPush hdr (← loadU64 cur 16)
+      else if tag == tagRef then
+        markMtPush hdr (← loadU64 cur 8)
+      else if tag == tagTask then
+        markMtPush hdr (← loadU64 cur 8)
   let finalBuf ← loadU64 hdr 0
   if finalBuf != 0 then
     c_free finalBuf
@@ -262,50 +264,46 @@ private def markPersPush (hdr obj : UInt64) : BaseIO Unit := do
   storeU64 buf (len * 8) obj
   storeU64 hdr 8 (len + 1)
 
-private partial def markPersRange (hdr base count idx : UInt64) : BaseIO Unit := do
-  if idx < count then
+private def markPersRange (hdr base count : UInt64) : BaseIO Unit := do
+  let mut idx : UInt64 := 0
+  while idx < count do
     markPersPush hdr (← loadU64 base (idx * 8))
-    markPersRange hdr base count (idx + 1)
-
-private partial def markPersLoop (hdr : UInt64) : BaseIO Unit := do
-  let len ← loadU64 hdr 8
-  if len == 0 then return
-  let newLen := len - 1
-  storeU64 hdr 8 newLen
-  let buf ← loadU64 hdr 0
-  let o ← loadU64 buf (newLen * 8)
-  let rc ← loadU32 o 0
-  if rc == 0 then
-    return ← markPersLoop hdr
-  storeU32 o 0 0 -- persistent
-  let tag ← loadU8 o 7
-  if tag <= 243 then
-    markPersRange hdr (o + 8) (← loadU8 o 6).toUInt64 0
-  else if tag == tagClosure then
-    markPersRange hdr (o + 24) (← loadU16 o 18).toUInt64 0
-  else if tag == tagArray then
-    markPersRange hdr (o + 24) (← loadU64 o 8) 0
-  else if tag == tagThunk then
-    markPersPush hdr (← loadU64 o 8)
-    markPersPush hdr (← loadU64 o 16)
-  else if tag == tagRef then
-    markPersPush hdr (← loadU64 o 8)
-  else if tag == tagTask then
-    markPersPush hdr (← loadU64 o 8)
-  -- tagExternal (254), leaves (247-250): no child Lean objects to mark
-  markPersLoop hdr
+    idx := idx + 1
 
 @[export lean_mark_persistent]
 def markPersistent (o : UInt64) : BaseIO Unit := do
   if o == 0 || isScalar o then return
-  let rc ← loadU32 o 0
-  if rc == 0 then return
+  let rc0 ← loadU32 o 0
+  if rc0 == 0 then return
   let hdr ← alloca 24
   storeU64 hdr 0 0
   storeU64 hdr 8 0
   storeU64 hdr 16 0
   markPersPush hdr o
-  markPersLoop hdr
+  while (← loadU64 hdr 8) != 0 do
+    let len ← loadU64 hdr 8
+    let newLen := len - 1
+    storeU64 hdr 8 newLen
+    let buf ← loadU64 hdr 0
+    let cur ← loadU64 buf (newLen * 8)
+    let rc ← loadU32 cur 0
+    if rc != 0 then
+      storeU32 cur 0 0 -- persistent
+      let tag ← loadU8 cur 7
+      if tag <= 243 then
+        markPersRange hdr (cur + 8) (← loadU8 cur 6).toUInt64
+      else if tag == tagClosure then
+        markPersRange hdr (cur + 24) (← loadU16 cur 18).toUInt64
+      else if tag == tagArray then
+        markPersRange hdr (cur + 24) (← loadU64 cur 8)
+      else if tag == tagThunk then
+        markPersPush hdr (← loadU64 cur 8)
+        markPersPush hdr (← loadU64 cur 16)
+      else if tag == tagRef then
+        markPersPush hdr (← loadU64 cur 8)
+      else if tag == tagTask then
+        markPersPush hdr (← loadU64 cur 8)
+      -- tagExternal (254), leaves (247-250): no child Lean objects to mark
   let finalBuf ← loadU64 hdr 0
   if finalBuf != 0 then
     c_free finalBuf

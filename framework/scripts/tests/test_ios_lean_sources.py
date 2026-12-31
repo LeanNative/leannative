@@ -355,6 +355,89 @@ class IosLeanSourcesTests(unittest.TestCase):
         self.assertEqual((ios_dir / build_rel).resolve(), out.resolve())
         self.assertTrue((out / "lean-c" / "leancov_rt.c").is_file())
 
+    def test_retargets_lean_438_cadical_and_crypto_when_present(self):
+        tc438 = self.work / "tc438"
+        shutil.copytree(self.toolchain, tc438)
+        shutil.copy(self.archive, tc438 / "lib" / "lean" / "libcadical.a")
+        shutil.copy(self.archive, tc438 / "lib" / "libcrypto.a")
+
+        fake_bin = self.work / "bin438"
+        fake_bin.mkdir()
+        shutil.copy(self.fake_bin / "lake", fake_bin / "lake")
+        elan = fake_bin / "elan"
+        elan.write_text(
+            f"#!/bin/sh\nif [ \"$1\" = which ] && [ \"$2\" = lean ]; then\n"
+            f"  echo \"{tc438 / 'bin' / 'lean'}\"\n  exit 0\nfi\nexit 1\n"
+        )
+        elan.chmod(0o755)
+
+        ln_pkg = self.work / "leannative-pkg"
+        self.make_leannative_pkg(ln_pkg)
+        app = self.work / "app438"
+        app.mkdir(parents=True)
+        (app / "lakefile.toml").write_text('name = "app438"\n')
+        (app / "lake-manifest.json").write_text(json.dumps({
+            "version": "1.3.0",
+            "packagesDir": ".lake/packages",
+            "packages": [{"type": "path", "name": "leannative", "dir": str(ln_pkg)}],
+        }))
+        self.make_pkg_module(app, "App438", "import LeanNative.Native\n", "/* App438 C */\n")
+        out = self.work / "out438"
+
+        env = os.environ.copy()
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        res = subprocess.run(
+            [str(SCRIPT), str(app), "App438", str(out), "iossim"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((out / "lib" / "libcadical.a").is_file())
+        self.assertTrue((out / "lib" / "libcrypto.a").is_file())
+
+    def test_maccatalyst_builds_arm64_only_without_x86_prefix(self):
+        tc438 = self.work / "tc438_cat"
+        shutil.copytree(self.toolchain, tc438)
+        shutil.copy(self.archive, tc438 / "lib" / "lean" / "libcadical.a")
+        shutil.copy(self.archive, tc438 / "lib" / "libcrypto.a")
+
+        fake_bin = self.work / "bin438_cat"
+        fake_bin.mkdir()
+        shutil.copy(self.fake_bin / "lake", fake_bin / "lake")
+        elan = fake_bin / "elan"
+        elan.write_text(
+            f"#!/bin/sh\nif [ \"$1\" = which ] && [ \"$2\" = lean ]; then\n"
+            f"  echo \"{tc438 / 'bin' / 'lean'}\"\n  exit 0\nfi\nexit 1\n"
+        )
+        elan.chmod(0o755)
+
+        ln_pkg = self.work / "leannative-pkg"
+        self.make_leannative_pkg(ln_pkg)
+        app = self.work / "app_cat"
+        app.mkdir(parents=True)
+        (app / "lakefile.toml").write_text('name = "app_cat"\n')
+        (app / "lake-manifest.json").write_text(json.dumps({
+            "version": "1.3.0",
+            "packagesDir": ".lake/packages",
+            "packages": [{"type": "path", "name": "leannative", "dir": str(ln_pkg)}],
+        }))
+        self.make_pkg_module(app, "AppCat", "import LeanNative.Native\n", "/* AppCat C */\n")
+        out = self.work / "out_cat"
+
+        env = os.environ.copy()
+        env.pop("LEAN_X86_64_PREFIX", None)
+        env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+        res = subprocess.run(
+            [str(SCRIPT), str(app), "AppCat", str(out), "maccatalyst"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for lib in ("libLean.a", "libStd.a", "libInit.a", "libleanrt.a", "libuv.a", "libgmp.a", "libcadical.a", "libcrypto.a"):
+            self.assertTrue((out / "lib" / lib).is_file(), f"missing {lib}")
+
     def test_shell_scripts_have_valid_bash_syntax(self):
         for script in [SCRIPT, BUILD_IOS, UI_TESTS]:
             res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)

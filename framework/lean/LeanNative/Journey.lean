@@ -427,20 +427,32 @@ structure Rect where
   height : Float
   deriving Repr, BEq, Inhabited
 
+@[inline] def Rect.ofXYWH (x y width height : Float) : Rect :=
+  { x, y, width, height }
+
 instance : ToString Rect := ⟨fun r => s!"\{\{{r.x}, {r.y}}, \{{r.width}, {r.height}}}"⟩
 
 /-- `NSStringFromCGRect`'s text, `{{x, y}, {w, h}}`, as a `Rect`. -/
-def Rect.parse (s : String) : Option Rect := do
+def Rect.parse (s : String) : Option Rect :=
   let nums := (s.split (fun c => c == '{' || c == '}' || c == ',')).toList.map (·.toString.trimAscii.toString)
     |>.filter (!·.isEmpty)
-  let [x, y, w, h] ← nums.mapM parseFloat | none
-  return { x, y, width := w, height := h }
+  match nums with
+  | [xs, ys, ws, hs] =>
+    let (okX, x) := parseFloat xs
+    let (okY, y) := parseFloat ys
+    let (okW, w) := parseFloat ws
+    let (okH, h) := parseFloat hs
+    if okX && okY && okW && okH then
+      some { x, y, width := w, height := h }
+    else
+      none
+  | _ => none
 where
-  /-- A decimal number as XCTest writes one (`-12.5`, `300`, `1e-05`): none for anything else. -/
-  parseFloat (t : String) : Option Float :=
-    match (Json.parse t).toOption with
-    | some (.num n) => some n.toFloat
-    | _ => none
+  /-- A decimal number as XCTest writes one (`-12.5`, `300`, `1e-05`): `(false, 0.0)` for anything else. -/
+  parseFloat (t : String) : Bool × Float :=
+    match Json.parse t with
+    | .ok (.num n) => (true, n.toFloat)
+    | _ => (false, 0.0)
 
 /-- Where the element is now (`describe`'s frame), with no wait; none when it is not there. Its place in a list
 says how far the list is scrolled, even when it is scrolled off the screen. -/

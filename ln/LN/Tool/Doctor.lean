@@ -99,6 +99,7 @@ def judgeProbe {α : Type} (check : String) (p : Probe α) (absent : Level) (f :
 def judgePin (policy : Policy) (check what : String) (sha : Sha256) : Finding :=
   match sha with
   | .pinned hex => { check, level := .ok, message := s!"{what}: sha256 {hex}" }
+  | .unavailable => { check, level := .skip, message := s!"{what}: not published for this release" }
   | .pending =>
     { check, level := if policy.requirePinned then .fail else .warn, message := s!"{what}: its sha256 is still pending in ln.lock" }
 
@@ -146,6 +147,7 @@ def judge (policy : Policy) (lock : Lock) (facts : Facts) : List Finding :=
       let hostPlat? := match facts.host with | .found h => h.platform? | _ => none
       match hostPlat?.bind lock.siliconSha256? with
       | none => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has no lean-silicon pin for this host")
+      | some .unavailable => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has no lean-silicon pin for this host")
       | some .pending => (.warn, s!"{s.path} has sha256 {got}, and ln.lock has none to compare it with")
       | some (.pinned want) =>
         if got == want then (.ok, s!"{s.path} is the pinned binary")

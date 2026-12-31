@@ -339,6 +339,10 @@ def main : IO UInt32 := do
   check "leancov manifest adds -lleancpp to OTHER_LDFLAGS"
     (is covProj ["targets", "App", "settings", "base", "OTHER_LDFLAGS"]
       (toJson ["-lLean", "-lStd", "-lInit", "-lleancpp", "-lleanrt", "-luv", "-lgmp", "-lc++"]))
+  let ln438Proj := base.project { paths with cadical := true, crypto := true }
+  check "Lean 4.38 manifest adds -lcadical and -lcrypto to OTHER_LDFLAGS"
+    (is ln438Proj ["targets", "App", "settings", "base", "OTHER_LDFLAGS"]
+      (toJson ["-lLean", "-lStd", "-lInit", "-lleanrt", "-lcadical", "-luv", "-lgmp", "-lcrypto", "-lc++"]))
   let tmp ← IO.FS.createTempDir
   IO.FS.createDirAll (tmp / "native-shell")
   IO.FS.createDirAll (tmp / "lean-c")
@@ -348,13 +352,17 @@ def main : IO UInt32 := do
   let cleanRc ← base.main [cleanSpec.toString, "--native", "../fw/native", "--build", ".",
     "--lean-include", "/lean/include", "--lean-c", (tmp / "lean-c").toString]
   let cleanTxt ← IO.FS.readFile cleanSpec
-  check "Manifest.main without leancov_rt.c omits -lleancpp" (cleanRc == 0 && !cleanTxt.contains "-lleancpp")
+  check "Manifest.main without leancov_rt.c omits -lleancpp"
+    (cleanRc == 0 && !cleanTxt.contains "-lleancpp" && !cleanTxt.contains "-lcadical" && !cleanTxt.contains "-lcrypto")
   IO.FS.writeFile (tmp / "lean-c" / "leancov_rt.c") "/* leancov runtime */\n"
+  IO.FS.createDirAll (tmp / "lib")
+  IO.FS.writeFile (tmp / "lib" / "libcadical.a") "stub"
+  IO.FS.writeFile (tmp / "lib" / "libcrypto.a") "stub"
   let covRc ← base.main [cleanSpec.toString, "--native", "../fw/native", "--build", ".",
     "--lean-include", "/lean/include", "--lean-c", (tmp / "lean-c").toString]
   let covTxt ← IO.FS.readFile cleanSpec
-  check "Manifest.main with leancov_rt.c includes -lleancpp and zero callProblems"
-    (covRc == 0 && covTxt.contains "-lleancpp")
+  check "Manifest.main with leancov_rt.c + libcadical.a + libcrypto.a includes -lleancpp, -lcadical, -lcrypto"
+    (covRc == 0 && covTxt.contains "-lleancpp" && covTxt.contains "-lcadical" && covTxt.contains "-lcrypto")
   IO.FS.removeDirAll tmp
   let n ← failures.get
   IO.println (if n == 0 then "manifest: all passed" else s!"manifest: {n} failed")

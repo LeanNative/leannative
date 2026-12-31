@@ -65,14 +65,14 @@ theorem get_put_depth : ∀ {depth : Nat} (t : Wire σ), DepthWithin depth t →
     have h4 := Codec.putAll_length (put := Tree.put) cs (fun c _ => Tree.put_pos c)
       (Codec.nat.put cs.length (Tree.headCodec.put (⟨k, i, d, p, h⟩ : Tree.Head σ) b))
     have h5 := hs.size_le
-    simp only [Tree.get, h1, h2, h3]
+    simp only [Tree.get, Tree.getHead, h1, h2, h3]
     rw [ite_eq_left (by omega)]
 
 theorem get_depthWithin {s : ByteArray} : ∀ {depth i : Nat} {t : Wire σ} {j : Nat},
     Tree.get s depth i = some (t, j) → DepthWithin depth t
   | 0, _, _, _, h => by cases h
   | depth + 1, i, t, j, h => by
-    rw [Tree.get] at h
+    rw [Tree.get, Tree.getHead] at h
     split at h
     · split at h
       · split at h
@@ -115,6 +115,8 @@ instance wireCodec : Codec (Wire σ) where
   canon _ _ _ _ hi h :=
     let ⟨hft, h1, h2, h3⟩ := Tree.get_canon hi h
     ⟨⟨get_depthWithin h, hft⟩, h1, h2, h3⟩
+  fnv := Tree.fnvWire
+  fnv_law := Tree.fnvWire_law
 
 instance : Codec.Solid (Wire σ) := ⟨Tree.put_pos⟩
 
@@ -200,6 +202,21 @@ instance : Codec.Solid (Wire σ) := ⟨Tree.put_pos⟩
   | .insertChild path idx c => Codec.list.fits path ∧ Codec.nat.fits idx ∧ wireCodec.fits c
   | .removeChild path idx => Codec.list.fits path ∧ Codec.nat.fits idx
   | .moveChild path fromIdx toIdx => Codec.list.fits path ∧ Codec.nat.fits fromIdx ∧ Codec.nat.fits toIdx
+
+@[expose] def fnvPatch : Patch σ → UInt64 → UInt64
+  | .replaceRoot t, h => wireCodec.fnv t (Codec.byte.fnv 0 h)
+  | .updateDecor path d, h =>
+    Schema.Data.decorCodec.fnv d (Codec.list.fnv path (Codec.byte.fnv 1 h))
+  | .updateProps path k p, h =>
+    (Codec.sigma (β := σ.Props)).fnv ⟨k, p⟩ (Codec.list.fnv path (Codec.byte.fnv 2 h))
+  | .updateSlots path k on, h =>
+    (Codec.sigma (β := fun k => σ.Slot k → Bool)).fnv ⟨k, on⟩ (Codec.list.fnv path (Codec.byte.fnv 3 h))
+  | .insertChild path idx c, h =>
+    wireCodec.fnv c (Codec.nat.fnv idx (Codec.list.fnv path (Codec.byte.fnv 4 h)))
+  | .removeChild path idx, h =>
+    Codec.nat.fnv idx (Codec.list.fnv path (Codec.byte.fnv 5 h))
+  | .moveChild path fromIdx toIdx, h =>
+    Codec.nat.fnv toIdx (Codec.nat.fnv fromIdx (Codec.list.fnv path (Codec.byte.fnv 6 h)))
 
 instance patchCodec : Codec (Patch σ) where
   put := putPatch
@@ -366,6 +383,27 @@ instance patchCodec : Codec (Patch σ) where
             obtain ⟨hft, d1, d2, d3⟩ := Codec.nat.canon s m toIdx j c2 ht
             exact ⟨⟨hfp, hff, hft⟩, by omega, d2, by simp [putPatch, a3, b3, c3, d3]⟩
     · cases hg
+  fnv := fnvPatch
+  fnv_law p b h := by
+    cases p with
+    | replaceRoot t =>
+      simp only [putPatch, fnvPatch]; rw [wireCodec.fnv_law, Codec.byte.fnv_law]
+    | updateDecor path d =>
+      simp only [putPatch, fnvPatch]; rw [Schema.Data.decorCodec.fnv_law, Codec.list.fnv_law, Codec.byte.fnv_law]
+    | updateProps path k pr =>
+      simp only [putPatch, fnvPatch]
+      rw [(Codec.sigma (β := σ.Props)).fnv_law, Codec.list.fnv_law, Codec.byte.fnv_law]
+    | updateSlots path k on =>
+      simp only [putPatch, fnvPatch]
+      rw [(Codec.sigma (β := fun k => σ.Slot k → Bool)).fnv_law, Codec.list.fnv_law, Codec.byte.fnv_law]
+    | insertChild path idx c =>
+      simp only [putPatch, fnvPatch]
+      rw [wireCodec.fnv_law, Codec.nat.fnv_law, Codec.list.fnv_law, Codec.byte.fnv_law]
+    | removeChild path idx =>
+      simp only [putPatch, fnvPatch]; rw [Codec.nat.fnv_law, Codec.list.fnv_law, Codec.byte.fnv_law]
+    | moveChild path f t =>
+      simp only [putPatch, fnvPatch]
+      rw [Codec.nat.fnv_law, Codec.nat.fnv_law, Codec.list.fnv_law, Codec.byte.fnv_law]
 
 instance : Codec.Solid (Patch σ) := ⟨fun p b => by
   cases p with

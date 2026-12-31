@@ -2,6 +2,8 @@
   Copyright (c) 2026 Alex Newman. All rights reserved.
   SPDX-License-Identifier: AGPL-3.0-or-later
 -/
+import Init.Data.MutByteSlice
+import Init.System.Volatile
 import LeanNativeObjC.Bindings
 
 /-!
@@ -40,21 +42,37 @@ opaque symAddr (sym : @& String) : BaseIO UInt64
 @[extern "__ls_alloca"]
 opaque alloca (sizeBytes : UInt64) : BaseIO UInt64
 
-/-- Volatile zero-wipe of `sizeBytes` bytes starting at `ptr` (cannot be DCE'd). `sizeBytes` must be a constant. -/
-@[extern "__ls_mem_zero"]
-opaque memZero (ptr sizeBytes : UInt64) : BaseIO Unit
+/-- Zero `sizeBytes` bytes starting at `ptr` via freestanding `MutByteSlice.zeroLoop`. -/
+@[always_inline] def memZero (ptr sizeBytes : UInt64) : BaseIO Unit :=
+  MutByteSlice.zeroLoop ptr sizeBytes.toUInt32
 
-@[extern "__ls_load_u8"]  opaque loadU8  (ptr off : UInt64) : BaseIO UInt8
-@[extern "__ls_load_u16"] opaque loadU16 (ptr off : UInt64) : BaseIO UInt16
-@[extern "__ls_load_u32"] opaque loadU32 (ptr off : UInt64) : BaseIO UInt32
-@[extern "__ls_load_u64"] opaque loadU64 (ptr off : UInt64) : BaseIO UInt64
+/-- Borrowed mutable byte slice view over `[ptr, ptr + len)`. -/
+@[always_inline] def mutSlice (ptr : UInt64) (len : UInt32) : MutByteSlice :=
+  MutByteSlice.fromRawAddr ptr len
+
+@[always_inline] def loadU8  (ptr off : UInt64) : BaseIO UInt8  := MutByteSlice.rawLoadU8 (ptr + off)
+@[always_inline] def loadU16 (ptr off : UInt64) : BaseIO UInt16 := MutByteSlice.rawLoadU16LE (ptr + off)
+@[always_inline] def loadU32 (ptr off : UInt64) : BaseIO UInt32 := MutByteSlice.rawLoadU32LE (ptr + off)
+@[always_inline] def loadU64 (ptr off : UInt64) : BaseIO UInt64 := MutByteSlice.rawLoadU64LE (ptr + off)
 @[extern "__ls_load_f64"] opaque loadF64 (ptr off : UInt64) : BaseIO Float
 
-@[extern "__ls_store_u8"]  opaque storeU8  (ptr off : UInt64) (v : UInt8)  : BaseIO Unit
-@[extern "__ls_store_u16"] opaque storeU16 (ptr off : UInt64) (v : UInt16) : BaseIO Unit
-@[extern "__ls_store_u32"] opaque storeU32 (ptr off : UInt64) (v : UInt32) : BaseIO Unit
-@[extern "__ls_store_u64"] opaque storeU64 (ptr off : UInt64) (v : UInt64) : BaseIO Unit
+@[always_inline] def storeU8  (ptr off : UInt64) (v : UInt8)  : BaseIO Unit := MutByteSlice.rawStoreU8 (ptr + off) v
+@[always_inline] def storeU16 (ptr off : UInt64) (v : UInt16) : BaseIO Unit := MutByteSlice.rawStoreU16LE (ptr + off) v
+@[always_inline] def storeU32 (ptr off : UInt64) (v : UInt32) : BaseIO Unit := MutByteSlice.rawStoreU32LE (ptr + off) v
+@[always_inline] def storeU64 (ptr off : UInt64) (v : UInt64) : BaseIO Unit := MutByteSlice.rawStoreU64LE (ptr + off) v
 @[extern "__ls_store_f64"] opaque storeF64 (ptr off : UInt64) (v : Float)  : BaseIO Unit
+
+-- Volatile loads, stores, and hardware memory barriers (`Init.System.Volatile`)
+@[always_inline] def vloadU8   (ptr off : UInt64) : BaseIO UInt8  := Volatile.load8 (ptr + off)
+@[always_inline] def vloadU16  (ptr off : UInt64) : BaseIO UInt16 := Volatile.load16 (ptr + off)
+@[always_inline] def vloadU32  (ptr off : UInt64) : BaseIO UInt32 := Volatile.load32 (ptr + off)
+@[always_inline] def vloadU64  (ptr off : UInt64) : BaseIO UInt64 := Volatile.load64 (ptr + off)
+@[always_inline] def vstoreU8  (ptr off : UInt64) (v : UInt8)  : BaseIO Unit := Volatile.store8 (ptr + off) v
+@[always_inline] def vstoreU16 (ptr off : UInt64) (v : UInt16) : BaseIO Unit := Volatile.store16 (ptr + off) v
+@[always_inline] def vstoreU32 (ptr off : UInt64) (v : UInt32) : BaseIO Unit := Volatile.store32 (ptr + off) v
+@[always_inline] def vstoreU64 (ptr off : UInt64) (v : UInt64) : BaseIO Unit := Volatile.store64 (ptr + off) v
+@[always_inline] def memoryFence : BaseIO Unit := Volatile.fence
+@[always_inline] def spinPause   : BaseIO Unit := Volatile.cpuPause
 
 /-- Materialize an IEEE-754 `f64` from its raw 64-bit representation inside `BaseIO` (never hoisted). -/
 @[extern "__ls_f64_bits"] opaque f64OfBits (bits : UInt64) : BaseIO Float
@@ -89,13 +107,9 @@ opaque memZero (ptr sizeBytes : UInt64) : BaseIO Unit
 @[extern "__ls_lean_dec"]     opaque leanDec    (obj : UInt64) : BaseIO Unit
 @[extern "__ls_lean_dec_ref"] opaque leanDecRef (obj : UInt64) : BaseIO Unit
 
--- Generic AAPCS64 HFA `objc_msgSend` intrinsics (`2×f64` = `CGPoint`/`CGSize`, `4×f64` = `CGRect`/`UIEdgeInsets`)
-@[extern "__ls_objc_send_hfa2_v"]        opaque objcSendHfa2V      (recv sel hfaPtr : UInt64) : BaseIO Unit
-@[extern "__ls_objc_send_hfa4_v"]        opaque objcSendHfa4V      (recv sel hfaPtr : UInt64) : BaseIO Unit
-@[extern "__ls_objc_send_ret_hfa2"]      opaque objcSendRetHfa2    (recv sel : UInt64) : BaseIO UInt64
-@[extern "__ls_objc_send_ret_hfa4"]      opaque objcSendRetHfa4    (recv sel : UInt64) : BaseIO UInt64
-@[extern "__ls_objc_send_hfa2_ret_hfa4"] opaque objcSendHfa2RetHfa4 (recv sel hfaPtr : UInt64) : BaseIO UInt64
-@[extern "__ls_objc_send_hfa4_ret_f64"]  opaque objcSendHfa4RetF64 (recv sel hfaPtr : UInt64) : BaseIO Float
+-- Generic AAPCS64 HFA `objc_msgSend` return intrinsics (`2×f64` = `CGPoint`/`CGSize`, `4×f64` = `CGRect`/`UIEdgeInsets`)
+@[extern "__ls_objc_send_ret_hfa2"] opaque objcSendRetHfa2 (recv sel : UInt64) : BaseIO UInt64
+@[extern "__ls_objc_send_ret_hfa4"] opaque objcSendRetHfa4 (recv sel : UInt64) : BaseIO UInt64
 
 /-! ## 2. Standard Darwin Runtime, ObjC, ARC, GCD, pthread, and libc Externs -/
 
@@ -119,7 +133,9 @@ opaque memZero (ptr sizeBytes : UInt64) : BaseIO Unit
 @[extern "objc_msgSend"] opaque objc_msgSend2V (recv sel a0 a1 : UInt64) : BaseIO Unit
 @[extern "objc_msgSend"] opaque objc_msgSend3V (recv sel a0 a1 a2 : UInt64) : BaseIO Unit
 @[extern "objc_msgSend"] opaque objc_msgSend4V (recv sel a0 a1 a2 a3 : UInt64) : BaseIO Unit
-@[extern "objc_msgSend"] opaque objc_msgSend1F64 (recv sel : UInt64) (a0 : Float) : BaseIO UInt64
+@[extern "objc_msgSend"] opaque objc_msgSend1F64  (recv sel : UInt64) (a0 : Float) : BaseIO UInt64
+@[extern "objc_msgSend"] opaque objc_msgSend2F64V (recv sel : UInt64) (d0 d1 : Float) : BaseIO Unit
+@[extern "objc_msgSend"] opaque objc_msgSend4F64V (recv sel : UInt64) (d0 d1 d2 d3 : Float) : BaseIO Unit
 @[extern "objc_msgSend"] opaque objc_msgSendSelObjF64ObjV (recv sel a0 a1 : UInt64) (a2 : Float) (a3 : UInt64) : BaseIO Unit
 
 @[extern "objc_msgSendSuper"] opaque objc_msgSendSuper0  (sup sel : UInt64) : BaseIO UInt64
@@ -237,14 +253,42 @@ opaque memZero (ptr sizeBytes : UInt64) : BaseIO Unit
 @[always_inline] def sendSig1F64 {cls : String} (recv : UInt64) (sig : MethodSig cls) (a0 : Float) : BaseIO UInt64 := do
   objc_msgSend1F64 recv (← objcSel sig.selector) a0
 
-@[always_inline] def sendSigHfa2V {cls : String} (recv : UInt64) (sig : MethodSig cls) (hfaPtr : UInt64) : BaseIO Unit := do
-  objcSendHfa2V recv (← objcSel sig.selector) hfaPtr
+-- Value-typed AAPCS64 HFA message sends (`CGPoint`, `CGSize`, `CGRect`, `UIEdgeInsets` unboxed in `d0..d3`)
+@[always_inline] def sendSigCGPoint {cls : String} (recv : UInt64) (sig : MethodSig cls) : BaseIO CGPoint := do
+  let p ← objcSendRetHfa2 recv (← objcSel sig.selector)
+  pure { x := ← loadF64 p 0, y := ← loadF64 p 8 }
 
-@[always_inline] def sendSigHfa4V {cls : String} (recv : UInt64) (sig : MethodSig cls) (hfaPtr : UInt64) : BaseIO Unit := do
-  objcSendHfa4V recv (← objcSel sig.selector) hfaPtr
+@[always_inline] def sendSigCGSize {cls : String} (recv : UInt64) (sig : MethodSig cls) : BaseIO CGSize := do
+  let p ← objcSendRetHfa2 recv (← objcSel sig.selector)
+  pure { width := ← loadF64 p 0, height := ← loadF64 p 8 }
 
-@[always_inline] def sendSigRetHfa4 {cls : String} (recv : UInt64) (sig : MethodSig cls) : BaseIO UInt64 := do
-  objcSendRetHfa4 recv (← objcSel sig.selector)
+@[always_inline] def sendSigCGRect {cls : String} (recv : UInt64) (sig : MethodSig cls) : BaseIO CGRect := do
+  let p ← objcSendRetHfa4 recv (← objcSel sig.selector)
+  pure {
+    origin := { x := ← loadF64 p 0, y := ← loadF64 p 8 }
+    size   := { width := ← loadF64 p 16, height := ← loadF64 p 24 }
+  }
+
+@[always_inline] def sendSigUIEdgeInsets {cls : String} (recv : UInt64) (sig : MethodSig cls) : BaseIO UIEdgeInsets := do
+  let p ← objcSendRetHfa4 recv (← objcSel sig.selector)
+  pure {
+    top    := ← loadF64 p 0
+    left   := ← loadF64 p 8
+    bottom := ← loadF64 p 16
+    right  := ← loadF64 p 24
+  }
+
+@[always_inline] def sendSigSetCGPoint {cls : String} (recv : UInt64) (sig : MethodSig cls) (pt : CGPoint) : BaseIO Unit := do
+  objc_msgSend2F64V recv (← objcSel sig.selector) pt.x pt.y
+
+@[always_inline] def sendSigSetCGSize {cls : String} (recv : UInt64) (sig : MethodSig cls) (sz : CGSize) : BaseIO Unit := do
+  objc_msgSend2F64V recv (← objcSel sig.selector) sz.width sz.height
+
+@[always_inline] def sendSigSetCGRect {cls : String} (recv : UInt64) (sig : MethodSig cls) (r : CGRect) : BaseIO Unit := do
+  objc_msgSend4F64V recv (← objcSel sig.selector) r.origin.x r.origin.y r.size.width r.size.height
+
+@[always_inline] def sendSigSetUIEdgeInsets {cls : String} (recv : UInt64) (sig : MethodSig cls) (ins : UIEdgeInsets) : BaseIO Unit := do
+  objc_msgSend4F64V recv (← objcSel sig.selector) ins.top ins.left ins.bottom ins.right
 
 -- `super` message sends (`struct objc_super { id receiver; Class super_class; }`)
 @[always_inline] def sendSuper0 (selfV : UInt64) (superName selName : @& String) : BaseIO UInt64 := do

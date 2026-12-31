@@ -212,12 +212,10 @@ def sceneWillConnectCore (isMacCatalyst : Bool) (selfV _sel scene _sess _opts : 
   assocSet selfV "ls_key_scene_cover" cover Constants.OBJC_ASSOCIATION_RETAIN_NONATOMIC
   arcRelease cover
   if isMacCatalyst then
-    -- AAPCS64 2×f64 HFA (`CGSizeMake(390.0, 640.0)` passed directly in `d0, d1`)
-    let szPtr ← alloca 16
-    storeF64 szPtr 0 (← f64OfBits 0x4078600000000000) -- 390.0
-    storeF64 szPtr 8 (← f64OfBits 0x4084000000000000) -- 640.0
+    -- AAPCS64 2×f64 HFA (`CGSize` 390.0 × 640.0 unboxed directly into `d0, d1`)
+    let minSz := CGSize.ofWH (← f64OfBits 0x4078600000000000) (← f64OfBits 0x4084000000000000)
     let restr ← sendSig0 scene UIWindowScene.sel_sizeRestrictions
-    sendSigHfa2V restr UISceneSizeRestrictions.sel_setMinimumSize_ szPtr
+    sendSigSetCGSize restr UISceneSizeRestrictions.sel_setMinimumSize_ minSz
   sendSig0V w UIWindow.sel_makeKeyAndVisible
   let nc ← sendSig0 (← objcClass "NSNotificationCenter") NSNotificationCenter.cls_defaultCenter
   let capNote ← loadExtPtr "UIScreenCapturedDidChangeNotification"
@@ -254,8 +252,8 @@ def scenePhaseCore (isMacCatalyst : Bool) (selfV _sel name : UInt64) : BaseIO Un
     let w ← msgSend0 selfV "window"
     if w != 0 then
       -- AAPCS64 4×f64 HFA: `bounds` returns `CGRect` in `d0..d3`; `setFrame:` takes `CGRect` in `d0..d3`
-      let boundsPtr ← sendSigRetHfa4 w UIView.sel_bounds
-      sendSigHfa4V cover UIView.sel_setFrame_ boundsPtr
+      let bounds ← sendSigCGRect w UIView.sel_bounds
+      sendSigSetCGRect cover UIView.sel_setFrame_ bounds
       sendSig1V w UIView.sel_addSubview_ cover
   let store ← msgSend0 (← objcClass "LNStore") "shared"
   let payload ← nsMutDict

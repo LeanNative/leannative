@@ -74,10 +74,15 @@ def __ls_objc_classes : Array (String × String × Array (String × String × St
 
 def __ls_objc_imageinfo : Bool := true
 
-private partial def walkPath (path curN i pCnt : UInt64) : BaseIO UInt64 := do
-  if i < pCnt then
+/-- `static BOOL LNAccepts(NSDictionary *view, LNPath *path, NSDictionary *event)` -/
+@[export ls_lnstore_accepts]
+def accepts (view path event : UInt64) : BaseIO UInt64 := do
+  let pCnt ← sendSig0 path NSArray.sel_count
+  let mut node := view
+  let mut i : UInt64 := 0
+  while i < pCnt do
     let idxObj ← sendSig1 path NSArray.sel_objectAtIndex_ i
-    let rawC ← dictGet curN "c"
+    let rawC ← dictGet node "c"
     let cArr ← if ← isKindOf rawC "NSArray" then pure rawC else nsMutArr
     if !(← isKindOf idxObj "NSNumber") then
       return 0
@@ -90,15 +95,8 @@ private partial def walkPath (path curN i pCnt : UInt64) : BaseIO UInt64 := do
     let nxt ← sendSig1 cArr NSArray.sel_objectAtIndex_ iv
     if !(← isKindOf nxt "NSDictionary") then
       return 0
-    walkPath path nxt (i + 1) pCnt
-  else
-    pure curN
-
-/-- `static BOOL LNAccepts(NSDictionary *view, LNPath *path, NSDictionary *event)` -/
-@[export ls_lnstore_accepts]
-def accepts (view path event : UInt64) : BaseIO UInt64 := do
-  let pCnt ← sendSig0 path NSArray.sel_count
-  let node ← walkPath path view 0 pCnt
+    node := nxt
+    i := i + 1
   if node == 0 then
     return 0
   let t ← dictGet node "t"
@@ -196,15 +194,14 @@ def drainInvoke (_blk : UInt64) : BaseIO Unit := do
     let store ← msgSend0 (← objcClass "LNStore") "shared"
     msgSend0V store "drain"
 
-/-- Tail-recursive wait loop (1 explicit scalar param ensures TCO in `ImpureBridge`). -/
-private partial def waitLoop (tick : UInt64) : BaseIO Unit := do
-  leannative_wait
-  dispatch_sync (← symAddr "_dispatch_main_q") (← symAddr "ls_lnstore_drain_blk")
-  waitLoop tick
-
 /-- Background wait-thread block invoke. -/
 @[export ls_lnstore_wait_invoke]
-def waitInvoke (_blk : UInt64) : BaseIO Unit := waitLoop 0
+def waitInvoke (_blk : UInt64) : BaseIO Unit := do
+  let mut keepWaiting : Bool := true
+  while keepWaiting do
+    leannative_wait
+    dispatch_sync (← symAddr "_dispatch_main_q") (← symAddr "ls_lnstore_drain_blk")
+    keepWaiting := true
 
 /-- `-[LNStore start]` -/
 @[export ls_lnstore_start]
@@ -311,20 +308,6 @@ def capAnswerInvoke (blk result : UInt64) : BaseIO Unit := do
       let utf8 ← sendSig0 line NSString.sel_UTF8String
       leannative_cap_result utf8
 
-private partial def dispatchCapsLoop (selfV capabilities capsObj i cnt : UInt64) : BaseIO Unit := do
-  if i < cnt then
-    let cap ← sendSig1 capsObj NSArray.sel_objectAtIndex_ i
-    if ← isKindOf cap "NSDictionary" then
-      let rawId ← dictGet cap "id"
-      let capId ← if ← isKindOf rawId "NSNumber" then pure rawId else nsNumInt 0xFFFFFFFFFFFFFFFF
-      let rawName ← dictGet cap "name"
-      let name ← if ← isKindOf rawName "NSString" then pure rawName else nsStr ""
-      let rawArgs ← dictGet cap "args"
-      let args ← if ← isKindOf rawArgs "NSDictionary" then pure rawArgs else nsMutDict
-      let ansBlk ← initStackBlock2 "ls_lnstore_cap_answer_invoke" "ls_lnstore_cap_bdesc" true selfV capId
-      msgSend3V capabilities "run:args:answer:" name args ansBlk
-    dispatchCapsLoop selfV capabilities capsObj (i + 1) cnt
-
 /-- `-[LNStore apply:]` -/
 @[export ls_lnstore_apply]
 def applyReply (selfV _sel reply : UInt64) : BaseIO Unit := do
@@ -354,7 +337,19 @@ def applyReply (selfV _sel reply : UInt64) : BaseIO Unit := do
   if ← isKindOf capsObj "NSArray" then
     let capabilities ← assocGet selfV "ls_key_store_caps"
     let cnt ← sendSig0 capsObj NSArray.sel_count
-    dispatchCapsLoop selfV capabilities capsObj 0 cnt
+    let mut i : UInt64 := 0
+    while i < cnt do
+      let cap ← sendSig1 capsObj NSArray.sel_objectAtIndex_ i
+      if ← isKindOf cap "NSDictionary" then
+        let rawId ← dictGet cap "id"
+        let capId ← if ← isKindOf rawId "NSNumber" then pure rawId else nsNumInt 0xFFFFFFFFFFFFFFFF
+        let rawName ← dictGet cap "name"
+        let name ← if ← isKindOf rawName "NSString" then pure rawName else nsStr ""
+        let rawArgs ← dictGet cap "args"
+        let args ← if ← isKindOf rawArgs "NSDictionary" then pure rawArgs else nsMutDict
+        let ansBlk ← initStackBlock2 "ls_lnstore_cap_answer_invoke" "ls_lnstore_cap_bdesc" true selfV capId
+        msgSend3V capabilities "run:args:answer:" name args ansBlk
+      i := i + 1
   let onChg ← assocGet selfV "ls_key_store_onChange"
   if onChg != 0 then
     invokeBlock0V onChg

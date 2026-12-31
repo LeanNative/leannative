@@ -408,26 +408,48 @@ USE_STDLIB_SILICON=0
 [ -f "$OUT/lib/libLeanStdSilicon.a" ] && USE_STDLIB_SILICON=1
 USE_RT_SILICON=0
 [ -f "$OUT/lib/libLeanRtSilicon.a" ] && USE_RT_SILICON=1
-if [ "$USE_STDLIB_SILICON" = 1 ] && [ "$USE_RT_SILICON" = 1 ]; then
-  LIBS=""
-  X86_ONLY_LIBS="lean/libLean.a lean/libStd.a lean/libInit.a lean/libleanrt.a libuv.a libgmp.a"
-elif [ "$USE_STDLIB_SILICON" = 1 ]; then
-  LIBS="lean/libleanrt.a libuv.a libgmp.a"
-  X86_ONLY_LIBS="lean/libLean.a lean/libStd.a lean/libInit.a"
-else
-  LIBS="lean/libLean.a lean/libStd.a lean/libInit.a lean/libleanrt.a libuv.a libgmp.a"
-  X86_ONLY_LIBS=""
-fi
-if [ "$PLATFORM" = maccatalyst ]; then
-  X86="${LEAN_X86_64_PREFIX:?maccatalyst needs LEAN_X86_64_PREFIX, the macOS x86_64 Lean release (fetch_lean_x86_64.sh DIR)}"
+X86="${LEAN_X86_64_PREFIX:-}"
+HAVE_X86=0
+if [ "$PLATFORM" = maccatalyst ] && [ -n "$X86" ]; then
   # the same Lean as the toolchain: version.h may differ only in the platform it was built for
   diff <(grep -v LEAN_PLATFORM_TARGET "$TOOLCHAIN/include/lean/version.h") <(grep -v LEAN_PLATFORM_TARGET "$X86/include/lean/version.h") >/dev/null \
     || { echo "LEAN_X86_64_PREFIX ($X86) is not the toolchain's Lean version ($TOOLCHAIN)" >&2; exit 1; }
+  HAVE_X86=1
+fi
+if [ "$USE_STDLIB_SILICON" = 1 ] && [ "$USE_RT_SILICON" = 1 ]; then
+  LIBS=""
+  if [ "$HAVE_X86" = 1 ]; then
+    X86_ONLY_LIBS="lean/libLean.a lean/libStd.a lean/libInit.a lean/libleanrt.a libuv.a libgmp.a"
+    [ -f "$X86/lib/lean/libcadical.a" ] && X86_ONLY_LIBS="$X86_ONLY_LIBS lean/libcadical.a"
+    [ -f "$X86/lib/libcrypto.a" ] && X86_ONLY_LIBS="$X86_ONLY_LIBS libcrypto.a"
+  else
+    X86_ONLY_LIBS=""
+  fi
+elif [ "$USE_STDLIB_SILICON" = 1 ]; then
+  LIBS="lean/libleanrt.a libuv.a libgmp.a"
+  for opt in lean/libcadical.a libcrypto.a; do
+    if [ -f "$TOOLCHAIN/lib/$opt" ] && { [ "$HAVE_X86" = 0 ] || [ -f "$X86/lib/$opt" ]; }; then
+      LIBS="$LIBS $opt"
+    fi
+  done
+  if [ "$HAVE_X86" = 1 ]; then
+    X86_ONLY_LIBS="lean/libLean.a lean/libStd.a lean/libInit.a"
+  else
+    X86_ONLY_LIBS=""
+  fi
+else
+  LIBS="lean/libLean.a lean/libStd.a lean/libInit.a lean/libleanrt.a libuv.a libgmp.a"
+  for opt in lean/libcadical.a libcrypto.a; do
+    if [ -f "$TOOLCHAIN/lib/$opt" ] && { [ "$HAVE_X86" = 0 ] || [ -f "$X86/lib/$opt" ]; }; then
+      LIBS="$LIBS $opt"
+    fi
+  done
+  X86_ONLY_LIBS=""
 fi
 # Instrumented Lean modules import LeanCov.DoSyntax (which has a meta import of Lean.Elab.Do); Lean's
 # cross-module specializer can reuse helper symbols from libLean.a whose object files reference libleancpp.a.
 if [ -n "$LEANCOV_DIR" ] && [ -f "$TOOLCHAIN/lib/lean/libleancpp.a" ]; then
-  if [ "$PLATFORM" != maccatalyst ] || [ -f "$X86/lib/lean/libleancpp.a" ]; then
+  if [ "$HAVE_X86" = 0 ] || [ -f "$X86/lib/lean/libleancpp.a" ]; then
     LIBS="$LIBS lean/libleancpp.a"
   fi
 else
@@ -444,16 +466,16 @@ if [ "$(cat "$OUT/lib/.platform" 2>/dev/null)" != "$STAMP" ]; then
     rm -f "$old_a"
   done
 fi
-if [ "$USE_STDLIB_SILICON" = 1 ] && [ "$PLATFORM" != maccatalyst ]; then
+if [ "$USE_STDLIB_SILICON" = 1 ] && [ "$HAVE_X86" = 0 ]; then
   rm -f "$OUT/lib/libLean.a" "$OUT/lib/libStd.a" "$OUT/lib/libInit.a"
 fi
-if [ "$USE_RT_SILICON" = 1 ] && [ "$PLATFORM" != maccatalyst ]; then
-  rm -f "$OUT/lib/libleanrt.a" "$OUT/lib/libuv.a" "$OUT/lib/libgmp.a"
+if [ "$USE_RT_SILICON" = 1 ] && [ "$HAVE_X86" = 0 ]; then
+  rm -f "$OUT/lib/libleanrt.a" "$OUT/lib/libcadical.a" "$OUT/lib/libuv.a" "$OUT/lib/libgmp.a" "$OUT/lib/libcrypto.a"
 fi
 for l in $LIBS; do
   out="$OUT/lib/$(basename "$l")"
   [ "$out" -nt "$TOOLCHAIN/lib/$l" ] && continue
-  if [ "$PLATFORM" = maccatalyst ]; then
+  if [ "$HAVE_X86" = 1 ]; then
     /usr/bin/python3 "$HERE/retarget_ar.py" "$plat" 17.0 "$TOOLCHAIN/lib/$l" "$out.arm64" >/dev/null
     /usr/bin/python3 "$HERE/retarget_ar.py" "$plat" 17.0 "$X86/lib/$l" "$out.x86_64" >/dev/null
     lipo -create "$out.arm64" "$out.x86_64" -output "$out"
@@ -462,7 +484,7 @@ for l in $LIBS; do
     /usr/bin/python3 "$HERE/retarget_ar.py" "$plat" 17.0 "$TOOLCHAIN/lib/$l" "$out" >/dev/null
   fi
 done
-if [ "$PLATFORM" = maccatalyst ] && [ -n "$X86_ONLY_LIBS" ]; then
+if [ "$HAVE_X86" = 1 ] && [ -n "$X86_ONLY_LIBS" ]; then
   for l in $X86_ONLY_LIBS; do
     out="$OUT/lib/$(basename "$l")"
     [ "$out" -nt "$X86/lib/$l" ] && continue

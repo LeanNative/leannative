@@ -37,7 +37,7 @@ inductive Command (Host : Type) where
   | input (i : Input Host)
 
 def parseCommand (line : String) : Except String (Command Host) := do
-  let j ← Json.parse line
+  let j ← Json.parseProtocol line
   match j.getObjVal? "reset" with
   | .ok (Json.bool true) => return .reset
   | _ =>

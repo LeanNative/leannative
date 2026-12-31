@@ -100,15 +100,22 @@ structure CGPoint where
   y : Float
   deriving Repr, Inhabited
 
+@[inline] def CGPoint.ofXY (x y : Float) : CGPoint := { x, y }
+
 structure CGSize where
   width : Float
   height : Float
   deriving Repr, Inhabited
 
+@[inline] def CGSize.ofWH (width height : Float) : CGSize := { width, height }
+
 structure CGRect where
   origin : CGPoint
   size : CGSize
   deriving Repr, Inhabited
+
+@[inline] def CGRect.ofXYWH (x y width height : Float) : CGRect :=
+  { origin := { x, y }, size := { width, height } }
 
 structure UIEdgeInsets where
   top : Float
@@ -116,6 +123,9 @@ structure UIEdgeInsets where
   bottom : Float
   right : Float
   deriving Repr, Inhabited
+
+@[inline] def UIEdgeInsets.ofTLBR (top left bottom right : Float) : UIEdgeInsets :=
+  { top, left, bottom, right }
 
 def cgPointLayout : StructLayout where
   name := "CGPoint"

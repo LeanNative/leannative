@@ -3,9 +3,12 @@ prelude
 public import Init.Prelude
 public import Init.Core
 public import Init.Data.ByteArray.Basic
+public import Init.Data.ByteSpan
 public import Init.Data.String.Basic
 public import Init.Data.List.Basic
 public import Init.Data.UInt.Basic
+import Init.Data.UInt.Lemmas
+import Init.Data.UInt.Bitwise
 public import Init.Data.Int.Basic
 meta import Init
 
@@ -45,6 +48,30 @@ theorem extract {b s : ByteArray} : Starts b s → s.extract 0 b.size = b := by
 
 end Starts
 
+/-- One byte of 64-bit FNV-1a (`prime = 0x100000001b3`). -/
+@[expose, inline] def fnvByte (h : UInt64) (x : UInt8) : UInt64 :=
+  (h ^^^ x.toUInt64) * 0x100000001b3
+
+/-- Logical specification of FNV-1a over all bytes of `b`. -/
+@[expose] def fnvBytes (b : ByteArray) (h : UInt64) : UInt64 :=
+  b.data.toList.foldl fnvByte h
+
+theorem fnvBytes_empty (h : UInt64) : fnvBytes .empty h = h := rfl
+
+theorem fnvBytes_emptyWithCapacity (c : Nat) (h : UInt64) :
+    fnvBytes (.emptyWithCapacity c) h = h := by
+  change (Array.emptyWithCapacity c).toList.foldl fnvByte h = h
+  rfl
+
+theorem fnvBytes_push (b : ByteArray) (x : UInt8) (h : UInt64) :
+    fnvBytes (b.push x) h = fnvByte (fnvBytes b h) x := by
+  cases b
+  simp [fnvBytes, ByteArray.push, List.foldl_append]
+
+theorem fnvBytes_append (a b : ByteArray) (h : UInt64) :
+    fnvBytes (a ++ b) h = fnvBytes b (fnvBytes a h) := by
+  simp [fnvBytes, ByteArray.data_append, List.foldl_append]
+
 class Codec (α : Type) where
   put : α → ByteArray → ByteArray
   get : ByteArray → Nat → Option (α × Nat)
@@ -53,6 +80,8 @@ class Codec (α : Type) where
   law : ∀ a b s, fits a → Starts (put a b) s → get s b.size = some (a, (put a b).size)
   canon : ∀ s i a j, i ≤ s.size → get s i = some (a, j) →
     fits a ∧ i ≤ j ∧ j ≤ s.size ∧ put a (s.extract 0 i) = s.extract 0 j
+  fnv : α → UInt64 → UInt64
+  fnv_law : ∀ a b h, fnvBytes (put a b) h = fnv a (fnvBytes b h)
 
 /-- A codec that writes at least one byte for every value: what a list's elements need, for its count to be held to
 the bytes that are left. -/
@@ -93,6 +122,8 @@ instance byte : Codec UInt8 where
       simp only [ByteArray.data_push, ByteArray.data_extract, ByteArray.getElem_eq_getElem_data]
       exact Array.push_extract_getElem hlt
     · cases h
+  fnv x h := fnvByte h x
+  fnv_law x b h := fnvBytes_push b x h
 
 instance : Solid UInt8 := ⟨fun a b => by change _ < (b.push a).size; simp⟩
 
@@ -123,6 +154,8 @@ theorem get_byte (s : ByteArray) (i : Nat) :
         exact ⟨hfb, h1, h2, h3⟩
       · cases hg
     · cases hg
+  fnv a h := c.fnv (to a) h
+  fnv_law a b h := c.fnv_law (to a) b h
 
 /-- For a codec made with `via`, `iso` or `enum`: `Solid.via _ fun _ _ => rfl`. -/
 theorem Solid.via {c : Codec β} {d : Codec α} [hs : Solid β] (to : α → β) (h : ∀ a b, d.put a b = c.put (to a) b) :
@@ -143,6 +176,8 @@ instance unit : Codec Unit where
   grow _ := .refl
   law _ _ _ _ _ := rfl
   canon s i a j hi h := by cases h; exact ⟨trivial, Nat.le_refl _, hi, rfl⟩
+  fnv _ h := h
+  fnv_law _ _ _ := rfl
 
 instance empty : Codec Empty where
   put x := nomatch x
@@ -150,6 +185,8 @@ instance empty : Codec Empty where
   grow x := nomatch x
   law x := nomatch x
   canon _ _ x := nomatch x
+  fnv x := nomatch x
+  fnv_law x := nomatch x
 
 instance bool : Codec Bool :=
   via byte (fun b => if b then 1 else 0) (fun x => if x = 0 then some false else if x = 1 then some true else none)
@@ -184,12 +221,49 @@ instance sigma {β : α → Type} [c : Codec α] [d : ∀ a, Codec (β a)] : Cod
         exact ⟨⟨hfa, hfb⟩, Nat.le_trans h1 h4, h5, by rw [h3, h6]⟩
       · cases h
     · cases h
+  fnv x h := (d x.1).fnv x.2 (c.fnv x.1 h)
+  fnv_law x b h := by
+    change fnvBytes ((d x.1).put x.2 (c.put x.1 b)) h = _
+    rw [(d x.1).fnv_law, c.fnv_law]
 
 instance {β : α → Type} [Codec α] [d : ∀ a, Codec (β a)] [h : Solid α] : Solid (Sigma β) :=
   ⟨fun a b => Nat.lt_of_lt_of_le (h.pos a.1 b) ((d a.1).grow a.2 _).size_le⟩
 
 instance prod [c : Codec α] [d : Codec β] : Codec (α × β) :=
   iso (sigma (β := fun _ : α => β)) (fun x => ⟨x.1, x.2⟩) (fun x => (x.1, x.2)) (fun _ => rfl) (fun _ => rfl)
+
+theorem get_via (c : Codec β) (to : α → β) (of : β → Option α) (h : ∀ a, of (to a) = some a)
+    (h' : ∀ b a, of b = some a → to a = b) (s : ByteArray) (i : Nat) :
+    (via c to of h h').get s i = match c.get s i with
+      | some (b, j) => match of b with
+        | some a => some (a, j)
+        | none => none
+      | none => none := rfl
+
+theorem get_sigma {β : α → Type} [c : Codec α] [d : ∀ a, Codec (β a)] (s : ByteArray) (i : Nat) :
+    (get s i : Option (Sigma β × Nat)) = match (get s i : Option (α × Nat)) with
+      | some (a, j) => match (get s j : Option (β a × Nat)) with
+        | some (b, k) => some (⟨a, b⟩, k)
+        | none => none
+      | none => none := rfl
+
+theorem get_prod [c : Codec α] [d : Codec β] (s : ByteArray) (i : Nat) :
+    (get s i : Option ((α × β) × Nat)) = match (get s i : Option (α × Nat)) with
+      | some (a, j) => match (get s j : Option (β × Nat)) with
+        | some (b, k) => some ((a, b), k)
+        | none => none
+      | none => none := by
+  show prod.get s i = _
+  unfold prod iso
+  rw [get_via, get_sigma]
+  cases (get s i : Option (α × Nat)) with
+  | none => rfl
+  | some aj =>
+    rcases aj with ⟨a, j⟩
+    dsimp only
+    cases (get s j : Option (β × Nat)) with
+    | none => rfl
+    | some bk => rcases bk with ⟨b, k⟩; rfl
 
 instance [Codec α] [d : Codec β] [h : Solid α] : Solid (α × β) :=
   ⟨fun a b => Nat.lt_of_lt_of_le (h.pos a.1 b) (d.grow a.2 _).size_le⟩
@@ -257,10 +331,431 @@ private theorem getNatFast_go (s : ByteArray) : ∀ fuel i unit sum, 0 < unit �
             rw [Nat.add_mul ((n + 1) * 128), Nat.mul_assoc (n + 1), Nat.mul_comm 128 unit]; omega
     · rfl
 
-@[csimp] theorem getNat_eq_fast : @getNat = @getNatFast := by
+theorem getNat_eq_fast : @getNat = @getNatFast := by
   funext s fuel i
   rw [getNatFast, getNatFast_go s fuel i 1 0 (by omega)]
   rcases getNat s fuel i with _ | ⟨n, k⟩ <;> simp
+
+/-! ### Zero-copy `ByteSpan` / `USize` + `UInt64` fast-path byte, varint & slice readers -/
+
+/-- Zero-copy byte reader over a borrowed `ByteArray` + `ByteSpan`.
+Unboxes under `compiler.unboxScalars` (`_lean_ur_u8_u8_us_us`, `0` heap allocations). -/
+@[expose, inline] def readByteSpan? (b : @& ByteArray) (sp : @& ByteSpan) : Option (UInt8 × ByteSpan) :=
+  ByteSpan.readU8? b sp
+
+private theorem usize_sub_one_toNat_lt {x : USize} (hx : x ≠ 0) :
+    (x - 1).toNat < x.toNat := by
+  have h1 : ((1 : USize)).toNat = 1 := by simp
+  have h0 : x.toNat ≠ 0 := fun h => hx (USize.toNat_inj.mp (by simpa using h))
+  have hpos : (1 : USize) ≤ x := by
+    rw [USize.le_iff_toNat_le, h1]
+    omega
+  rw [USize.toNat_sub_of_le _ _ hpos, h1]
+  omega
+
+private theorem readU8?_within (b : ByteArray) (hsz : (b.usize).toNat = b.size)
+    (off len : USize) (hsum : off.toNat + len.toNat ≤ b.size) :
+    ByteSpan.readU8? b { off, len } =
+      if h : 0 < len.toNat then
+        have hoff_lt : off.toNat < b.size := by omega
+        some (b[off.toNat]'hoff_lt, { off := off + 1, len := len - 1 })
+      else
+        none := by
+  have h1 : ((1 : USize)).toNat = 1 := by simp
+  by_cases hpos : 0 < len.toNat
+  · rw [dite_eq_left hpos]
+    have hlen1 : (1 : USize) ≤ len := by rw [USize.le_iff_toNat_le, h1]; omega
+    have hsz1 : (1 : USize) ≤ b.usize := by rw [USize.le_iff_toNat_le, h1, hsz]; omega
+    have hsub1 : (b.usize - 1).toNat = b.size - 1 := by
+      rw [USize.toNat_sub_of_le _ _ hsz1, hsz, h1]
+    have hoff1 : off ≤ b.usize - 1 := by rw [USize.le_iff_toNat_le, hsub1]; omega
+    unfold ByteSpan.readU8?
+    simp only [hlen1, ite_true, hsz1, dite_true, hoff1, USize.add_zero]
+    cases b with | mk bs =>
+    rfl
+  · rw [dite_eq_right hpos]
+    have hlen0 : ¬ ((1 : USize) ≤ len) := by rw [USize.le_iff_toNat_le, h1]; omega
+    unfold ByteSpan.readU8?
+    simp [hlen0]
+
+/-- Pure register-unboxed (`USize` + `UInt64`) LEB128 varint loop (`0` heap allocations). -/
+def readVarintSpanGo (b : @& ByteArray) (fuel off len : USize) (shift acc : UInt64) :
+    Option (UInt64 × ByteSpan) :=
+  if _h : fuel = 0 then
+    none
+  else
+    match ByteSpan.readU8? b { off, len } with
+    | none => none
+    | some (byte, rest) =>
+      let nextOff := rest.off
+      let nextLen := rest.len
+      if byte < 0x80 then
+        if byte = 0 ∧ shift ≠ 0 then
+          none
+        else
+          some (acc + (byte.toUInt64 <<< shift), { off := nextOff, len := nextLen })
+      else if fuel = 1 then
+        none
+      else
+        let payload := (byte - 0x80).toUInt64
+        readVarintSpanGo b (fuel - 1) nextOff nextLen (shift + 7) (acc + (payload <<< shift))
+termination_by fuel.toNat
+decreasing_by
+  exact usize_sub_one_toNat_lt _h
+
+/-- Zero-copy canonical LEB128 varint reader over a borrowed `ByteArray` + `ByteSpan`
+(capped at `min maxBytes 9` bytes = 63 bits, rejecting trailing high zero bytes).
+Unboxes under `compiler.unboxScalars` (`_lean_ur_u8_u64_us_us`, `0` heap allocations). -/
+@[expose, inline] def readVarintSpan? (b : @& ByteArray) (sp : @& ByteSpan) (maxBytes : USize := 9) :
+    Option (UInt64 × ByteSpan) :=
+  let fuel := if maxBytes ≤ 9 then maxBytes else 9
+  readVarintSpanGo b fuel sp.off sp.len 0 0
+
+/-- Zero-copy length-prefixed sub-span reader (`Option (ByteSpan × ByteSpan)`).
+Unboxes under `compiler.unboxScalars` (`_lean_ur_u8_us_us_us_us`, `0` heap allocations). -/
+@[expose, inline] def readBytesSpan? (b : @& ByteArray) (sp : @& ByteSpan) :
+    Option (ByteSpan × ByteSpan) :=
+  match readVarintSpan? b sp with
+  | none => none
+  | some (n64, sp') =>
+    let n := n64.toUSize
+    if n.toUInt64 = n64 then
+      ByteSpan.take? sp' n
+    else
+      none
+
+/-- Zero-copy UTF-8 string reader over a borrowed `ByteArray` + `ByteSpan`
+(zero `ByteArray` allocation when the string is empty `""`). -/
+@[expose, inline] def readStringSpan? (b : @& ByteArray) (sp : @& ByteSpan) :
+    Option (String × ByteSpan) :=
+  match readBytesSpan? b sp with
+  | none => none
+  | some (sub, rest) =>
+    match ByteSpan.fromUTF8? b sub with
+    | some s => some (s, rest)
+    | none => none
+
+private theorem pow7_ne_one_iff (k : Nat) : (2 ^ (7 * k) ≠ 1) ↔ k ≠ 0 := by
+  cases k with
+  | zero => decide
+  | succ k' =>
+    have : 2 ^ 7 ≤ 2 ^ (7 * (k' + 1)) := Nat.pow_le_pow_right (by decide) (by omega)
+    have h128 : (2 : Nat) ^ 7 = 128 := by decide
+    constructor <;> (intro _; omega)
+
+private theorem u64_acc_add_shift {acc pay shift : UInt64} {k : Nat}
+    (hsh : shift.toNat = 7 * k) (hk : k < maxVarintBytes)
+    (hacc : acc.toNat < 2 ^ (7 * k)) (hpay : pay.toNat < 128) :
+    (acc + (pay <<< shift)).toNat = acc.toNat + pay.toNat * 2 ^ (7 * k) ∧
+      acc.toNat + pay.toNat * 2 ^ (7 * k) < 2 ^ (7 * (k + 1)) := by
+  have hk_le : 7 * (k + 1) ≤ 63 := by unfold maxVarintBytes at hk; omega
+  have h2_63 : 2 ^ (7 * (k + 1)) ≤ 2 ^ 63 := Nat.pow_le_pow_right (by decide) hk_le
+  have h2_64 : (2 : Nat) ^ 63 < UInt64.size := by decide
+  have hpow_step : 2 ^ (7 * (k + 1)) = 128 * 2 ^ (7 * k) := by
+    rw [Nat.mul_succ, Nat.pow_add, Nat.mul_comm]
+  have hsum_lt_step : acc.toNat + pay.toNat * 2 ^ (7 * k) < 2 ^ (7 * (k + 1)) := by
+    rw [hpow_step]
+    have : pay.toNat * 2 ^ (7 * k) ≤ 127 * 2 ^ (7 * k) := Nat.mul_le_mul_right _ (by omega)
+    omega
+  have hpay_lt : pay.toNat * 2 ^ (7 * k) < UInt64.size := by omega
+  have hsh_mod : shift.toNat % 64 = 7 * k := by
+    rw [hsh]; exact Nat.mod_eq_of_lt (by omega)
+  have hshift : (pay <<< shift).toNat = pay.toNat * 2 ^ (7 * k) := by
+    rw [UInt64.toNat_shiftLeft, hsh_mod, Nat.shiftLeft_eq]
+    exact Nat.mod_eq_of_lt hpay_lt
+  have hadd : (acc + (pay <<< shift)).toNat = acc.toNat + pay.toNat * 2 ^ (7 * k) := by
+    rw [UInt64.toNat_add, hshift]
+    exact Nat.mod_eq_of_lt (by omega)
+  exact ⟨hadd, hsum_lt_step⟩
+
+private theorem readVarintSpanGo_eq_getNatFastGo
+    (s : ByteArray) (hsz : (s.usize).toNat = s.size) :
+    ∀ (f : Nat) (fuel off len : USize) (k : Nat) (shift acc : UInt64),
+      fuel.toNat = f →
+      off.toNat + len.toNat = s.size →
+      shift.toNat = 7 * k →
+      k + f ≤ maxVarintBytes →
+      acc.toNat < 2 ^ (7 * k) →
+      (readVarintSpanGo s fuel off len shift acc).map (fun r => (r.1.toNat, r.2.off.toNat)) =
+        getNatFast.go s f off.toNat (2 ^ (7 * k)) acc.toNat
+  | 0, fuel, off, len, k, shift, acc, hf, _, _, _, _ => by
+    have hf0 : fuel = 0 := USize.toNat_inj.mp (by simpa using hf)
+    rw [readVarintSpanGo, getNatFast.go]
+    simp [hf0]
+  | f' + 1, fuel, off, len, k, shift, acc, hf, hsum, hsh, hkf, hacc => by
+    have husz_lt : s.size < USize.size := hsz ▸ USize.toNat_lt_size s.usize
+    have h1_us : ((1 : USize)).toNat = 1 := by simp
+    have hf_ne0 : fuel ≠ 0 := by
+      intro h0
+      have := congrArg USize.toNat h0
+      simp [hf] at this
+    rw [readVarintSpanGo, getNatFast.go]
+    rw [dite_eq_right hf_ne0]
+    rw [readU8?_within s hsz off len (by omega)]
+    by_cases hlt : off.toNat < s.size
+    · have hlen_pos : 0 < len.toNat := by omega
+      rw [dite_eq_left hlen_pos, dite_eq_left hlt]
+      simp only []
+      have hoff1_toNat : (off + 1).toNat = off.toNat + 1 := by
+        rw [USize.toNat_add, h1_us, ← USize.size_eq_two_pow, Nat.mod_eq_of_lt (by omega)]
+      have hk_lt : k < maxVarintBytes := by omega
+      by_cases hb128 : (s[off.toNat]'hlt) < 0x80
+      · have hb128_nat : (s[off.toNat]'hlt).toNat < 128 := by
+          simpa [UInt8.lt_iff_toNat_lt] using hb128
+        rw [ite_eq_left hb128, ite_eq_left hb128_nat]
+        have hcanon_iff : ((s[off.toNat]'hlt = 0 ∧ shift ≠ 0)) ↔
+            ((s[off.toNat]'hlt).toNat = 0 ∧ 2 ^ (7 * k) ≠ 1) := by
+          rw [pow7_ne_one_iff]
+          constructor
+          · rintro ⟨hb0, hs0⟩
+            refine ⟨by simp [hb0], fun hk0 => hs0 ?_⟩
+            exact UInt64.toNat_inj.mp (by simp [hsh, hk0])
+          · rintro ⟨hb0, hk0⟩
+            refine ⟨UInt8.toNat_inj.mp (by simpa using hb0), fun hs0 => hk0 ?_⟩
+            have : shift.toNat = 0 := by simp [hs0]
+            omega
+        by_cases hc : (s[off.toNat]'hlt).toNat = 0 ∧ 2 ^ (7 * k) ≠ 1
+        · have hc_b : s[off.toNat]'hlt = 0 ∧ shift ≠ 0 := hcanon_iff.mpr hc
+          simp [hc_b, hc]
+        · have hc_b : ¬ (s[off.toNat]'hlt = 0 ∧ shift ≠ 0) := fun h => hc (hcanon_iff.mp h)
+          rw [ite_eq_right hc_b, ite_eq_right hc]
+          have hpay : (s[off.toNat]'hlt).toUInt64.toNat = (s[off.toNat]'hlt).toNat := by simp
+          obtain ⟨hadd, _⟩ := u64_acc_add_shift (pay := (s[off.toNat]'hlt).toUInt64) hsh hk_lt hacc (by omega)
+          simp [Option.map, hadd, hpay, hoff1_toNat]
+      · have hb128_nat : ¬ ((s[off.toNat]'hlt).toNat < 128) := by
+          simpa [UInt8.lt_iff_toNat_lt] using hb128
+        rw [ite_eq_right hb128, ite_eq_right hb128_nat]
+        by_cases hf0 : f' = 0
+        · have hfuel1 : fuel = 1 := USize.toNat_inj.mp (by simp [hf, hf0])
+          simp [hfuel1, hf0]
+        · have hfuel1 : fuel ≠ 1 := by
+            intro h1e
+            have := congrArg USize.toNat h1e
+            simp [hf] at this
+            omega
+          rw [ite_eq_right hfuel1, ite_eq_right hf0]
+          have hfuel_le : (1 : USize) ≤ fuel := by rw [USize.le_iff_toNat_le, h1_us]; omega
+          have hlen_le : (1 : USize) ≤ len := by rw [USize.le_iff_toNat_le, h1_us]; omega
+          have hf_sub : (fuel - 1).toNat = f' := by
+            rw [USize.toNat_sub_of_le _ _ hfuel_le, hf, h1_us]; omega
+          have hlen_sub : (len - 1).toNat = len.toNat - 1 := by
+            rw [USize.toNat_sub_of_le _ _ hlen_le, h1_us]
+          have hsh7 : (shift + 7).toNat = 7 * (k + 1) := by
+            have h64 : (2 : Nat) ^ 63 < UInt64.size := by decide
+            have : 7 * (k + 1) ≤ 63 := by unfold maxVarintBytes at hkf; omega
+            rw [UInt64.toNat_add, hsh]
+            change (7 * k + 7) % UInt64.size = 7 * (k + 1)
+            rw [Nat.mod_eq_of_lt (by omega)]; omega
+          have hb_lt256 : (s[off.toNat]'hlt).toNat < 256 := (s[off.toNat]'hlt).toNat_lt
+          have hpay_val : ((s[off.toNat]'hlt - 0x80).toUInt64).toNat = (s[off.toNat]'hlt).toNat - 128 := by
+            have hle80 : (0x80 : UInt8) ≤ s[off.toNat]'hlt := by
+              rw [UInt8.le_iff_toNat_le]
+              change 128 ≤ (s[off.toNat]'hlt).toNat; omega
+            rw [UInt8.toNat_toUInt64, UInt8.toNat_sub_of_le _ _ hle80]
+            rfl
+          obtain ⟨hadd, hacc'⟩ := u64_acc_add_shift
+            (pay := (s[off.toNat]'hlt - 0x80).toUInt64) hsh hk_lt hacc (by omega)
+          have ih := readVarintSpanGo_eq_getNatFastGo s hsz f' (fuel - 1) (off + 1) (len - 1) (k + 1)
+            (shift + 7) (acc + ((s[off.toNat]'hlt - 0x80).toUInt64 <<< shift))
+            hf_sub (by omega) hsh7 (by omega) (by rw [hadd]; exact hacc')
+          rw [ih, hoff1_toNat, hadd, hpay_val]
+          have hpow : 2 ^ (7 * (k + 1)) = 2 ^ (7 * k) * 128 := by
+            rw [Nat.mul_succ, Nat.pow_add]
+          rw [hpow]
+    · have hlen0 : ¬ (0 < len.toNat) := by omega
+      rw [dite_eq_right hlen0, dite_eq_right hlt]
+      rfl
+
+/-- Runtime varint decoder backed by the register-unboxed `readVarintSpanGo` loop. -/
+def getNatSpanFast (s : ByteArray) (fuel i : Nat) : Option (Nat × Nat) :=
+  if fuel ≤ maxVarintBytes && i ≤ s.size && (s.usize).toNat == s.size then
+    let off := i.toUSize
+    let len := s.usize - off
+    match readVarintSpanGo s fuel.toUSize off len 0 0 with
+    | some (v, rest) => some (v.toNat, rest.off.toNat)
+    | none => none
+  else
+    getNatFast s fuel i
+
+@[csimp] theorem getNat_eq_spanFast : @getNat = @getNatSpanFast := by
+  rw [getNat_eq_fast]
+  funext s fuel i
+  unfold getNatSpanFast
+  by_cases hcond : (fuel ≤ maxVarintBytes && i ≤ s.size && (s.usize).toNat == s.size) = true
+  · rw [ite_eq_left hcond]
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hcond
+    obtain ⟨⟨hfuel, hi⟩, hsz⟩ := hcond
+    have husz_lt : s.size < USize.size := hsz ▸ USize.toNat_lt_size s.usize
+    have husz_min : 2 ^ 32 ≤ USize.size := by
+      rcases System.Platform.numBits_eq with h | h <;> simp [USize.size, h]
+    have hmax_lt : maxVarintBytes < USize.size := by unfold maxVarintBytes; omega
+    have hf_toNat : (fuel.toUSize).toNat = fuel := by
+      rw [Nat.toUSize_eq, USize.toNat_ofNat', ← USize.size_eq_two_pow, Nat.mod_eq_of_lt (by omega)]
+    have hi_toNat : (i.toUSize).toNat = i := by
+      rw [Nat.toUSize_eq, USize.toNat_ofNat', ← USize.size_eq_two_pow, Nat.mod_eq_of_lt (by omega)]
+    have hi_le_usz : i.toUSize ≤ s.usize := by
+      rw [USize.le_iff_toNat_le, hi_toNat, hsz]; exact hi
+    have hlen_toNat : (s.usize - i.toUSize).toNat = s.size - i := by
+      rw [USize.toNat_sub_of_le _ _ hi_le_usz, hsz, hi_toNat]
+    have heq := readVarintSpanGo_eq_getNatFastGo s hsz fuel fuel.toUSize i.toUSize (s.usize - i.toUSize) 0 0 0
+      hf_toNat (by omega) rfl (by omega) (by decide)
+    rw [getNatFast]
+    have hgo : getNatFast.go s fuel i 1 0 = getNatFast.go s fuel (i.toUSize).toNat (2 ^ (7 * 0)) (0 : UInt64).toNat := by
+      rw [hi_toNat]; rfl
+    rw [hgo, ← heq]
+    dsimp only
+    cases readVarintSpanGo s fuel.toUSize i.toUSize (s.usize - i.toUSize) 0 0 <;> rfl
+  · rw [ite_eq_right hcond]
+
+/-! ### Scalarized `USize` + `UInt64` FNV-1a loops for varints, `ByteSpan`s, and UTF-8 `String`s -/
+
+/-- Specification of FNV-1a over the LEB128 encoding of `n`. -/
+@[expose] def fnvNat (n : Nat) (h : UInt64) : UInt64 :=
+  if n < 128 then fnvByte h n.toUInt8 else fnvNat (n / 128) (fnvByte h (n % 128 + 128).toUInt8)
+termination_by n
+
+def fnvNatU64 (v : UInt64) (h : UInt64) : UInt64 :=
+  if v < 128 then
+    fnvByte h v.toUInt8
+  else
+    fnvNatU64 (v >>> 7) (fnvByte h (((v &&& 0x7f) + 0x80).toUInt8))
+termination_by v.toNat
+decreasing_by
+  have hge : 128 ≤ v.toNat := by
+    have : ¬ (v.toNat < 128) := by simpa [UInt64.lt_iff_toNat_lt] using ‹¬ v < 128›
+    omega
+  rw [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]
+  change v.toNat / 128 < v.toNat
+  omega
+
+private theorem fnvNatU64_eq (v : UInt64) : ∀ h, fnvNatU64 v h = fnvNat v.toNat h := by
+  induction v using WellFounded.induction (measure UInt64.toNat).wf with
+  | h v ih =>
+    intro h
+    rw [fnvNatU64]
+    conv => rhs; rw [fnvNat]
+    by_cases hv : v < 128
+    · have hvn : v.toNat < 128 := by simpa [UInt64.lt_iff_toNat_lt] using hv
+      rw [ite_eq_left hv, ite_eq_left hvn]
+      rfl
+    · have hvn : ¬ (v.toNat < 128) := by simpa [UInt64.lt_iff_toNat_lt] using hv
+      rw [ite_eq_right hv, ite_eq_right hvn]
+      have hshr : (v >>> 7).toNat = v.toNat / 128 := by
+        rw [UInt64.toNat_shiftRight, Nat.shiftRight_eq_div_pow]; rfl
+      have hlt : (v >>> 7).toNat < v.toNat := by rw [hshr]; omega
+      rw [ih (v >>> 7) hlt, hshr]
+      have hlow : (((v &&& 0x7f) + 0x80).toUInt8) = (v.toNat % 128 + 128).toUInt8 := by
+        have hand : (v &&& 0x7f).toNat = v.toNat % 128 := by
+          rw [UInt64.toNat_and]
+          change v.toNat &&& (2 ^ 7 - 1) = v.toNat % 128
+          rw [Nat.and_two_pow_sub_one_eq_mod]
+        apply UInt8.toNat_inj.mp
+        simp [UInt64.toUInt8, UInt64.toNat_add, hand]
+      rw [hlow]
+
+def fnvNatFast (n : Nat) (h : UInt64) : UInt64 :=
+  let v := n.toUInt64
+  if v.toNat == n then fnvNatU64 v h else fnvNat n h
+
+@[csimp] theorem fnvNat_eq_fast : @fnvNat = @fnvNatFast := by
+  funext n h
+  unfold fnvNatFast
+  by_cases hv : (n.toUInt64.toNat == n) = true
+  · rw [ite_eq_left hv, fnvNatU64_eq, beq_iff_eq.mp hv]
+  · rw [ite_eq_right hv]
+
+/-- Pure 4-register (`b`, `off`, `len`, `h`) FNV-1a loop over a `ByteSpan` (`0` heap allocations). -/
+def fnvSpanGo (b : @& ByteArray) (off len : USize) (h : UInt64) : UInt64 :=
+  if _hz : len = 0 then
+    h
+  else
+    match ByteSpan.readU8? b { off, len } with
+    | none => h
+    | some (x, _) => fnvSpanGo b (off + 1) (len - 1) (fnvByte h x)
+termination_by len.toNat
+decreasing_by
+  exact usize_sub_one_toNat_lt _hz
+
+/-- Compute FNV-1a over a borrowed `ByteSpan` in registers (`0` heap allocations). -/
+@[expose, inline] def fnvSpan (b : @& ByteArray) (sp : @& ByteSpan) (h : UInt64) : UInt64 :=
+  fnvSpanGo b sp.off sp.len h
+
+theorem fnvSpanGo_eq_foldl (b : ByteArray) (hsz : (b.usize).toNat = b.size) :
+    ∀ (n : Nat) (off len : USize) (h : UInt64),
+      len.toNat = n →
+      off.toNat + n ≤ b.size →
+      fnvSpanGo b off len h = ((b.data.toList.drop off.toNat).take n).foldl fnvByte h
+  | 0, off, len, h, hlen, _ => by
+    have hz : len = 0 := USize.toNat_inj.mp (by simpa using hlen)
+    rw [fnvSpanGo, dite_eq_left hz]
+    simp
+  | n + 1, off, len, h, hlen, hsum => by
+    have husz_lt : b.size < USize.size := hsz ▸ USize.toNat_lt_size b.usize
+    have h1_us : ((1 : USize)).toNat = 1 := by simp
+    have hnz : len ≠ 0 := by
+      intro h0
+      have := congrArg USize.toNat h0
+      simp [hlen] at this
+    have hpos : 0 < len.toNat := by omega
+    have hlt : off.toNat < b.size := by omega
+    rw [fnvSpanGo, dite_eq_right hnz]
+    rw [readU8?_within b hsz off len (by omega), dite_eq_left hpos]
+    simp only []
+    have hlen1 : (1 : USize) ≤ len := by rw [USize.le_iff_toNat_le, h1_us]; omega
+    have hoff1 : (off + 1).toNat = off.toNat + 1 := by
+      rw [USize.toNat_add, h1_us, ← USize.size_eq_two_pow, Nat.mod_eq_of_lt (by omega)]
+    have hlen_sub : (len - 1).toNat = n := by
+      rw [USize.toNat_sub_of_le _ _ hlen1, hlen, h1_us]; omega
+    rw [fnvSpanGo_eq_foldl b hsz n (off + 1) (len - 1) _ hlen_sub (by omega), hoff1]
+    cases b with | mk bs =>
+    have hlt_list : off.toNat < bs.toList.length := by
+      rw [Array.length_toList]; exact hlt
+    rw [List.drop_eq_getElem_cons hlt_list, List.take_succ_cons, List.foldl_cons]
+    rfl
+
+def fnvBytesSlow (b : ByteArray) : Nat → Nat → UInt64 → UInt64
+  | 0, _, h => h
+  | left + 1, i, h =>
+    if hi : i < b.size then fnvBytesSlow b left (i + 1) (fnvByte h b[i]) else h
+
+theorem fnvBytesSlow_eq_foldl (b : ByteArray) :
+    ∀ left i h, fnvBytesSlow b left i h = ((b.data.toList.drop i).take left).foldl fnvByte h
+  | 0, _, _ => by simp [fnvBytesSlow]
+  | left + 1, i, h => by
+    unfold fnvBytesSlow
+    by_cases hi : i < b.size
+    · rw [dite_eq_left hi, fnvBytesSlow_eq_foldl]
+      cases b with | mk bs =>
+      have hlt : i < bs.toList.length := by rw [Array.length_toList]; exact hi
+      rw [List.drop_eq_getElem_cons hlt, List.take_succ_cons, List.foldl_cons]
+      rfl
+    · rw [dite_eq_right hi]
+      cases b with | mk bs =>
+      have hge : bs.toList.length ≤ i := by
+        have : ¬ (i < bs.size) := hi
+        simp; omega
+      rw [List.drop_of_length_le hge]
+      rfl
+
+def fnvBytesFast (b : ByteArray) (h : UInt64) : UInt64 :=
+  if (b.usize).toNat == b.size then
+    fnvSpanGo b 0 b.usize h
+  else
+    fnvBytesSlow b b.size 0 h
+
+@[csimp] theorem fnvBytes_eq_fast : @fnvBytes = @fnvBytesFast := by
+  funext b h
+  unfold fnvBytesFast
+  by_cases hsz : ((b.usize).toNat == b.size) = true
+  · rw [ite_eq_left hsz]
+    have hsz' : (b.usize).toNat = b.size := beq_iff_eq.mp hsz
+    have h0 : ((0 : USize)).toNat = 0 := by simp
+    rw [fnvSpanGo_eq_foldl b hsz' b.size 0 b.usize h hsz' (by omega), h0]
+    cases b with | mk bs =>
+    rw [fnvBytes, List.drop_zero, ByteArray.size, ← Array.length_toList, List.take_length]
+  · rw [ite_eq_right hsz, fnvBytesSlow_eq_foldl]
+    cases b with | mk bs =>
+    rw [fnvBytes, List.drop_zero, ByteArray.size, ← Array.length_toList, List.take_length]
 
 theorem putNat_small {n : Nat} (h : n < 128) (b : ByteArray) : putNat n b = b.push n.toUInt8 := by
   unfold putNat; rw [ite_eq_left h]
@@ -370,6 +865,15 @@ theorem getNat_canon (s : ByteArray) : ∀ fuel i n j, getNat s fuel i = some (n
         · cases h
     · cases h
 
+theorem putNat_fnv (n : Nat) : ∀ b h, fnvBytes (putNat n b) h = fnvNat n (fnvBytes b h) := by
+  induction n using Nat.strongRecOn with
+  | _ n ih =>
+    intro b h
+    conv => rhs; rw [fnvNat]
+    by_cases hlt : n < 128
+    · rw [putNat_small hlt, ite_eq_left hlt, fnvBytes_push]
+    · rw [putNat_big hlt, ite_eq_right hlt, ih (n / 128) (by omega), fnvBytes_push]
+
 instance nat : Codec Nat where
   put := putNat
   get s i := getNat s (min (s.size - i) maxVarintBytes) i
@@ -383,6 +887,8 @@ instance nat : Codec Nat where
     obtain ⟨hbound, h1, h2, h3⟩ := getNat_canon s _ i n j h
     refine ⟨Nat.lt_of_lt_of_le hbound (Nat.pow_le_pow_right (by decide) ?_), h1, h2, h3⟩
     unfold maxVarintBytes; omega
+  fnv := fnvNat
+  fnv_law := putNat_fnv
 
 instance : Solid Nat := ⟨putNat_lt⟩
 
@@ -439,14 +945,94 @@ instance bytes : Codec ByteArray where
         congr 1 <;> omega
       · cases h
     · cases h
+  fnv x h := fnvBytes x (fnvNat x.size h)
+  fnv_law x b h := by rw [fnvBytes_append, putNat_fnv]
 
 instance : Solid ByteArray := ⟨fun x b => Nat.lt_of_lt_of_le (putNat_lt x.size b) (Starts.append _ x).size_le⟩
 
-/-- Bytes that are no text are refused. -/
+/-- Logical specification of FNV-1a over a length-prefixed UTF-8 `String`. -/
+@[expose] def fnvString (s : String) (h : UInt64) : UInt64 :=
+  fnvBytes s.toByteArray (fnvNat s.toByteArray.size h)
+
+def fnvStringGo (s : @& String) (i endOff : USize) (hend : endOff.toNat = s.utf8ByteSize) (h : UInt64) : UInt64 :=
+  if hi : i < endOff then
+    have hlt : String.Pos.Raw.mk i.toNat < s.rawEndPos := by
+      rw [String.Pos.Raw.lt_iff]
+      change i.toNat < s.utf8ByteSize
+      rw [← hend]
+      exact USize.lt_iff_toNat_lt.mp hi
+    let x := s.getUTF8Byte ⟨i.toNat⟩ hlt
+    fnvStringGo s (i + 1) endOff hend (fnvByte h x)
+  else
+    h
+termination_by endOff.toNat - i.toNat
+decreasing_by
+  have hlt : i.toNat < endOff.toNat := USize.lt_iff_toNat_lt.mp hi
+  have hend_lt : endOff.toNat < USize.size := USize.toNat_lt_size endOff
+  have h1 : ((1 : USize)).toNat = 1 := by simp
+  have hi1 : (i + 1).toNat = i.toNat + 1 := by
+    rw [USize.toNat_add, h1, ← USize.size_eq_two_pow, Nat.mod_eq_of_lt (by omega)]
+  omega
+
+private theorem fnvStringGo_eq_foldl (s : String) (endOff : USize) (hend : endOff.toNat = s.utf8ByteSize) :
+    ∀ (rem : Nat) (i : USize) (h : UInt64),
+      endOff.toNat - i.toNat = rem →
+      i.toNat ≤ endOff.toNat →
+      fnvStringGo s i endOff hend h = (s.toByteArray.data.toList.drop i.toNat).foldl fnvByte h
+  | 0, i, h, hrem, hle => by
+    have hi_eq : i.toNat = endOff.toNat := by omega
+    have hnlt : ¬ (i < endOff) := by rw [USize.lt_iff_toNat_lt]; omega
+    rw [fnvStringGo, dite_eq_right hnlt]
+    have hlen : s.toByteArray.data.toList.length = endOff.toNat := by
+      rw [Array.length_toList, ByteArray.size_data, String.size_toByteArray, hend]
+    rw [hi_eq, ← hlen, List.drop_length]
+    rfl
+  | rem + 1, i, h, hrem, _ => by
+    have hlt_nat : i.toNat < endOff.toNat := by omega
+    have hi : i < endOff := USize.lt_iff_toNat_lt.mpr hlt_nat
+    have hend_lt : endOff.toNat < USize.size := USize.toNat_lt_size endOff
+    have h1 : ((1 : USize)).toNat = 1 := by simp
+    have hi1 : (i + 1).toNat = i.toNat + 1 := by
+      rw [USize.toNat_add, h1, ← USize.size_eq_two_pow, Nat.mod_eq_of_lt (by omega)]
+    rw [fnvStringGo, dite_eq_left hi]
+    simp only []
+    rw [fnvStringGo_eq_foldl s endOff hend rem (i + 1) _ (by omega) (by omega), hi1]
+    have hlt_list : i.toNat < s.toByteArray.data.toList.length := by
+      rw [Array.length_toList, ByteArray.size_data, String.size_toByteArray, ← hend]
+      exact hlt_nat
+    rw [List.drop_eq_getElem_cons hlt_list, List.foldl_cons]
+    rfl
+
+/-- Zero-allocation runtime FNV-1a over a borrowed `String` (`lean_string_get_byte_fast`, no `toByteArray`). -/
+def fnvStringFast (s : String) (h : UInt64) : UInt64 :=
+  let n := s.utf8ByteSize
+  let h0 := fnvNat n h
+  let endOff := n.toUSize
+  if hsz : endOff.toNat = n then
+    fnvStringGo s 0 endOff hsz h0
+  else
+    fnvBytes s.toByteArray h0
+
+@[csimp] theorem fnvString_eq_fast : @fnvString = @fnvStringFast := by
+  funext s h
+  unfold fnvString fnvStringFast
+  rw [String.size_toByteArray]
+  by_cases hsz : ((s.utf8ByteSize.toUSize).toNat = s.utf8ByteSize)
+  · rw [dite_eq_left hsz]
+    have h0 : ((0 : USize)).toNat = 0 := by simp
+    rw [fnvStringGo_eq_foldl s _ hsz s.utf8ByteSize 0 _ (by omega) (by omega), h0]
+    rfl
+  · rw [dite_eq_right hsz]
+
+/-- Bytes that are no text are refused. Uses `fnvString` (`0` `ByteArray` allocations) for hashing. -/
 instance str : Codec String :=
-  via bytes String.toByteArray (fun b => if h : b.IsValidUTF8 then some (.ofByteArray b h) else none)
+  let base := via bytes String.toByteArray
+    (fun b => if h : b.IsValidUTF8 then some (.ofByteArray b h) else none)
     (by intro a; rw [dite_eq_left a.isValidUTF8])
     (by intro b a h; split at h <;> cases h; rfl)
+  { base with
+    fnv := fnvString
+    fnv_law := base.fnv_law }
 
 instance : Solid String := Solid.via String.toByteArray fun _ _ => rfl
 
@@ -559,6 +1145,18 @@ instance list [c : Codec α] [Solid α] : Codec (List α) where
         exact ⟨⟨h4 ▸ hfn, hfxs⟩, by omega, h6, by rw [h4, h3, h7]⟩
       · cases h
     · cases h
+  fnv xs h := xs.foldl (fun acc x => c.fnv x acc) (fnvNat xs.length h)
+  fnv_law xs b h := by
+    have hfold : ∀ (ys : List α) (acc : ByteArray),
+        fnvBytes (putAll c.put ys acc) h = ys.foldl (fun v x => c.fnv x v) (fnvBytes acc h) := by
+      intro ys
+      induction ys with
+      | nil => intro acc; rfl
+      | cons y ys ih =>
+        intro acc
+        simp only [putAll, List.foldl_cons] at ih ⊢
+        rw [ih (c.put y acc), c.fnv_law]
+    rw [hfold]; congr 1; exact putNat_fnv xs.length b h
 
 instance [c : Codec α] [Solid α] : Solid (List α) :=
   ⟨fun xs b => Nat.lt_of_lt_of_le (putNat_lt xs.length b) (putAll_grow xs (fun x _ => c.grow x) _).size_le⟩
@@ -599,6 +1197,12 @@ instance option [c : Codec α] : Codec (Option α) where
         exact ⟨hfa, by omega, h5, by simp only [h3, h6]⟩
       · cases h
     · cases h
+  fnv
+    | none, h => bool.fnv false h
+    | some a, h => c.fnv a (bool.fnv true h)
+  fnv_law
+    | none, b, h => bool.fnv_law false b h
+    | some a, b, h => by rw [c.fnv_law, bool.fnv_law]
 
 instance [c : Codec α] : Solid (Option α) := ⟨fun
   | none, b => Solid.pos false b

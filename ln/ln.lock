@@ -12,21 +12,21 @@ version = 1
 # The compiler. Its toolchain id is the one line of the file named here, which elan also reads, and is written
 # nowhere else; {version} in an asset's name is that id's version.
 compiler.toolchain-file = lean-toolchain
-compiler.githash = 3a726320f43ebca1b93894487d33bc5839a5d03f
+compiler.githash = 9b2651ff6b5e6502bbad4bca69b1a54e37799b71
 compiler.darwin_aarch64.asset = lean-{version}-darwin_aarch64.tar.zst
-compiler.darwin_aarch64.sha256 = 87629143401eaef8f2efa81e68a6c1a40abf1b7e57a6fdf0be2dec6b7abd6cbf
+compiler.darwin_aarch64.sha256 = acb9e6177c170df571e1163bf57c7a8f0ec8d8b8ed09566b860f770033560912
 compiler.darwin.asset = lean-{version}-darwin.tar.zst
-compiler.darwin.sha256 = 1c03a9b3051c5f09472b1250bb9dbfc74cd356ca0f83877283314b3b37b87be3
+compiler.darwin.sha256 = none
 compiler.linux.asset = lean-{version}-linux.tar.zst
-compiler.linux.sha256 = 6fbefe86cdfa9b79a5118cc85cef6319b338129ce29c7ed13edbc492c209dc3a
+compiler.linux.sha256 = 08443803debbb3d25eda494d842e951b97ab447a4cb540f83cf61346981209f7
 
 # lean-silicon, the native backend: pinned release binaries built from this commit.
 lean-silicon.repo = leanplusplus/lean-silicon
-lean-silicon.version = v0.2.1
-lean-silicon.commit = 3933f92a8c66e26b1ce086488d5499ed1d23cd7b
-lean-silicon.darwin_aarch64.sha256 = e10d615aa442d3ee68d4c115f82d10a24ee7975bf106e8f4505a2d0acf96d078
-lean-silicon.linux.sha256 = 7b55dbe83a5f8ce684c6068ab602f590f5eaaa184452903369fe6780c74c2689
+lean-silicon.version = v0.2.4
+lean-silicon.commit = 8be5cb282243027185f549af2a8a7ca16fe92dde
+lean-silicon.darwin_aarch64.sha256 = a357c9786bb7b073adc93fc2172f3fb28a8f170d670184931a10782222ef10a1
+lean-silicon.linux.sha256 = 1391bfcc1046e8ded7c639e3eb21e4f8845e7295f28401060676ea88ac3c6d39
 
 # The runtime libraries for each Apple target.
 runtime.version = v0
-runtime.sha256 = fe55f1eea76ee1b5ef6f3556efe9baf18267c7738b670f0d0f857f6719f97aa8
+runtime.sha256 = e7bf6b4649f53c8702e899f5bae9d6e51a1f73159b3a9aa14e1e0ad5baa36c5a

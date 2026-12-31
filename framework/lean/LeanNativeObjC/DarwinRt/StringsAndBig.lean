@@ -179,14 +179,6 @@ def stringIsValidPos (s p : UInt64) : BaseIO UInt8 := do
 def stringUtf8ExtractFast (s b e : UInt64) : BaseIO UInt64 :=
   rt_string_utf8_extract s b e
 
-private partial def utf8PrevLoop (data idx : UInt64) : BaseIO UInt64 := do
-  if idx == 0 then return 0
-  let b ← loadU8 data idx
-  if (b &&& 0xC0) == 0x80 then
-    utf8PrevLoop data (idx - 1)
-  else
-    pure idx
-
 @[export lean_string_utf8_prev]
 def stringUtf8Prev (s i : UInt64) : BaseIO UInt64 := do
   if !isScalar i then return leanBox0
@@ -195,7 +187,10 @@ def stringUtf8Prev (s i : UInt64) : BaseIO UInt64 := do
   let byteLen := (← loadU64 s 8) - 1
   let start := if idx > byteLen then byteLen else idx
   if start == 0 then return leanBox0
-  let prevIdx ← utf8PrevLoop (s + 32) (start - 1)
+  let data := s + 32
+  let mut prevIdx := start - 1
+  while prevIdx > 0 && ((← loadU8 data prevIdx) &&& 0xC0) == 0x80 do
+    prevIdx := prevIdx - 1
   pure (boxNat prevIdx)
 
 @[export lean_string_utf8_set]

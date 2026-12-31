@@ -38,9 +38,12 @@ def libraries : List FilePath :=
   ["lean" / "libLean.a", "lean" / "libStd.a", "lean" / "libInit.a", "lean" / "libleanrt.a", "lean" / "libcadical.a",
    "libuv.a", "libgmp.a"]
 
-/-- The files of a whole bundle, in the manifest's order. -/
-def names : List String :=
-  targets.flatMap fun t => libraries.map fun l => s!"{t.name}/{l.fileName.get!}"
+/-- The files of a whole bundle (or arm64-only bundle when `includeX86` is `false`), in the manifest's order. -/
+def targetSet (includeX86 : Bool := true) : List Target :=
+  if includeX86 then targets else targets.filter (·.arch == .arm64)
+
+def names (includeX86 : Bool := true) : List String :=
+  (targetSet includeX86).flatMap fun t => libraries.map fun l => s!"{t.name}/{l.fileName.get!}"
 
 /-- `file`'s sha256. It is named relative to `dir`, so that no character of `dir` means anything to `shasum`. -/
 def sha256 (dir : FilePath) (file : String) : IO String := do
@@ -105,17 +108,19 @@ def make (toolchain : Arch → Option FilePath) (out : FilePath) (log : String �
 
 /-- What is wrong with the bundle in `dir`, whose manifest should have the sha256 `pinned`. Nothing the manifest
 says is used before it is known to be the pinned one. Throws when there is no manifest to read. -/
-def check (dir : FilePath) (pinned : Sha256) : IO (List String) := do
+def check (dir : FilePath) (pinned : Sha256) (includeX86 : Bool := true) : IO (List String) := do
   let manifest ← IO.FS.readFile (dir / "manifest.txt")
   let sha ← sha256 dir "manifest.txt"
   if pinned != .pinned sha then return [s!"its manifest is {sha}, but ln.lock pins {pinned.render}"]
+  let wantTargets := targetSet includeX86
+  let wantNames := names includeX86
   let lines := (manifest.splitOn "\n").filter (!·.isEmpty)
-  if lines.map (fun l => (l.drop 66).toString) != names then return ["its manifest does not list the files of a bundle"]
+  if lines.map (fun l => (l.drop 66).toString) != wantNames then return ["its manifest does not list the files of a bundle"]
   let mut wrong := []
-  for (line, file) in lines.zip names do
+  for (line, file) in lines.zip wantNames do
     if !(← (dir / file).pathExists) then wrong := wrong ++ [s!"{file} is missing"]
     else if (← sha256 dir file) != (line.take 64).toString then wrong := wrong ++ [s!"{file} is not the pinned one"]
-  let known := (names ++ ["manifest.txt"] ++ targets.map (·.name)).map fun (n : String) => dir / n
+  let known := (wantNames ++ ["manifest.txt"] ++ wantTargets.map (·.name)).map fun (n : String) => dir / n
   for path in (← dir.walkDir).toList.mergeSort (·.toString ≤ ·.toString) do
     unless known.contains path do wrong := wrong ++ [s!"{path} is not part of it"]
   return wrong

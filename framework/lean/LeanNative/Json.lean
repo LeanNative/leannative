@@ -170,14 +170,14 @@ otherwise `10^exponent` has at most about 3.4 times the mantissa's bits and the 
 with `10^6` trailing zeros (`1`, a million zeros, `e-1000000`) is decided in a few milliseconds.
 (The bit length is used rather than the decimal length because `toString` on a big `Nat` is a
 digit-by-digit division loop in Lean itself, 2 s for `10^5` digits; the first version of this
-function stripped the zeros one by one in the same way and was quadratic in their number.) What
-this function cannot help is Lean's stdlib `Json.parse`, which runs before it. It materialises
-`10^N` for a literal like `1eN` (`1E400` arrives as the mantissa `10^400`; an exponent of `10^18`
-panics the process in `Nat.pow` before any reply is written), a trusted-shell limitation.
+function stripped the zeros one by one in the same way and was quadratic in their number.)
 
-It also accumulates every mantissa digit by digit (`10 * acc + d`), quadratic in the digit count:
-about 0.25 s for `10^5` digits and 25 to 30 s for `10^6`, paid by a plain integer literal of that
-length as well, wherever one reaches the CLI. -/
+Lean 4.38's `Json.parse` rejects positive exponents above `100_000` (`"exponent too large"`) to
+avoid materialising `10^N` in `JsonNumber.shiftl`. `Json.parseProtocol` pre-clamps syntactically
+valid RFC 8259 number tokens outside string literals whose positive exponent exceeds `100_000`:
+zero mantissas collapse to `0`, values with `exp ≥ fracDigits + 100` (integers of magnitude
+`≥ 10^100`, always `stale` as a `seq` and `bad-path` as a child index) clamp to `±1e100`, and
+high-precision decimals with `exp < fracDigits + 100` shift their decimal point directly. -/
 def Json.getNatValue? : Json → Except String Nat
   | .num ⟨m, e⟩ =>
     if m < 0 then throw "natural number expected"
@@ -190,6 +190,140 @@ def Json.getNatValue? : Json → Except String Nat
         let p := 10 ^ e
         if n % p == 0 then pure (n / p) else throw "natural number expected"
   | _ => throw "natural number expected"
+
+namespace Json
+
+@[inline] private def isAsciiDigit (c : UInt8) : Bool :=
+  c >= '0'.toUInt8 && c <= '9'.toUInt8
+
+@[inline] private def isJsonStartDelim (c : UInt8) : Bool :=
+  c == '{'.toUInt8 || c == '['.toUInt8 || c == ':'.toUInt8 || c == ','.toUInt8 ||
+  c == ' '.toUInt8 || c == '\t'.toUInt8 || c == '\n'.toUInt8 || c == '\r'.toUInt8
+
+@[inline] private def isJsonEndDelim (c : UInt8) : Bool :=
+  c == '}'.toUInt8 || c == ']'.toUInt8 || c == ','.toUInt8 || c == ':'.toUInt8 ||
+  c == ' '.toUInt8 || c == '\t'.toUInt8 || c == '\n'.toUInt8 || c == '\r'.toUInt8
+
+/-- Pre-clamp syntactically valid RFC 8259 JSON number tokens outside string literals whose
+positive exponent exceeds Lean 4.38's `100_000` `Json.parse` cap. Leaves lines without such
+tokens untouched without copying. -/
+def clampHugeExponents (line : String) : String := Id.run do
+  let b := line.toUTF8
+  let n := b.size
+  let mut hasE := false
+  for idx in [0:n] do
+    let c := b[idx]!
+    if c == 'e'.toUInt8 || c == 'E'.toUInt8 then
+      hasE := true
+      break
+  if !hasE then
+    return line
+  let mut out : ByteArray := ByteArray.empty
+  let mut flushed : Nat := 0
+  let mut changed := false
+  let mut i : Nat := 0
+  while i < n do
+    let c := b[i]!
+    if c == '"'.toUInt8 then
+      i := i + 1
+      while i < n do
+        let sc := b[i]!
+        if sc == '\\'.toUInt8 then
+          i := if i + 1 < n then i + 2 else i + 1
+        else if sc == '"'.toUInt8 then
+          i := i + 1
+          break
+        else
+          i := i + 1
+    else if (c == '-'.toUInt8 || isAsciiDigit c) && (i == 0 || isJsonStartDelim b[i - 1]!) then
+      let start := i
+      let mut j := i
+      let neg := b[j]! == '-'.toUInt8
+      if neg then j := j + 1
+      let mut valid := false
+      let mut hasNonZero := false
+      let mut intStart := j
+      let mut intEnd := j
+      let mut fracStart := j
+      let mut fracEnd := j
+      if j < n && isAsciiDigit b[j]! then
+        intStart := j
+        if b[j]! == '0'.toUInt8 then
+          j := j + 1
+          valid := !(j < n && isAsciiDigit b[j]!)
+        else
+          hasNonZero := true
+          j := j + 1
+          while j < n && isAsciiDigit b[j]! do
+            j := j + 1
+          valid := true
+        intEnd := j
+      if valid && j < n && b[j]! == '.'.toUInt8 then
+        j := j + 1
+        if j < n && isAsciiDigit b[j]! then
+          fracStart := j
+          while j < n && isAsciiDigit b[j]! do
+            if b[j]! != '0'.toUInt8 then hasNonZero := true
+            j := j + 1
+          fracEnd := j
+        else
+          valid := false
+      if valid && j < n && (b[j]! == 'e'.toUInt8 || b[j]! == 'E'.toUInt8) then
+        j := j + 1
+        let mut expNeg := false
+        if j < n && b[j]! == '-'.toUInt8 then
+          expNeg := true
+          j := j + 1
+        else if j < n && b[j]! == '+'.toUInt8 then
+          j := j + 1
+        if j < n && isAsciiDigit b[j]! then
+          let fracDigits := fracEnd - fracStart
+          let cap := fracDigits + 100_001
+          let mut expVal : Nat := 0
+          while j < n && isAsciiDigit b[j]! do
+            if expVal < cap then
+              expVal := expVal * 10 + (b[j]! - '0'.toUInt8).toNat
+            j := j + 1
+          if (j == n || isJsonEndDelim b[j]!) && !expNeg && expVal > 100_000 then
+            let repl : String := Id.run do
+              if !hasNonZero then
+                return "0"
+              else if expVal >= fracDigits + 100 then
+                return if neg then "-1e100" else "1e100"
+              else
+                let digits := b.extract intStart intEnd ++ b.extract fracStart fracEnd
+                let split := (intEnd - intStart) + expVal
+                if split < digits.size then
+                  let mut ws := 0
+                  while ws + 1 < split && digits[ws]! == '0'.toUInt8 do
+                    ws := ws + 1
+                  let whole := String.fromUTF8! (digits.extract ws split)
+                  let frac := String.fromUTF8! (digits.extract split digits.size)
+                  return (if neg then "-" else "") ++ whole ++ "." ++ frac
+                else
+                  let mut ws := 0
+                  while ws + 1 < digits.size && digits[ws]! == '0'.toUInt8 do
+                    ws := ws + 1
+                  let whole := String.fromUTF8! (digits.extract ws digits.size)
+                  let rem := expVal - fracDigits
+                  return (if neg then "-" else "") ++ whole ++ (if rem == 0 then "" else s!"e{rem}")
+            out := out ++ b.extract flushed start ++ repl.toUTF8
+            flushed := j
+            changed := true
+      i := if j > start then j else start + 1
+    else
+      i := i + 1
+  if !changed then
+    return line
+  out := out ++ b.extract flushed n
+  String.fromUTF8! out
+
+/-- Parse one incoming protocol JSON line, clamping positive exponents above Lean 4.38's
+`100_000` `Json.parse` cap to preserve value-based `PROTOCOL.md` number handling. -/
+def parseProtocol (line : String) : Except String Json :=
+  Json.parse (clampHugeExponents line)
+
+end Json
 
 def Request.ofJson? (j : Json) : Except String Request := do
   let seq ← j.getObjVal? "seq" >>= Json.getNatValue?

@@ -31,6 +31,11 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 MT_OVERRIDES = [
+    "lean_dec_ref_cold",
+    "lean_initialize_runtime_module",
+    "lean_internal_panic_out_of_memory",
+    "lean_internal_panic_overflow",
+    "lean_internal_panic_unreachable",
     "lean_mark_persistent",
     "lean_st_ref_get",
     "lean_st_ref_put",

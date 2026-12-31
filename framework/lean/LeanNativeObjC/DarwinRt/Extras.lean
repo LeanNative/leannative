@@ -400,20 +400,31 @@ def stringUtf8GetOpt (s i : UInt64) : BaseIO UInt64 := do
 
 /-! ## 5. Float / Float32 / FloatArray & Nat Extras -/
 
-private partial def writeDecRev (buf pos n : UInt64) : BaseIO UInt64 := do
-  let d := (n % 10).toUInt8 + 48
-  storeU8 buf pos d
-  let q := n / 10
-  if q == 0 then pure (pos + 1)
-  else writeDecRev buf (pos + 1) q
+private def writeDecRev (buf startPos n0 : UInt64) : BaseIO UInt64 := do
+  let mut pos := startPos
+  let mut n := n0
+  let mut more := true
+  while more do
+    let d := (n % 10).toUInt8 + 48
+    storeU8 buf pos d
+    pos := pos + 1
+    let q := n / 10
+    if q == 0 then
+      more := false
+    else
+      n := q
+  pure pos
 
-private partial def revRange (buf lo hi : UInt64) : BaseIO Unit := do
-  if lo < hi then
+private def revRange (buf lo0 hi0 : UInt64) : BaseIO Unit := do
+  let mut lo := lo0
+  let mut hi := hi0
+  while lo < hi do
     let a ← loadU8 buf lo
     let b ← loadU8 buf hi
     storeU8 buf lo b
     storeU8 buf hi a
-    revRange buf (lo + 1) (hi - 1)
+    lo := lo + 1
+    hi := hi - 1
 
 @[export lean_float_to_string]
 def floatToString (a : Float) : BaseIO UInt64 := do
@@ -438,12 +449,14 @@ def floatToString (a : Float) : BaseIO UInt64 := do
   pos := pos + 1
   let mut div : UInt64 := 100000
   let mut rem := frac'
-  for _ in [0 : 6] do
+  let mut k : UInt64 := 0
+  while k < 6 do
     let dig := (rem / div).toUInt8 + 48
     storeU8 buf pos dig
     pos := pos + 1
     rem := rem % div
     div := div / 10
+    k := k + 1
   storeU8 buf pos 0
   rt_mk_string buf
 
@@ -489,40 +502,36 @@ def float32Scaleb (a : Float32) (b : UInt64) : BaseIO Float32 := do
   let e32 ← if isScalar b then pure (unboxNat b).toUInt32 else rt_int32_of_big_int b
   c_ldexpf a e32
 
-private partial def listLenLoop (xs acc : UInt64) : BaseIO UInt64 := do
-  if isScalar xs then pure acc
-  else listLenLoop (← loadU64 xs 16) (acc + 1)
-
-private partial def fillFloatArr (xs dst idx : UInt64) : BaseIO Unit := do
-  if !isScalar xs then
-    let boxedF ← loadU64 xs 8
-    let bits ← loadU64 boxedF 8
-    storeU64 dst (24 + idx * 8) bits
-    fillFloatArr (← loadU64 xs 16) dst (idx + 1)
-
 @[export lean_float_array_mk]
 def floatArrayMk (xs : UInt64) : BaseIO UInt64 := do
-  let n ← listLenLoop xs 0
+  let mut cur := xs
+  let mut n : UInt64 := 0
+  while !isScalar cur do
+    n := n + 1
+    cur ← loadU64 cur 16
   let arr ← rt_alloc_sarray 8 n n
-  fillFloatArr xs arr 0
+  cur := xs
+  let mut idx : UInt64 := 0
+  while !isScalar cur do
+    let boxedF ← loadU64 cur 8
+    let bits ← loadU64 boxedF 8
+    storeU64 arr (24 + idx * 8) bits
+    cur ← loadU64 cur 16
+    idx := idx + 1
   leanDec xs
   pure arr
 
-private partial def floatArrToList (arr idx acc : UInt64) : BaseIO UInt64 := do
-  if idx == 0 then pure acc
-  else
-    let i := idx - 1
-    let bits ← loadU64 arr (24 + i * 8)
+@[export lean_float_array_data]
+def floatArrayData (arr : UInt64) : BaseIO UInt64 := do
+  let mut idx ← loadU64 arr 8
+  let mut xs : UInt64 := leanBox0
+  while idx > 0 do
+    idx := idx - 1
+    let bits ← loadU64 arr (24 + idx * 8)
     let boxed ← rt_alloc_object 16
     storeU32 boxed 0 1; storeU16 boxed 4 0; storeU8 boxed 6 0; storeU8 boxed 7 0
     storeU64 boxed 8 bits
-    let cons ← allocCtor2 1 boxed acc
-    floatArrToList arr i cons
-
-@[export lean_float_array_data]
-def floatArrayData (arr : UInt64) : BaseIO UInt64 := do
-  let sz ← loadU64 arr 8
-  let xs ← floatArrToList arr sz leanBox0
+    xs ← allocCtor2 1 boxed xs
   leanDec arr
   pure xs
 
@@ -555,64 +564,60 @@ def natBigXor (a1 a2 : UInt64) : BaseIO UInt64 := do
   leanDec a
   pure r
 
-private partial def natGcdLoop (a b : UInt64) : BaseIO UInt64 := do
-  if b == leanBox0 then
-    pure a
-  else if isScalar a && isScalar b then
-    let r := (unboxNat a) % (unboxNat b)
-    natGcdLoop b (boxNat r)
-  else
-    let r ← rt_nat_big_mod a b
-    leanDec a
-    natGcdLoop b r
-
 @[export lean_nat_gcd]
 def natGcd (a1 a2 : UInt64) : BaseIO UInt64 := do
   leanInc a1
   leanInc a2
-  natGcdLoop a1 a2
-
-private partial def natPowModLoop (base exp mod acc : UInt64) : BaseIO UInt64 := do
-  if exp == leanBox0 then
-    leanDec base
-    pure acc
-  else
-    let odd ←
-      if isScalar exp then pure (((unboxNat exp) &&& 1) != 0)
-      else do pure (((← loadU32 exp 16) &&& 1) != 0)
-    let acc' ←
-      if odd then do
-        let p ← if isScalar acc && isScalar base && (unboxNat acc) < 0x10000000 && (unboxNat base) < 0x10000000 then
-                  pure (boxNat ((unboxNat acc) * (unboxNat base)))
-                else
-                  rt_nat_big_mul acc base
-        let r ← if isScalar p && isScalar mod then pure (boxNat ((unboxNat p) % (unboxNat mod)))
-                else rt_nat_big_mod p mod
-        leanDec p; leanDec acc
-        pure r
-      else
-        pure acc
-    let exp' ←
-      if isScalar exp then pure (boxNat ((unboxNat exp) >>> 1))
-      else do
-        let q ← rt_nat_big_div exp (boxNat 2)
-        leanDec exp
-        pure q
-    let sq ← if isScalar base && (unboxNat base) < 0x10000000 then
-               pure (boxNat ((unboxNat base) * (unboxNat base)))
-             else
-               rt_nat_big_mul base base
-    let base' ← if isScalar sq && isScalar mod then pure (boxNat ((unboxNat sq) % (unboxNat mod)))
-                else rt_nat_big_mod sq mod
-    leanDec sq; leanDec base
-    natPowModLoop base' exp' mod acc'
+  let mut a := a1
+  let mut b := a2
+  while b != leanBox0 do
+    if isScalar a && isScalar b then
+      let r := (unboxNat a) % (unboxNat b)
+      a := b
+      b := boxNat r
+    else
+      let r ← rt_nat_big_mod a b
+      leanDec a
+      a := b
+      b := r
+  pure a
 
 @[export lean_nat_powmod]
 def natPowMod (b e m : UInt64) : BaseIO UInt64 := do
   if m == leanBox0 || m == boxNat 1 then return leanBox0
-  let b0 ← if isScalar b && isScalar m then pure (boxNat ((unboxNat b) % (unboxNat m)))
-           else rt_nat_big_mod b m
+  let mut base ← if isScalar b && isScalar m then pure (boxNat ((unboxNat b) % (unboxNat m)))
+                 else rt_nat_big_mod b m
   leanInc e
-  natPowModLoop b0 e m (boxNat 1)
+  let mut exp := e
+  let mut acc := boxNat 1
+  while exp != leanBox0 do
+    let odd ←
+      if isScalar exp then pure (((unboxNat exp) &&& 1) != 0)
+      else do pure (((← loadU32 exp 16) &&& 1) != 0)
+    if odd then
+      let p ← if isScalar acc && isScalar base && (unboxNat acc) < 0x10000000 && (unboxNat base) < 0x10000000 then
+                pure (boxNat ((unboxNat acc) * (unboxNat base)))
+              else
+                rt_nat_big_mul acc base
+      let r ← if isScalar p && isScalar m then pure (boxNat ((unboxNat p) % (unboxNat m)))
+              else rt_nat_big_mod p m
+      leanDec p; leanDec acc
+      acc := r
+    if isScalar exp then
+      exp := boxNat ((unboxNat exp) >>> 1)
+    else
+      let q ← rt_nat_big_div exp (boxNat 2)
+      leanDec exp
+      exp := q
+    let sq ← if isScalar base && (unboxNat base) < 0x10000000 then
+               pure (boxNat ((unboxNat base) * (unboxNat base)))
+             else
+               rt_nat_big_mul base base
+    let base' ← if isScalar sq && isScalar m then pure (boxNat ((unboxNat sq) % (unboxNat m)))
+                else rt_nat_big_mod sq m
+    leanDec sq; leanDec base
+    base := base'
+  leanDec base
+  pure acc
 
 end LeanNativeObjC.DarwinRt.Extras

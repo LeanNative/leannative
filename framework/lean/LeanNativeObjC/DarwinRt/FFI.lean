@@ -2,6 +2,9 @@
   Copyright (c) 2026 Alex Newman. All rights reserved.
   SPDX-License-Identifier: AGPL-3.0-or-later
 -/
+import Init.Data.MutByteSlice
+import Init.System.Volatile
+
 /-!
   # LeanNativeObjC.DarwinRt.FFI
 
@@ -17,20 +20,31 @@ set_option compiler.extract_closed false
 
 namespace LeanNativeObjC.DarwinRt.FFI
 
-/-! ## 1. Generic `lean-silicon` `ImpureBridge` Intrinsics (`__ls_*`) -/
+/-! ## 1. Generic `lean-silicon` `ImpureBridge` Intrinsics & `MutByteSlice` / `Volatile` Helpers -/
 
 @[extern "__ls_cstr"]             opaque cstr            (s : @& String) : BaseIO UInt64
 @[extern "__ls_sym_addr"]         opaque symAddr         (sym : @& String) : BaseIO UInt64
 @[extern "__ls_alloca"]           opaque alloca          (sizeBytes : UInt64) : BaseIO UInt64
-@[extern "__ls_mem_zero"]         opaque memZero         (ptr sizeBytes : UInt64) : BaseIO Unit
-@[extern "__ls_load_u8"]          opaque loadU8          (ptr off : UInt64) : BaseIO UInt8
-@[extern "__ls_load_u16"]         opaque loadU16         (ptr off : UInt64) : BaseIO UInt16
-@[extern "__ls_load_u32"]         opaque loadU32         (ptr off : UInt64) : BaseIO UInt32
-@[extern "__ls_load_u64"]         opaque loadU64         (ptr off : UInt64) : BaseIO UInt64
-@[extern "__ls_store_u8"]         opaque storeU8         (ptr off : UInt64) (v : UInt8)  : BaseIO Unit
-@[extern "__ls_store_u16"]        opaque storeU16        (ptr off : UInt64) (v : UInt16) : BaseIO Unit
-@[extern "__ls_store_u32"]        opaque storeU32        (ptr off : UInt64) (v : UInt32) : BaseIO Unit
-@[extern "__ls_store_u64"]        opaque storeU64        (ptr off : UInt64) (v : UInt64) : BaseIO Unit
+@[always_inline] def memZero  (ptr sizeBytes : UInt64) : BaseIO Unit   := MutByteSlice.zeroLoop ptr sizeBytes.toUInt32
+@[always_inline] def mutSlice (ptr : UInt64) (len : UInt32) : MutByteSlice := MutByteSlice.fromRawAddr ptr len
+@[always_inline] def loadU8   (ptr off : UInt64) : BaseIO UInt8        := MutByteSlice.rawLoadU8 (ptr + off)
+@[always_inline] def loadU16  (ptr off : UInt64) : BaseIO UInt16       := MutByteSlice.rawLoadU16LE (ptr + off)
+@[always_inline] def loadU32  (ptr off : UInt64) : BaseIO UInt32       := MutByteSlice.rawLoadU32LE (ptr + off)
+@[always_inline] def loadU64  (ptr off : UInt64) : BaseIO UInt64       := MutByteSlice.rawLoadU64LE (ptr + off)
+@[always_inline] def storeU8  (ptr off : UInt64) (v : UInt8)  : BaseIO Unit := MutByteSlice.rawStoreU8 (ptr + off) v
+@[always_inline] def storeU16 (ptr off : UInt64) (v : UInt16) : BaseIO Unit := MutByteSlice.rawStoreU16LE (ptr + off) v
+@[always_inline] def storeU32 (ptr off : UInt64) (v : UInt32) : BaseIO Unit := MutByteSlice.rawStoreU32LE (ptr + off) v
+@[always_inline] def storeU64 (ptr off : UInt64) (v : UInt64) : BaseIO Unit := MutByteSlice.rawStoreU64LE (ptr + off) v
+@[always_inline] def vloadU8   (ptr off : UInt64) : BaseIO UInt8  := Volatile.load8 (ptr + off)
+@[always_inline] def vloadU16  (ptr off : UInt64) : BaseIO UInt16 := Volatile.load16 (ptr + off)
+@[always_inline] def vloadU32  (ptr off : UInt64) : BaseIO UInt32 := Volatile.load32 (ptr + off)
+@[always_inline] def vloadU64  (ptr off : UInt64) : BaseIO UInt64 := Volatile.load64 (ptr + off)
+@[always_inline] def vstoreU8  (ptr off : UInt64) (v : UInt8)  : BaseIO Unit := Volatile.store8 (ptr + off) v
+@[always_inline] def vstoreU16 (ptr off : UInt64) (v : UInt16) : BaseIO Unit := Volatile.store16 (ptr + off) v
+@[always_inline] def vstoreU32 (ptr off : UInt64) (v : UInt32) : BaseIO Unit := Volatile.store32 (ptr + off) v
+@[always_inline] def vstoreU64 (ptr off : UInt64) (v : UInt64) : BaseIO Unit := Volatile.store64 (ptr + off) v
+@[always_inline] def memoryFence : BaseIO Unit := Volatile.fence
+@[always_inline] def spinPause   : BaseIO Unit := Volatile.cpuPause
 @[extern "__ls_sext32"]           opaque sext32          (x : UInt32) : BaseIO UInt64
 @[extern "__ls_slt"]              opaque slt             (a b : UInt64) : BaseIO Bool
 @[extern "__ls_sgt"]              opaque sgt             (a b : UInt64) : BaseIO Bool

@@ -140,7 +140,7 @@ def runtime [ToJson Cmd] (app : App Model Msg Cmd Host) : IO Runtime := do
         let s ← session.atomically (return (← get).1)
         reply (.view s.seq s.lastView.toWire)
       event := fun line => do
-        match Json.parse line >>= Request.ofJson? with
+        match Json.parseProtocol line >>= Request.ofJson? with
         | .error e =>
           let s ← session.atomically (return (← get).1)
           reply (.error s.seq (.badJson e) none)
