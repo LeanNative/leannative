@@ -258,10 +258,13 @@ class ExportTests(unittest.TestCase):
     def test_require_passed_writes_then_exits_3(self):
         self.bundle_tests = [("testOne", "passed"), ("testTwo", "failed")]
         self.write_log(log([("testOne", "passed", "1"), ("testTwo", "failed", "2")], end="failed"))
+        self.attached.append(("testTwo", "journey-failure", 3.0, png(4, 8, b"fail")))
         with self.assertRaises(SystemExit) as caught:
             ev.main([str(self.run_dir), str(self.out), "--require-passed"])
         self.assertEqual(caught.exception.code, 3)
-        self.assertEqual(json.loads((self.out / ev.MANIFEST).read_text())["result"], "failed")
+        manifest = json.loads((self.out / ev.MANIFEST).read_text())
+        self.assertEqual(manifest["result"], "failed")
+        self.assertIn("journey-failure", [s["name"] for s in manifest["screenshots"]])
 
     def test_skipped(self):
         self.bundle_tests = [("testOne", "passed"), ("testTwo", "skipped")]
