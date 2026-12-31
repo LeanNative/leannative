@@ -15,10 +15,10 @@ SHA-256 beside it (`<ipa>.verified.sha256`), which the upload step checks first,
 was verified.
 
 A Mac Catalyst app is known by its `Contents` directory and checked by `verifyMacApp`: the same identity, export
-compliance, icon, iCloud, push and Swift, under the names a Mac has for them; both processors in place of arm64
-alone; and what App Store Connect asks of a Mac app besides: the App Sandbox, the category, and for distribution the
-provisioning profile inside the app. Each bundle in its PlugIns is held to the same team, the hardened runtime and both
-processors. `verifyPkg` is `verifyIpa` for the Mac's installer package, whose own signature it checks too. -/
+compliance, icon, iCloud, push and Swift, under the names a Mac has for them; arm64 alone
+too, as Lean's toolchain has no libraries for Intel Macs; and what App Store Connect asks of a Mac app besides: the App Sandbox, the category, and for distribution the
+provisioning profile inside the app. Each bundle in its PlugIns is held to the same team, the hardened runtime and
+arm64. `verifyPkg` is `verifyIpa` for the Mac's installer package, whose own signature it checks too. -/
 
 namespace LeanNativeRelease
 open Lean
@@ -261,20 +261,20 @@ def verifyMacApp (app : System.FilePath) (id : Identity) (distribution : Bool) (
   let mut linked : List String := []
   for bin in mainBin :: plugIns.map (·.2) do
     let archs ← archsOf bin
-    check (archs == ["arm64", "x86_64"]) s!"{bin} must run on both kinds of Mac (arm64 and x86_64), not {archs}"
+    check (archs == ["arm64"]) s!"{bin} must be for Apple silicon alone (arm64), not {archs}"
     linked := linked ++ swiftLibraries (← run "otool" #["-L", bin.toString]).stdout
   let declared := (arrOf (info.getObjValD swiftSourcesKey)).toList.map strOf
   let frameworks := contents / "Frameworks"
   let bundled ← if ← frameworks.pathExists then
       pure ((← frameworks.readDir).toList.map (·.fileName) |>.filter (·.toLower.contains "swift"))
     else pure []
-  -- a library for two processors is listed once for each
+  -- the app and its plug-ins may link the same one
   if let problem :: _ := swiftProblems declared linked.eraseDups bundled then fail problem
-  verifyBincheck app mainBin ["arm64", "x86_64"]
+  verifyBincheck app mainBin ["arm64"]
   let granted := match ent with
     | .obj o => o.toList.filterMap fun (k, v) => if v == true then (k.dropPrefix? "com.apple.security.").map (·.toString) else none
     | _ => []
-  say s!"{if distribution then "Distribution" else "Archive"} for the Mac: identity, signature, {", ".intercalate granted}, {plugIns.length} plug-in(s), arm64 and x86_64 and {if declared.isEmpty then "no Swift" else s!"no Swift but the declared {", ".intercalate declared}"} verified."
+  say s!"{if distribution then "Distribution" else "Archive"} for the Mac: identity, signature, {", ".intercalate granted}, {plugIns.length} plug-in(s), arm64 and {if declared.isEmpty then "no Swift" else s!"no Swift but the declared {", ".intercalate declared}"} verified."
 
 def verifyApp (app : System.FilePath) (id : Identity) (distribution : Bool) : IO Unit := do
   if ← (app / "Contents" / "Info.plist").pathExists then return ← verifyMacApp app id distribution

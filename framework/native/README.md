@@ -85,9 +85,10 @@ records the platform the libraries were made for, and a run for another platform
 `build/` serves every platform in turn. Verified on the iOS Simulator (GMP big numbers, tasks, libuv TCP,
 capabilities) and under Mac Catalyst on both architectures, and on an iPhone (iOS 27.2: `ci/device-run`, below).
 
-**Mac Catalyst** (`maccatalyst`) builds a universal app, arm64 + x86_64. The x86_64 half of each library
-comes from Lean's official macOS x86_64 release of the same version, which only its `lib/` archives are
-taken from (nothing from it runs):
+**Mac Catalyst** (`maccatalyst`) builds for Apple silicon (arm64), which is what the release workflow ships. The
+toolchain pinned now has no macOS x86_64 release. With one that does (the script knows those it has a checksum for),
+`LEAN_X86_64_PREFIX` makes a universal app, arm64 + x86_64: the x86_64 half of each library comes from Lean's own
+release of the same version, which only its `lib/` archives are taken from (nothing from it runs):
 
 ```
 framework/native/scripts/fetch_lean_x86_64.sh ~/lean-x86_64        # downloads lean-4.35.0-darwin.tar.zst,
