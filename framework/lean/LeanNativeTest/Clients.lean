@@ -8,6 +8,9 @@ import LeanNative.Native.Client.WebAuth
 import LeanNative.Native.Client.Push
 import LeanNative.Native.Client.Pick
 import LeanNative.Native.Client.Calendar
+import LeanNative.Native.Client.Key
+import LeanNative.Native.Client.Enclave
+import LeanNative.Native.Client.Random
 import LeanNativeShell.Capabilities
 
 /-! # The typed clients against wire fixtures and a fake shell
@@ -62,6 +65,24 @@ def kept : String := "5C2B4E0E-6C0B-4F27-9B43-0B2B1C3A7D11"
 def addedJson : Keychain.Added → Json
   | .added => Json.str "added"
   | .alreadyExists => Json.str "alreadyExists"
+
+def samplePub65 : ByteArray :=
+  ByteArray.mk (#[0x04] ++ Array.replicate 64 (0x11 : UInt8))
+
+def samplePeer65 : ByteArray :=
+  ByteArray.mk (#[0x04] ++ Array.replicate 64 (0x22 : UInt8))
+
+def sampleDigest32 : ByteArray :=
+  ByteArray.mk (Array.replicate 32 (0x33 : UInt8))
+
+def samplePub32 : ByteArray :=
+  ByteArray.mk (Array.replicate 32 (0x44 : UInt8))
+
+def keyInfoJson (i : Key.Info) : Json :=
+  Json.mkObj [("alg", Json.str i.alg.name),
+              ("publicKey", Json.str (hexOf i.publicKey)),
+              ("backed", Json.str i.backed.name),
+              ("access", Json.str i.access.name)]
 
 def cases : List (String × Case) := [
   ("auth", .of (Auth.authenticate "Unlock the vault") fun s => Json.mkObj [("note", optJson (s.note.map Json.str))]),
@@ -141,7 +162,22 @@ def cases : List (String × Case) := [
   ("push.unregister", .of Push.unregister unit),
   ("push.permission", .of Push.permission fun p => Json.mkObj [("status", Json.str p.name), ("shows", Json.bool p.shows)]),
   ("push.ask", .of (Push.ask (badge := false)) Json.bool),
-  ("push.complete", .of (Push.complete 7 .newData) Json.bool) ]
+  ("push.complete", .of (Push.complete 7 .newData) Json.bool),
+  ("key.create", .of (Key.create "device-id" (service := some "org.example.app") (access := .userPresence) (hardware := .preferred)) keyInfoJson),
+  ("key.create.ed25519", .of (Key.create "sign-ed" (service := some "org.example.app") (alg := .ed25519)) keyInfoJson),
+  ("key.publicKey", .of (Key.publicKey "device-id" (service := some "org.example.app")) (Json.str ∘ hexOf)),
+  ("key.agree", .of (Key.agree "device-id" samplePeer65 (service := some "org.example.app") (context := some kept)) (Json.str ∘ hexOf)),
+  ("key.agree.x25519", .of (Key.agree "kex-x" samplePub32 (service := some "org.example.app") (alg := .x25519)) (Json.str ∘ hexOf)),
+  ("key.sign.message", .of (Key.sign "device-id" (.message "hello".toUTF8) (service := some "org.example.app")) (Json.str ∘ hexOf)),
+  ("key.sign.digest32", .of (Key.sign "device-id" (.digest32 sampleDigest32) (service := some "org.example.app") (context := some kept)) (Json.str ∘ hexOf)),
+  ("key.delete", .of (Key.delete "device-id" (service := some "org.example.app")) unit),
+  ("key.info", .of (Key.info "device-id" (service := some "org.example.app")) fun i? =>
+    Json.mkObj [("exists", i?.isSome), ("info", optJson (i?.map keyInfoJson))]),
+  ("enclave.seal", .of (Enclave.seal "vault-wrap" (ByteArray.mk #[0xde, 0xad, 0xbe, 0xef]) (service := some "org.example.app") (aad := some (ByteArray.mk #[0x01, 0x02])) (access := .userPresence) (context := some kept)) fun s =>
+    Json.mkObj [("blob", Json.str (hexOf s.blob)), ("backed", Json.str s.backed.name)]),
+  ("enclave.unseal", .of (Enclave.unseal "vault-wrap" (ByteArray.mk #[0xca, 0xfe]) (service := some "org.example.app") (aad := some (ByteArray.mk #[0x01, 0x02])) (context := some kept)) fun u =>
+    Json.mkObj [("plaintext", Json.str (hexOf u.plaintext)), ("backed", Json.str u.backed.name)]),
+  ("random.bytes", .of (Random.bytes 4) (Json.str ∘ hexOf)) ]
 
 def errorMatches (want : Json) (e : Error) : Bool :=
   let field (k : String) (have_ : Json) : Bool := match want.getObjVal? k with
@@ -279,6 +315,49 @@ def edgeCases : IO Unit := do
   let dupReq := ({ url := "https://example.com", headers := [("X-Test", "a"), ("x-test", "b")] } : Http.SendRequest)
   check "http.request: duplicate headers merged"
     ((dupReq.args.getObjVal? "headers").toOption.bind (·.getObjValAs? String "X-Test" |>.toOption) == some "a, b")
+  -- Key.Alg and Key.Backed round-trips
+  check "key.alg: round-trip for all algorithms"
+    ([Key.Alg.p256, .ed25519, .x25519, .mlKem768, .mlDsa65].all fun a => Key.Alg.ofName? a.name == some a)
+  check "key.backed: round-trip and isHardware"
+    ([Key.Backed.secureEnclave, .strongbox, .keymint, .el2Vault, .software].all (fun b => Key.Backed.ofName? b.name == some b)
+     && Key.Backed.secureEnclave.isHardware && Key.Backed.strongbox.isHardware
+     && Key.Backed.keymint.isHardware && Key.Backed.el2Vault.isHardware && !Key.Backed.software.isHardware)
+  -- Key.Alg public key encoding checks (including future PQC key sizes)
+  check "key.alg: publicKey size checks"
+    (Key.Alg.p256.isValidPublicKey samplePub65
+     && !Key.Alg.p256.isValidPublicKey (ByteArray.mk (Array.replicate 65 0x02))
+     && Key.Alg.ed25519.isValidPublicKey samplePub32
+     && Key.Alg.x25519.isValidPublicKey samplePub32
+     && Key.Alg.mlKem768.isValidPublicKey (ByteArray.mk (Array.replicate 1184 0x05))
+     && Key.Alg.mlDsa65.isValidPublicKey (ByteArray.mk (Array.replicate 1952 0x06)))
+  -- Key.agree rejects signing-only alg; Key.sign rejects agreement-only alg
+  check "key.agree: rejects ed25519"
+    (match (Key.agree "k" samplePub32 (alg := .ed25519)).read
+        (Json.mkObj [("ok", true), ("alg", "ed25519"), ("sharedSecret", hexOf sampleDigest32)]) with
+     | .error e => e.kind == .malformed | _ => false)
+  check "key.sign: rejects x25519"
+    (match (Key.sign "k" (.message "hi".toUTF8) (alg := .x25519)).read
+        (Json.mkObj [("ok", true), ("alg", "x25519"), ("signature", hexOf (sampleDigest32 ++ sampleDigest32))]) with
+     | .error e => e.kind == .malformed | _ => false)
+  -- key.publicKey rejects alg mismatch and wrong SEC1 prefix
+  check "key.publicKey: rejects alg mismatch"
+    (match (Key.publicKey "k" (alg := .p256)).read
+        (Json.mkObj [("ok", true), ("alg", "ed25519"), ("publicKey", hexOf samplePub32)]) with
+     | .error e => e.kind == .malformed | _ => false)
+  -- enclave.seal rejects empty blob and unknown backed
+  check "enclave.seal: rejects empty blob"
+    (match (Enclave.seal "k" (ByteArray.mk #[1])).read
+        (Json.mkObj [("ok", true), ("blob", ""), ("backed", "secureEnclave")]) with
+     | .error e => e.kind == .malformed | _ => false)
+  check "enclave.unseal: rejects unknown backed"
+    (match (Enclave.unseal "k" (ByteArray.mk #[1])).read
+        (Json.mkObj [("ok", true), ("plaintext", "01"), ("backed", "tpm2")]) with
+     | .error e => e.kind == .malformed | _ => false)
+  -- random.bytes fails closed on unsupported
+  check "random.bytes: unsupported fails closed"
+    (match (Random.bytes 32).read
+        (Json.mkObj [("ok", false), ("error", "unsupported"), ("kind", "unsupported")]) with
+     | .error e => e.kind == .unsupported && e.name == "unsupported" | _ => false)
 
 def main (args : List String) : IO UInt32 := do
   fixtures (args.headD "LeanNativeTest/fixtures/clients.json")

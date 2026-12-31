@@ -264,3 +264,73 @@ store the item in the plain class and `keychain.protect` leave it as it is, each
 `"access":"unlocked"`; a device answers the status and stores nothing unprotected. A simulator's Keychain may
 also take the access control and not hold the item to it (the iOS 27.2 simulator does): a read without a
 context is then not refused there.
+
+## Capabilities (native mode): hardware enclave keys, sealing, and entropy
+
+Portable, platform-neutral cryptography capabilities backed by Apple Secure Enclave, Android StrongBox
+(Titan M2), Android Trusty TEE KeyMint, or Silo EL2 Vault. These capabilities are strictly
+protocol- and chain-agnostic; applications protect secrets for non-hardware curves at rest with
+`enclave.seal` / `enclave.unseal`.
+
+**Key operations (`key.*`).** `alg` selects the asymmetric algorithm (`"p256"` default and guaranteed
+cross-platform hardware baseline; `"ed25519"` and `"x25519"` optional on TEE KeyMint ≥ 2.0; `"mlKem768"`
+and `"mlDsa65"` reserved for post-quantum enclaves). `backed` identifies where the private key lives:
+`"secureEnclave"`, `"strongbox"`, `"keymint"`, `"el2Vault"`, or `"software"`. `access` is `"unlocked"`
+(default) or `"userPresence"` (requires Face ID, Touch ID, or device confirmation). `hardware` is
+`"required"` (default: fail closed with `kind: "unsupported"` rather than silently downgrading to
+software) or `"preferred"` (allows software fallback only on simulators / development hosts).
+
+| name | args | result |
+|---|---|---|
+| `key.create` | `key`, `service`?, `alg`? (`"p256"`), `access`?, `hardware`? | `{"ok":true,"alg":…,"publicKey":hex,"backed":…,"access":…}` |
+| `key.publicKey` | `key`, `service`? | `{"ok":true,"alg"?:…,"publicKey":hex}` |
+| `key.agree` | `key`, `peerPublicKey` (hex), `service`?, `context`? | `{"ok":true,"alg"?:…,"sharedSecret":hex}` |
+| `key.sign` | `key`, `message` (hex) or `digest32` (hex32), `service`?, `context`? | `{"ok":true,"alg"?:…,"signature":hex}` |
+| `key.delete` | `key`, `service`? | `{"ok":true}` (succeeds when absent) |
+| `key.info` | `key`, `service`? | `{"ok":true,"exists":true,"alg":…,"publicKey":hex,"backed":…,"access":…}` or `{"ok":true,"exists":false}` |
+
+Raw wire encodings per algorithm:
+* `p256`: 65-byte uncompressed SEC1 public key (`0x04||x||y`), 32-byte ECDH shared secret, 64-byte raw `r||s` ECDSA-SHA256 signature.
+* `ed25519`: 32-byte public key, 64-byte EdDSA signature (no `key.agree`).
+* `x25519`: 32-byte public key, 32-byte ECDH shared secret (no `key.sign`).
+* `mlKem768` (FIPS 203): 1184-byte encapsulation key, 32-byte shared secret (no `key.sign`).
+* `mlDsa65` (FIPS 204): 1952-byte verification key, 3309-byte signature (no `key.agree`).
+
+**Hardware-bound sealing (`enclave.seal` / `enclave.unseal`).** Wrap and unwrap opaque application
+secret blobs (up to 16 KiB plaintext) under a non-exportable hardware key. Optional `aad` (hex) is
+cryptographically bound to the ciphertext; `unseal` fails closed on modified blobs or mismatched `aad`.
+On Apple Secure Enclave, sealing uses `kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM`
+over `0x01 || SHA256(aad) || plaintext` with constant-time AAD verification on unwrap.
+
+| name | args | result |
+|---|---|---|
+| `enclave.seal` | `key`, `plaintext` (hex, ≤ 16 KiB), `service`?, `aad`? (hex), `access`?, `hardware`?, `context`? | `{"ok":true,"blob":hex,"backed":…}` |
+| `enclave.unseal` | `key`, `blob` (hex), `service`?, `aad`? (hex), `context`? | `{"ok":true,"plaintext":hex,"backed":…}` |
+
+Errors from `key.*` and `enclave.*` return `{"ok":false,"error":…,"kind":…,"code"?:…,"domain"?:…,"detail"?:…}`
+with `kind ∈ {"unsupported","denied","cancelled","malformed","failed"}`. Private-key operations never
+prompt on the main thread; when `access` is `"userPresence"`, callers pass a live `context` obtained
+from `auth` (with `keep`), or the shell fails closed (`denied` / `interactionNotAllowed`).
+
+**Hardware entropy (`random.bytes`).** Request `count` (`0..4096`) cryptographically random bytes:
+`{"ok":true,"hex":…}`. Backed by `SecRandomCopyBytes` (seeded from Secure Enclave TRNG) on Apple,
+hardware CSPRNG seeded by Titan M2 / ST54L TRNG on Android, and SMCCC TRNG / BLAKE3-DRBG on Silo EL2.
+**Fail-closed contract:** if hardware entropy is unavailable or unhealthy, the shell MUST return
+`{"ok":false,"error":"unsupported","kind":"unsupported"}` or `{"ok":false,"error":"failed","kind":"failed",…}`
+and MUST NEVER fall back to non-cryptographic PRNGs, timestamps, or zero-filled buffers.
+
+**Verified hardware algorithm matrix.**
+
+| Algorithm | Titan M2 (StrongBox) | Tensor G4 Trusty TEE (KeyMint 3.0) | Apple Secure Enclave |
+|---|---|---|---|
+| P-256 (ECDSA + ECDH) | Yes | Yes | Yes |
+| P-384 (ECDSA + ECDH) | Yes | Yes | No (software only) |
+| Ed25519 / X25519 (Curve25519) | No (excluded from StrongBox) | Yes (KeyMint ≥ 2.0) | No (software only) |
+| AES-GCM / HMAC-SHA256-512 | Yes | Yes | Internal sealing (ECIES/AES-GCM) |
+| RSA-2048 | Yes | Yes | No |
+| ML-KEM-768/1024 (FIPS 203) | No on Titan M2 (future Titan M3) | Not in Tensor G4 KeyMint 3.0 | Yes |
+| ML-DSA-65/87 (FIPS 204) | No on Titan M2 (future Titan M3) | Android 17+ KeyMint | Yes |
+| Non-hardware curves (e.g., `secp256k1`) | No | No | No |
+
+Guaranteed cross-platform hardware intersection today: **P-256 (ECDSA + ECDH) + hardware-bound
+`enclave.seal` / `enclave.unseal` + hardware TRNG (`random.bytes`)**.
