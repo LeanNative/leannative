@@ -185,8 +185,8 @@ lists which keys come from where.
 Prerequisites on a Mac with Xcode: `elan` (the toolchain is pinned per package by `lean-toolchain`) and
 XcodeGen (`framework/native/ci/install-xcodegen` installs the audited release).
 
-For macOS, use the `maccatalyst` build target. The current build produces a universal arm64/x86_64 app
-and needs the matching x86_64 Lean libraries as well as the host toolchain. Follow the
+For macOS, use the `maccatalyst` build target. The build is for Apple silicon (arm64): the pinned toolchain
+has no libraries for Intel Macs. Follow the
 [Mac Catalyst setup and build instructions](framework/native/README.md#how-an-app-is-built) in the native
 platform guide. Some capabilities require a team-signed app, and iOS background-task scheduling is
 unavailable on macOS.
@@ -332,7 +332,7 @@ every `testflight` step but `upload` against `framework/scripts/fake_asc.py`, a 
 Connect; and a small app, signed ad hoc, through the bundle checks. `upload` (`xcrun altool`) runs only in a
 real release.
 
-**The Mac.** With `platform: macos` the same workflow releases the app's Mac Catalyst build: universal, exported as a
+**The Mac.** With `platform: macos` the same workflow releases the app's Mac Catalyst build: for Apple silicon, exported as a
 `.pkg`, uploaded with `altool -t macos`. Its manifest says what App Store Connect asks of a Mac app and not of an iPhone's:
 
 ```lean
@@ -347,9 +347,8 @@ one run, once for each, so the two builds share a version and a number (a Mac ap
 versions, so one whose record has higher ones already gives `add-to-build-number`; `testflight check` refuses a number
 that is too low before anything is built), and the Mac's call `needs` the other: two at
 once on one Mac would undo each other's keychain search list. The GitHub release is the iOS call's. A person adds the
-macOS platform to the app record in App Store Connect before the first upload. The Intel half of Lean's libraries is
-fetched on the runner and checked against its digest; an owner's Mac that keeps the archive in `~/lean-x86_64` is not
-asked to download it again.
+macOS platform to the app record in App Store Connect before the first upload. The release
+refuses an app with an Intel half: the pinned toolchain has no x86_64 libraries for a Mac to make one from.
 
 **A build per pull request.** With `preview-version` (and `upload: true`) the same workflow uploads a build
 of something not released, so a pull request can be tried on a phone before it is merged: it goes to

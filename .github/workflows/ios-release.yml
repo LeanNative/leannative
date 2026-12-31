@@ -24,7 +24,7 @@ name: LeanNative iOS release
 # request's number in it): App Store Connect wants a build number above the last one of the same version, and
 # a build number here is the calling workflow's run number, which only rises within one workflow.
 #
-# The Mac (`platform: macos`): the same steps for the app's Mac Catalyst build (`mac := .catalyst`), universal, in the App
+# The Mac (`platform: macos`): the same steps for the app's Mac Catalyst build (`mac := .catalyst`), for Apple silicon, in the App
 # Sandbox (the manifest's `macSandbox`), exported as an installer package (.pkg). An app for both calls this workflow
 # twice in one run, so that the two builds share their version and, unless `add-to-build-number` sets them apart, their
 # number; App Store Connect keeps them apart by platform. On an owner's Mac the one call must wait for the other (`needs`): each puts its signing keychain into the
@@ -307,21 +307,6 @@ jobs:
         env:
           COMMAND: ${{ inputs.prepare }}
         run: bash -c "$COMMAND"
-      # A Mac app runs on both kinds of Mac, and Lean installs one: the Intel half of its libraries is Lean's own
-      # release, checked against its published digest here, whoever fetched it. An owner's Mac may keep the archive in
-      # ~/lean-x86_64 (fetch_lean_x86_64.sh's place); it is copied, so nothing is taken from under another job's build.
-      - name: Lean's libraries for Intel Macs
-        if: inputs.platform == 'macos'
-        run: |
-          set -euo pipefail
-          command -v zstd >/dev/null || brew install zstd
-          version=$(sed 's/.*:v//' "$APP_DIR/lean-toolchain")
-          to="$RUNNER_TEMP/lean-x86_64"
-          rm -rf "$to" && mkdir -p "$to"
-          kept="$HOME/lean-x86_64/lean-$version-darwin.tar.zst"
-          if [ -f "$kept" ]; then cp -c "$kept" "$to/" 2>/dev/null || cp "$kept" "$to/"; fi
-          "$LEANNATIVE_CI/../scripts/fetch_lean_x86_64.sh" "$to" "$version"
-          echo "LEAN_X86_64_PREFIX=$to/lean-$version-darwin" >> "$GITHUB_ENV"
       - name: The Xcode project
         env:
           LEAN_SILICON: ${{ inputs.lean-silicon }}
@@ -463,7 +448,7 @@ jobs:
             security list-keychains -d user -s "${kept[@]}" || true
             rm -f "$KEEP"
           fi
-          rm -rf "$SIGNING" "$RUNNER_TEMP/lean-x86_64"
+          rm -rf "$SIGNING"
       # nor does a copy that could run stay behind on an owner's Mac
       - name: Remove the Mac app
         if: always() && inputs.platform == 'macos'

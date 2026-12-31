@@ -231,10 +231,10 @@ def bundleChecks (dir : System.FilePath) : IO Unit := do
   IO.FS.writeFile (app / "Info.plist") (infoPlist "com.example.probe" "1.2.3" "42" ++ " ")
   check "verify-app: a bundle changed after signing" (← failsWith (verifyApp app id true) "codesign")
 
-/-- A signed Mac Catalyst-shaped `Probe.app` under `dir`, with a menu bar bundle in its PlugIns: for both processors
+/-- A signed Mac Catalyst-shaped `Probe.app` under `dir`, with a menu bar bundle in its PlugIns: for arm64
 unless `archs` says otherwise, with `ent` over the entitlements of a distribution. -/
-def macApp (dir : System.FilePath) (ent : List (String × String) := []) (archs : List String := ["arm64", "x86_64"])
-    (plugInArchs : List String := ["arm64", "x86_64"]) (category : Bool := true) : IO System.FilePath := do
+def macApp (dir : System.FilePath) (ent : List (String × String) := []) (archs : List String := ["arm64"])
+    (plugInArchs : List String := ["arm64"]) (category : Bool := true) : IO System.FilePath := do
   let app := dir / "mac" / "Probe.app"
   if ← app.pathExists then IO.FS.removeDirAll app
   let plugIn := app / "Contents" / "PlugIns" / "Bar.bundle"
@@ -290,8 +290,9 @@ def macChecks (dir : System.FilePath) : IO Unit := do
   refuses "verify-app: a Mac app woken by notices without the entitlement" (← macApp dir [("com.apple.developer.aps-environment", "")]) "signed without com.apple.developer.aps-environment"
   refuses "verify-app: a Mac app on the development gateway" (← macApp dir [("com.apple.developer.aps-environment", "<string>development</string>")]) "production push gateway"
   refuses "verify-app: a Mac app of another team" (← macApp dir [("com.apple.application-identifier", "<string>OTHER.com.example.probe</string>")]) "signed as OTHER.com.example.probe"
-  refuses "verify-app: a Mac app for one processor" (← macApp dir (archs := ["arm64"])) "both kinds of Mac"
-  refuses "verify-app: a Mac app whose plug-in is for one processor" (← macApp dir (plugInArchs := ["arm64"])) "both kinds of Mac"
+  refuses "verify-app: a Mac app with an Intel half" (← macApp dir (archs := ["arm64", "x86_64"])) "Apple silicon alone"
+  refuses "verify-app: a Mac app for Intel" (← macApp dir (archs := ["x86_64"])) "Apple silicon alone"
+  refuses "verify-app: a Mac app whose plug-in has an Intel half" (← macApp dir (plugInArchs := ["arm64", "x86_64"])) "Apple silicon alone"
   refuses "verify-app: a Mac app without a category" (← macApp dir (category := false)) "LSApplicationCategoryType"
 
 /-- `lean-bincheck` integration in `leannative-release verify-app` / `verify-ipa` and universal-binary thinning. -/
@@ -394,7 +395,7 @@ def bincheckChecks (dir : System.FilePath) : IO Unit := do
     (out.exitCode == 0 && (← System.FilePath.mk stamp |>.pathExists))
     (trim (out.stdout ++ out.stderr))
   -- 9. Universal Mac Catalyst binary is thinned per architecture before invoking lean-bincheck.
-  let mac ← macApp dir
+  let mac ← macApp dir (archs := ["arm64", "x86_64"])
   let macManifest := mac / "Contents" / "Resources" / "Probe.secret.json"
   IO.FS.createDirAll (mac / "Contents" / "Resources")
   IO.FS.writeFile macManifest secretJson
