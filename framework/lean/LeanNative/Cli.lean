@@ -22,7 +22,7 @@ inductive Command where
   | request (r : Request)
 
 def parseCommand (line : String) : Except String Command := do
-  let j ← Json.parse line
+  let j ← Json.parseProtocol line
   match j.getObjVal? "reset" with
   | .ok (Json.bool true) => pure .reset
   | _ => .request <$> Request.ofJson? j

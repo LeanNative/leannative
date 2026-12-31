@@ -76,7 +76,9 @@ public def doctor : List Case := [
     let noBinary := { goodMac with silicon := none }
     expects "by default" {} pendingLock noBinary (pins .warn ++ [("lean-silicon", .skip)]) 0
     expects "--require-pinned" { requirePinned := true } pendingLock noBinary (pins .fail ++ [("lean-silicon", .skip)]) 1
-    expects "--require-pinned, pinned" { requirePinned := true } pinnedLock goodMac [] 0,
+    expects "--require-pinned, pinned" { requirePinned := true } pinnedLock goodMac [] 0
+    let noIntel := { pinnedLock with darwin.sha256 := .unavailable }
+    expects "--require-pinned, unavailable darwin" { requirePinned := true } noIntel goodMac [("pin.compiler.darwin", .skip)] 0,
 
   test "doctor.headless" do
     let skipped := [("lean-silicon", Level.skip), ("apple", .skip)]

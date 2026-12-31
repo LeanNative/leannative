@@ -161,6 +161,10 @@ structure Paths where
   leanInclude : String
   /-- whether the app links LeanCov's runtime (adds `-lleancpp` for Lean's `DoSyntax` specializations) -/
   leancov : Bool := false
+  /-- whether Lean 4.38+ `libcadical.a` is present in `build/lib` (adds `-lcadical`) -/
+  cadical : Bool := false
+  /-- whether Lean 4.38+ `libcrypto.a` is present in `build/lib` (adds `-lcrypto`) -/
+  crypto : Bool := false
 
 /-- Objects merged key by key; anything else, the second wins. -/
 partial def deepMerge (a b : Json) : Json :=
@@ -277,8 +281,13 @@ def Manifest.appSettings (m : Manifest) (p : Paths) : Json :=
   let entitlements := if m.entitlementsPlist == Json.mkObj [] then []
     else [("CODE_SIGN_ENTITLEMENTS", Json.str s!"{p.build}/{m.name}.entitlements")]
   let ldflags :=
-    if p.leancov then ["-lLean", "-lStd", "-lInit", "-lleancpp", "-lleanrt", "-luv", "-lgmp", "-lc++"]
-    else ["-lLean", "-lStd", "-lInit", "-lleanrt", "-luv", "-lgmp", "-lc++"]
+    ["-lLean", "-lStd", "-lInit"] ++
+    (if p.leancov then ["-lleancpp"] else []) ++
+    ["-lleanrt"] ++
+    (if p.cadical then ["-lcadical"] else []) ++
+    ["-luv", "-lgmp"] ++
+    (if p.crypto then ["-lcrypto"] else []) ++
+    ["-lc++"]
   deepMerge (Json.mkObj <|
     [("PRODUCT_BUNDLE_IDENTIFIER", Json.str m.bundleId), ("PRODUCT_NAME", Json.str m.name),
      ("GENERATE_INFOPLIST_FILE", yes false),
@@ -604,7 +613,16 @@ def Manifest.main (m : Manifest) (args : List String) : IO UInt32 := do
   let hasLeancov := match cSources? with
     | some cs => cs.any (·.1 == "leancov_rt.c")
     | none => false
-  match m.generate { native, leanInclude, build := (get "build").getD "build", leancov := hasLeancov } with
+  let outDir := (System.FilePath.mk out).parent.getD "."
+  let buildDir := (get "build").getD "build"
+  let hasLib (libName : String) : IO Bool := do
+    if ← (outDir / "lib" / libName).pathExists then return true
+    return ← (System.FilePath.mk buildDir / "lib" / libName).pathExists
+  let hasCadical ← hasLib "libcadical.a"
+  let hasCrypto ← hasLib "libcrypto.a"
+  match m.generate {
+      native, leanInclude, build := buildDir,
+      leancov := hasLeancov, cadical := hasCadical, crypto := hasCrypto } with
   | .error ps =>
     for p in ps do IO.eprintln s!"{m.name} manifest: {p}"
     return 1

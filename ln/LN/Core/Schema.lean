@@ -202,6 +202,19 @@ instance slotsCodec (k : σ.Kind) : Codec (σ.Slot k → Bool) where
         rw [(Data.freeze k _).2, map_pick (σ.slots_nodup k) hl]; exact h4
       · cases h
     · cases h
+  fnv f h := (σ.slots k).foldl (fun acc s => Codec.bool.fnv (f s) acc) h
+  fnv_law f b h := by
+    have hfold : ∀ (ss : List (σ.Slot k)) (acc : ByteArray),
+        fnvBytes (Codec.putAll Codec.bool.put (ss.map f) acc) h =
+          ss.foldl (fun v s => Codec.bool.fnv (f s) v) (fnvBytes acc h) := by
+      intro ss
+      induction ss with
+      | nil => intro acc; rfl
+      | cons s ss ih =>
+        intro acc
+        simp only [List.map_cons, Codec.putAll, List.foldl_cons] at ih ⊢
+        rw [ih (Codec.bool.put (f s) acc), Codec.bool.fnv_law]
+    exact hfold (σ.slots k) b
 
 instance slotsEq (k : σ.Kind) : DecidableEq (σ.Slot k → Bool) := fun f g =>
   decidable_of_iff ((σ.slots k).all fun s => f s == g s)

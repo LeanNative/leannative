@@ -48,32 +48,6 @@ def startedAtLogin (_self _sel : UInt64) : BaseIO UInt64 := do
   let code := (← sendSig0 param NSAppleEventDescriptor.sel_enumCodeValue) &&& 0xFFFFFFFF
   pure (if code == Constants.keyAELaunchedAsLogInItem then 1 else 0)
 
-private partial def addMenuRowsLoop (selfV menu rows selChoose emptyS i cnt : UInt64) : BaseIO Unit := do
-  if i < cnt then
-    let row ← sendSig1 rows NSArray.sel_objectAtIndex_ i
-    let rowId ← dictGet row "id"
-    let idLen ← sendSig0 rowId NSString.sel_length
-    if idLen == 0 then
-      let sep ← sendSig0 (← objcClass "NSMenuItem") NSMenuItem.cls_separatorItem
-      sendSig1V menu NSMenu.sel_addItem_ sep
-    else
-      let rTitleRaw ← dictGet row "title"
-      let rTitle := if rTitleRaw != 0 then rTitleRaw else emptyS
-      let miAlloc ← msgSend0 (← objcClass "NSMenuItem") "alloc"
-      let mi ← sendSig3 miAlloc NSMenuItem.sel_initWithTitle_action_keyEquivalent_ rTitle selChoose emptyS
-      sendSig1V mi NSMenuItem.sel_setTarget_ selfV
-      sendSig1V mi NSMenuItem.sel_setRepresentedObject_ rowId
-      let enObj ← dictGet row "enabled"
-      let en := (← sendSig0 enObj NSNumber.sel_boolValue) &&& 0xFF
-      sendSig1V mi NSMenuItem.sel_setEnabled_ en
-      let chkObj ← dictGet row "checked"
-      let chk := (← sendSig0 chkObj NSNumber.sel_boolValue) &&& 0xFF
-      let stV := if chk != 0 then Constants.NSControlStateValueOn else Constants.NSControlStateValueOff
-      sendSig1V mi NSMenuItem.sel_setState_ stV
-      sendSig1V menu NSMenu.sel_addItem_ mi
-      arcRelease mi
-    addMenuRowsLoop selfV menu rows selChoose emptyS (i + 1) cnt
-
 /-- `-(void)show:(NSDictionary *)menu chosen:(void (^)(NSString *))chosen` -/
 @[export ls_lnmb_show_chosen]
 def showChosen (selfV _sel menu chosen : UInt64) : BaseIO Unit := do
@@ -108,7 +82,31 @@ def showChosen (selfV _sel menu chosen : UInt64) : BaseIO Unit := do
     let cnt ← sendSig0 rows NSArray.sel_count
     let selChoose ← objcSel "choose:"
     let emptyS ← nsStr ""
-    addMenuRowsLoop selfV m rows selChoose emptyS 0 cnt
+    let mut i : UInt64 := 0
+    while i < cnt do
+      let row ← sendSig1 rows NSArray.sel_objectAtIndex_ i
+      let rowId ← dictGet row "id"
+      let idLen ← sendSig0 rowId NSString.sel_length
+      if idLen == 0 then
+        let sep ← sendSig0 (← objcClass "NSMenuItem") NSMenuItem.cls_separatorItem
+        sendSig1V m NSMenu.sel_addItem_ sep
+      else
+        let rTitleRaw ← dictGet row "title"
+        let rTitle := if rTitleRaw != 0 then rTitleRaw else emptyS
+        let miAlloc ← msgSend0 (← objcClass "NSMenuItem") "alloc"
+        let mi ← sendSig3 miAlloc NSMenuItem.sel_initWithTitle_action_keyEquivalent_ rTitle selChoose emptyS
+        sendSig1V mi NSMenuItem.sel_setTarget_ selfV
+        sendSig1V mi NSMenuItem.sel_setRepresentedObject_ rowId
+        let enObj ← dictGet row "enabled"
+        let en := (← sendSig0 enObj NSNumber.sel_boolValue) &&& 0xFF
+        sendSig1V mi NSMenuItem.sel_setEnabled_ en
+        let chkObj ← dictGet row "checked"
+        let chk := (← sendSig0 chkObj NSNumber.sel_boolValue) &&& 0xFF
+        let stV := if chk != 0 then Constants.NSControlStateValueOn else Constants.NSControlStateValueOff
+        sendSig1V mi NSMenuItem.sel_setState_ stV
+        sendSig1V m NSMenu.sel_addItem_ mi
+        arcRelease mi
+      i := i + 1
   sendSig1V item NSStatusItem.sel_setMenu_ m
   arcRelease m
 
@@ -120,8 +118,15 @@ def choose (selfV _sel mi : UInt64) : BaseIO Unit := do
     let rep ← sendSig0 mi NSMenuItem.sel_representedObject
     invokeBlock1V blk rep
 
-private partial def pressLoop (menu arr name i cnt : UInt64) : BaseIO UInt64 := do
-  if i < cnt then
+/-- `-(BOOL)press:(NSString *)name` -/
+@[export ls_lnmb_press]
+def press (selfV _sel name : UInt64) : BaseIO UInt64 := do
+  let item ← assocGet selfV "ls_key_mb_item"
+  let menu ← sendSig0 item NSStatusItem.sel_menu
+  let arr ← sendSig0 menu NSMenu.sel_itemArray
+  let cnt ← sendSig0 arr NSArray.sel_count
+  let mut i : UInt64 := 0
+  while i < cnt do
     let mi ← sendSig1 arr NSArray.sel_objectAtIndex_ i
     let rep ← sendSig0 mi NSMenuItem.sel_representedObject
     let eq := (← msgSend1 rep "isEqual:" name) &&& 0xFF
@@ -130,18 +135,8 @@ private partial def pressLoop (menu arr name i cnt : UInt64) : BaseIO UInt64 := 
       let idx ← sendSig1 menu NSMenu.sel_indexOfItem_ mi
       sendSig1V menu NSMenu.sel_performActionForItemAtIndex_ idx
       return 1
-    pressLoop menu arr name (i + 1) cnt
-  else
-    return 0
-
-/-- `-(BOOL)press:(NSString *)name` -/
-@[export ls_lnmb_press]
-def press (selfV _sel name : UInt64) : BaseIO UInt64 := do
-  let item ← assocGet selfV "ls_key_mb_item"
-  let menu ← sendSig0 item NSStatusItem.sel_menu
-  let arr ← sendSig0 menu NSMenu.sel_itemArray
-  let cnt ← sendSig0 arr NSArray.sel_count
-  pressLoop menu arr name 0 cnt
+    i := i + 1
+  return 0
 
 /-- `-(void)dock:(BOOL)shown` -/
 @[export ls_lnmb_dock]
@@ -169,18 +164,6 @@ def quit (_self _sel : UInt64) : BaseIO Unit := do
   objc_msgSendSelObjF64ObjV app (← objcSel NSObject.sel_performSelector_withObject_afterDelay_inModes_.selector)
     selTerm 0 zeroF modes
 
-private partial def actionsLoop (arr i cnt : UInt64) : BaseIO UInt64 := do
-  if i < cnt then
-    let top ← sendSig1 arr NSArray.sel_objectAtIndex_ i
-    let sub ← sendSig0 top NSMenuItem.sel_submenu
-    let title ← sendSig0 sub NSMenu.sel_title
-    if ← nsStrEq title "Actions" then
-      sendSig0V sub NSMenu.sel_update
-      return sub
-    actionsLoop arr (i + 1) cnt
-  else
-    return 0
-
 /-- `-(NSMenu *)actions` -/
 @[export ls_lnmb_actions]
 def actions (_self _sel : UInt64) : BaseIO UInt64 := do
@@ -188,7 +171,16 @@ def actions (_self _sel : UInt64) : BaseIO UInt64 := do
   let mainM ← sendSig0 app NSApplication.sel_mainMenu
   let arr ← sendSig0 mainM NSMenu.sel_itemArray
   let cnt ← sendSig0 arr NSArray.sel_count
-  actionsLoop arr 0 cnt
+  let mut i : UInt64 := 0
+  while i < cnt do
+    let top ← sendSig1 arr NSArray.sel_objectAtIndex_ i
+    let sub ← sendSig0 top NSMenuItem.sel_submenu
+    let title ← sendSig0 sub NSMenu.sel_title
+    if ← nsStrEq title "Actions" then
+      sendSig0V sub NSMenu.sel_update
+      return sub
+    i := i + 1
+  return 0
 
 /-- `-(BOOL)chooseAction:(NSString *)title` -/
 @[export ls_lnmb_chooseAction]
@@ -222,8 +214,18 @@ def nameOf (_self _sel key : UInt64) : BaseIO UInt64 := do
   if ch == 0x1B then return (← nsStr "escape")
   return key
 
-private partial def stateMenuLoop (items menuArr chkPrefix i cnt : UInt64) : BaseIO Unit := do
-  if i < cnt then
+/-- `-(NSDictionary *)state` -/
+@[export ls_lnmb_state]
+def state (selfV _sel : UInt64) : BaseIO UInt64 := do
+  let menuArr ← nsMutArr
+  let keysArr ← nsMutArr
+  let item ← assocGet selfV "ls_key_mb_item"
+  let menu ← sendSig0 item NSStatusItem.sel_menu
+  let items ← sendSig0 menu NSMenu.sel_itemArray
+  let cnt ← sendSig0 items NSArray.sel_count
+  let chkPrefix ← nsStr "✓ "
+  let mut i : UInt64 := 0
+  while i < cnt do
     let mi ← sendSig1 items NSArray.sel_objectAtIndex_ i
     let isSep := (← sendSig0 mi NSMenuItem.sel_isSeparatorItem) &&& 0xFF
     if isSep == 0 then
@@ -235,11 +237,13 @@ private partial def stateMenuLoop (items menuArr chkPrefix i cnt : UInt64) : Bas
         else
           pure title
       sendSig1V menuArr NSMutableArray.sel_addObject_ entry
-    stateMenuLoop items menuArr chkPrefix (i + 1) cnt
-
-private partial def stateKeysLoop (selfV actItems keysArr i cnt : UInt64) : BaseIO Unit := do
-  if i < cnt then
-    let mi ← sendSig1 actItems NSArray.sel_objectAtIndex_ i
+    i := i + 1
+  let actMenu ← msgSend0 selfV "actions"
+  let actItems ← sendSig0 actMenu NSMenu.sel_itemArray
+  let actCnt ← sendSig0 actItems NSArray.sel_count
+  let mut k : UInt64 := 0
+  while k < actCnt do
+    let mi ← sendSig1 actItems NSArray.sel_objectAtIndex_ k
     let buf ← nsMutStr
     let en := (← sendSig0 mi NSMenuItem.sel_isEnabled) &&& 0xFF
     if en == 0 then
@@ -262,23 +266,7 @@ private partial def stateKeysLoop (selfV actItems keysArr i cnt : UInt64) : Base
     if mt != 0 then
       sendSig1V buf NSMutableString.sel_appendString_ mt
     sendSig1V keysArr NSMutableArray.sel_addObject_ buf
-    stateKeysLoop selfV actItems keysArr (i + 1) cnt
-
-/-- `-(NSDictionary *)state` -/
-@[export ls_lnmb_state]
-def state (selfV _sel : UInt64) : BaseIO UInt64 := do
-  let menuArr ← nsMutArr
-  let keysArr ← nsMutArr
-  let item ← assocGet selfV "ls_key_mb_item"
-  let menu ← sendSig0 item NSStatusItem.sel_menu
-  let items ← sendSig0 menu NSMenu.sel_itemArray
-  let cnt ← sendSig0 items NSArray.sel_count
-  let chkPrefix ← nsStr "✓ "
-  stateMenuLoop items menuArr chkPrefix 0 cnt
-  let actMenu ← msgSend0 selfV "actions"
-  let actItems ← sendSig0 actMenu NSMenu.sel_itemArray
-  let actCnt ← sendSig0 actItems NSArray.sel_count
-  stateKeysLoop selfV actItems keysArr 0 actCnt
+    k := k + 1
   let btn ← sendSig0 item NSStatusItem.sel_button
   let vis := (← sendSig0 item NSStatusItem.sel_isVisible) &&& 0xFF
   let img ← sendSig0 btn NSButton.sel_image

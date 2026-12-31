@@ -44,36 +44,32 @@ private def eln (o k : UInt64) : BaseIO UInt64 := do
   else
     nsNumInt 0
 
-private partial def elssLoop (arr out strCls i cnt : UInt64) : BaseIO Unit := do
-  if i < cnt then
-    let x ← sendSig1 arr NSArray.sel_objectAtIndex_ i
-    let isS := (← msgSend1 x "isKindOfClass:" strCls) &&& 0xFF
-    let elem ← if isS != 0 then pure x else nsStr ""
-    sendSig1V out NSMutableArray.sel_addObject_ elem
-    elssLoop arr out strCls (i + 1) cnt
-
 private def elss (o k : UInt64) : BaseIO UInt64 := do
   let out ← nsMutArr
   let arr ← sendSig1 o NSDictionary.sel_objectForKey_ k
   if ← isKindOf arr "NSArray" then
     let cnt ← sendSig0 arr NSArray.sel_count
     let strCls ← objcClass "NSString"
-    elssLoop arr out strCls 0 cnt
+    let mut i : UInt64 := 0
+    while i < cnt do
+      let x ← sendSig1 arr NSArray.sel_objectAtIndex_ i
+      let isS := (← msgSend1 x "isKindOfClass:" strCls) &&& 0xFF
+      let elem ← if isS != 0 then pure x else nsStr ""
+      sendSig1V out NSMutableArray.sel_addObject_ elem
+      i := i + 1
   pure out
-
-private partial def elkLoop (arr out i cnt : UInt64) : BaseIO Unit := do
-  if i < cnt then
-    let x ← sendSig1 arr NSArray.sel_objectAtIndex_ i
-    let dec ← callLNDecode x
-    sendSig1V out NSMutableArray.sel_addObject_ dec
-    elkLoop arr out (i + 1) cnt
 
 private def elk (o : UInt64) : BaseIO UInt64 := do
   let out ← nsMutArr
   let arr ← dictGet o "c"
   if ← isKindOf arr "NSArray" then
     let cnt ← sendSig0 arr NSArray.sel_count
-    elkLoop arr out 0 cnt
+    let mut i : UInt64 := 0
+    while i < cnt do
+      let x ← sendSig1 arr NSArray.sel_objectAtIndex_ i
+      let dec ← callLNDecode x
+      sendSig1V out NSMutableArray.sel_addObject_ dec
+      i := i + 1
   pure out
 
 @[always_inline] private def setStr (o m : UInt64) (key : @& String) : BaseIO Unit := do

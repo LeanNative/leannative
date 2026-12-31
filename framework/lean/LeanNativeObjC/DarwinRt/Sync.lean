@@ -52,14 +52,13 @@ def condvarFin (c : UInt64) : BaseIO Unit := do
     let _ ← c_pthread_cond_destroy c
     c_free c
 
-private partial def initRefLocksLoop (base idx : UInt64) : BaseIO Unit := do
-  if idx < 64 then
-    let _ ← c_pthread_mutex_init (base + idx * 64) 0
-    initRefLocksLoop base (idx + 1)
-
 @[export darwin_rt_sync_init_once]
 def syncInitOnce : BaseIO Unit := do
-  initRefLocksLoop (← symAddr "g_darwin_ref_locks") 0
+  let base ← symAddr "g_darwin_ref_locks"
+  let mut idx : UInt64 := 0
+  while idx < 64 do
+    let _ ← c_pthread_mutex_init (base + idx * 64) 0
+    idx := idx + 1
   let mCls ← rt_register_external_class (← symAddr "darwin_rt_mutex_fin") 0
   storeU64 (← symAddr "g_darwin_mutex_ext_cls") 0 mCls
   let cCls ← rt_register_external_class (← symAddr "darwin_rt_condvar_fin") 0
@@ -125,35 +124,38 @@ def stRefTake (r : UInt64) : BaseIO UInt64 := do
 
 /-! ## 2b. MT-Safe `lean_thunk_get_core` (Lock Released During Evaluation — Deadlock-Free) -/
 
-private partial def thunkWaitLoop (t lk : UInt64) : BaseIO UInt64 := do
-  let _ ← c_pthread_mutex_lock lk
-  let v ← loadU64 t 8
-  if v != 0 then
-    let _ ← c_pthread_mutex_unlock lk
-    return v
-  let c ← loadU64 t 16
-  if c != 0 then
-    storeU64 t 16 0
-    let _ ← c_pthread_mutex_unlock lk
-    let res ← rt_apply_1 c leanBox0
-    let rc ← loadU32 t 0
-    if rc == 0 then
-      rt_mark_persistent res
-    else if rc >= 0x80000000 then
-      rt_mark_mt res
-    let _ ← c_pthread_mutex_lock lk
-    storeU64 t 8 res
-    let _ ← c_pthread_mutex_unlock lk
-    return res
-  else
-    let _ ← c_pthread_mutex_unlock lk
-    let _ ← c_sched_yield
-    thunkWaitLoop t lk
-
 @[export lean_thunk_get_core]
 def thunkGetCore (t : UInt64) : BaseIO UInt64 := do
   let lk ← refLockPtr t
-  thunkWaitLoop t lk
+  let mut done := false
+  let mut out : UInt64 := 0
+  while !done do
+    let _ ← c_pthread_mutex_lock lk
+    let v ← loadU64 t 8
+    if v != 0 then
+      let _ ← c_pthread_mutex_unlock lk
+      out := v
+      done := true
+    else
+      let c ← loadU64 t 16
+      if c != 0 then
+        storeU64 t 16 0
+        let _ ← c_pthread_mutex_unlock lk
+        let res ← rt_apply_1 c leanBox0
+        let rc ← loadU32 t 0
+        if rc == 0 then
+          rt_mark_persistent res
+        else if rc >= 0x80000000 then
+          rt_mark_mt res
+        let _ ← c_pthread_mutex_lock lk
+        storeU64 t 8 res
+        let _ ← c_pthread_mutex_unlock lk
+        out := res
+        done := true
+      else
+        let _ ← c_pthread_mutex_unlock lk
+        let _ ← c_sched_yield
+  pure out
 
 /-! ## 3. `Std.BaseMutex` & `Std.Condvar` -/
 
@@ -271,25 +273,22 @@ private def allocTaskObj (closure depTask : UInt64) (kind : UInt32) : BaseIO UIn
   storeU64 t 16 imp
   pure t
 
-private partial def wakeWaitersLoop (node : UInt64) : BaseIO Unit := do
-  if node != 0 then
-    let next ← loadU64 node 0
-    let st ← loadU64 node 8
-    let tk ← loadU64 node 16
-    let _ ← c_pthread_mutex_lock st
-    let ready ← loadU32 st 112
-    if ready == 0 then
-      storeU32 st 112 1
-      storeU64 st 120 tk
-      let _ ← c_pthread_cond_broadcast (st + 64)
-    let _ ← c_pthread_mutex_unlock st
-    wakeWaitersLoop next
-
 private def wakeWaitersLocked (imp : UInt64) : BaseIO Unit := do
-  let head ← loadU64 imp offWaiters
-  if head != 0 then
+  let mut node ← loadU64 imp offWaiters
+  if node != 0 then
     storeU64 imp offWaiters 0
-    wakeWaitersLoop head
+    while node != 0 do
+      let next ← loadU64 node 0
+      let st ← loadU64 node 8
+      let tk ← loadU64 node 16
+      let _ ← c_pthread_mutex_lock st
+      let ready ← loadU32 st 112
+      if ready == 0 then
+        storeU32 st 112 1
+        storeU64 st 120 tk
+        let _ ← c_pthread_cond_broadcast (st + 64)
+      let _ ← c_pthread_mutex_unlock st
+      node := next
 
 private def finishTaskLocked (t imp val : UInt64) : BaseIO Unit := do
   storeU64 t 8 val
@@ -301,42 +300,40 @@ private def finishTaskLocked (t imp val : UInt64) : BaseIO Unit := do
   let _ ← c_pthread_cond_broadcast (imp + offCv)
   wakeWaitersLocked imp
 
-private partial def waitTaskLoop (imp : UInt64) : BaseIO Unit := do
-  let done ← loadU32 imp offDone
-  if done == 0 then
-    let _ ← c_pthread_cond_wait (imp + offCv) imp
-    waitTaskLoop imp
-
 @[export lean_task_get]
 def taskGet (t : UInt64) : BaseIO UInt64 := do
   let imp ← loadU64 t 16
   if imp == 0 then
     return ← loadU64 t 8
   let _ ← c_pthread_mutex_lock imp
-  waitTaskLoop imp
+  while (← loadU32 imp offDone) == 0 do
+    let _ ← c_pthread_cond_wait (imp + offCv) imp
   let v ← loadU64 t 8
   let _ ← c_pthread_mutex_unlock imp
   pure v
 
-private partial def cancelTaskLoop (t : UInt64) (owned : Bool) : BaseIO Unit := do
-  if t == 0 || isScalar t then return
-  let imp ← loadU64 t 16
-  if imp == 0 then
-    if owned then leanDec t
-    return
-  let _ ← c_pthread_mutex_lock imp
-  let prev ← atomicXchg32 (imp + offCanceled) 1
-  let inner ←
-    if prev == 0 then do
-      let x ← loadU64 imp offBindInner
-      if x != 0 then leanInc x
-      pure x
+private def cancelTaskChain (t0 : UInt64) : BaseIO Unit := do
+  let mut t := t0
+  let mut owned := false
+  while t != 0 && !isScalar t do
+    let imp ← loadU64 t 16
+    if imp == 0 then
+      if owned then leanDec t
+      t := 0
     else
-      pure 0
-  let _ ← c_pthread_mutex_unlock imp
-  if owned then leanDec t
-  if inner != 0 then
-    cancelTaskLoop inner true
+      let _ ← c_pthread_mutex_lock imp
+      let prev ← atomicXchg32 (imp + offCanceled) 1
+      let inner ←
+        if prev == 0 then do
+          let x ← loadU64 imp offBindInner
+          if x != 0 then leanInc x
+          pure x
+        else
+          pure 0
+      let _ ← c_pthread_mutex_unlock imp
+      if owned then leanDec t
+      t := inner
+      owned := true
 
 @[export lean_io_check_canceled_core]
 def ioCheckCanceledCore : BaseIO UInt8 := do
@@ -355,11 +352,11 @@ def ioCheckCanceled : BaseIO UInt8 :=
 
 @[export lean_io_cancel_core]
 def ioCancelCore (t : UInt64) : BaseIO Unit :=
-  cancelTaskLoop t false
+  cancelTaskChain t
 
 @[export lean_io_cancel]
 def ioCancel (t : UInt64) : BaseIO Unit :=
-  cancelTaskLoop t false
+  cancelTaskChain t
 
 @[export lean_io_get_task_state_core]
 def ioGetTaskStateCore (t : UInt64) : BaseIO UInt8 := do
@@ -418,7 +415,7 @@ def taskWorker (t : UInt64) : BaseIO Unit := do
     let canceled ← atomicFetchAdd32 (imp + offCanceled) 0
     let _ ← c_pthread_mutex_unlock imp
     if canceled != 0 then
-      cancelTaskLoop inner false
+      cancelTaskChain inner
     let r ← taskGet inner
     leanInc r
     res := r
@@ -557,68 +554,14 @@ def ioWait (t : UInt64) : BaseIO UInt64 := do
   leanDec t
   pure v
 
-private partial def waitAnyCount (xs acc : UInt64) : BaseIO UInt64 := do
-  if isScalar xs then pure acc
-  else waitAnyCount (← loadU64 xs 16) (acc + 1)
-
-private partial def waitAnyRegister (xs st nodesArr slot : UInt64) : BaseIO Unit := do
-  if !isScalar xs then
-    let tk ← loadU64 xs 8
-    let imp ← loadU64 tk 16
-    if imp == 0 then
-      storeU64 slot 8 tk
-    else
-      let _ ← c_pthread_mutex_lock imp
-      let done ← loadU32 imp offDone
-      if done != 0 then
-        let _ ← c_pthread_mutex_unlock imp
-        storeU64 slot 8 tk
-      else
-        let node ← c_malloc waitNodeSize
-        if node == 0 then
-          let _ ← c_pthread_mutex_unlock imp
-          rt_oom
-        let prevHead ← loadU64 imp offWaiters
-        storeU64 node 0 prevHead
-        storeU64 node 8 st
-        storeU64 node 16 tk
-        storeU64 imp offWaiters node
-        let idx ← loadU64 slot 0
-        storeU64 nodesArr (idx * 8) node
-        storeU64 slot 0 (idx + 1)
-        let _ ← c_pthread_mutex_unlock imp
-        waitAnyRegister (← loadU64 xs 16) st nodesArr slot
-
-private partial def waitAnyCondLoop (st : UInt64) : BaseIO Unit := do
-  let ready ← loadU32 st 112
-  if ready == 0 then
-    let _ ← c_pthread_cond_wait (st + 64) st
-    waitAnyCondLoop st
-
-private partial def unlinkWaitNodeLoop (prevPtr cur target : UInt64) : BaseIO Unit := do
-  if cur != 0 then
-    let next ← loadU64 cur 0
-    if cur == target then
-      storeU64 prevPtr 0 next
-    else
-      unlinkWaitNodeLoop cur next target
-
-private partial def waitAnyCleanup (nodesArr idx regCount : UInt64) : BaseIO Unit := do
-  if idx < regCount then
-    let node ← loadU64 nodesArr (idx * 8)
-    let tk ← loadU64 node 16
-    let imp ← loadU64 tk 16
-    let _ ← c_pthread_mutex_lock imp
-    let head ← loadU64 imp offWaiters
-    unlinkWaitNodeLoop (imp + offWaiters) head node
-    let _ ← c_pthread_mutex_unlock imp
-    c_free node
-    waitAnyCleanup nodesArr (idx + 1) regCount
-
 @[export lean_io_wait_any_core]
 def ioWaitAnyCore (tasks : UInt64) : BaseIO UInt64 := do
   if isScalar tasks then return 0
-  let n ← waitAnyCount tasks 0
+  let mut n : UInt64 := 0
+  let mut cur := tasks
+  while !isScalar cur do
+    n := n + 1
+    cur ← loadU64 cur 16
   if n == 0 then return 0
   if n == 1 then
     let head ← loadU64 tasks 8
@@ -630,22 +573,63 @@ def ioWaitAnyCore (tasks : UInt64) : BaseIO UInt64 := do
   let _ ← c_pthread_cond_init (st + 64) 0
   let nodesArr ← c_malloc (n * 8)
   if nodesArr == 0 then rt_oom
-  let slot ← alloca 16
-  storeU64 slot 0 0 -- regCount
-  storeU64 slot 8 0 -- immWinner
-  waitAnyRegister tasks st nodesArr slot
-  let regCount ← loadU64 slot 0
-  let immWinner ← loadU64 slot 8
+  let mut regCount : UInt64 := 0
+  let mut immWinner : UInt64 := 0
+  cur := tasks
+  while !isScalar cur && immWinner == 0 do
+    let tk ← loadU64 cur 8
+    let imp ← loadU64 tk 16
+    if imp == 0 then
+      immWinner := tk
+    else
+      let _ ← c_pthread_mutex_lock imp
+      let done ← loadU32 imp offDone
+      if done != 0 then
+        let _ ← c_pthread_mutex_unlock imp
+        immWinner := tk
+      else
+        let node ← c_malloc waitNodeSize
+        if node == 0 then
+          let _ ← c_pthread_mutex_unlock imp
+          rt_oom
+        let prevHead ← loadU64 imp offWaiters
+        storeU64 node 0 prevHead
+        storeU64 node 8 st
+        storeU64 node 16 tk
+        storeU64 imp offWaiters node
+        storeU64 nodesArr (regCount * 8) node
+        regCount := regCount + 1
+        let _ ← c_pthread_mutex_unlock imp
+        cur ← loadU64 cur 16
   let winner ←
     if immWinner != 0 then
       pure immWinner
     else do
       let _ ← c_pthread_mutex_lock st
-      waitAnyCondLoop st
+      while (← loadU32 st 112) == 0 do
+        let _ ← c_pthread_cond_wait (st + 64) st
       let w ← loadU64 st 120
       let _ ← c_pthread_mutex_unlock st
       pure w
-  waitAnyCleanup nodesArr 0 regCount
+  let mut idx : UInt64 := 0
+  while idx < regCount do
+    let node ← loadU64 nodesArr (idx * 8)
+    let tk ← loadU64 node 16
+    let imp ← loadU64 tk 16
+    let _ ← c_pthread_mutex_lock imp
+    let mut prevPtr := imp + offWaiters
+    let mut wcur ← loadU64 imp offWaiters
+    while wcur != 0 do
+      let wnext ← loadU64 wcur 0
+      if wcur == node then
+        storeU64 prevPtr 0 wnext
+        wcur := 0
+      else
+        prevPtr := wcur
+        wcur := wnext
+    let _ ← c_pthread_mutex_unlock imp
+    c_free node
+    idx := idx + 1
   let _ ← c_pthread_cond_destroy (st + 64)
   let _ ← c_pthread_mutex_destroy st
   c_free st

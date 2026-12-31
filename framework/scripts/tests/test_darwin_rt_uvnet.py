@@ -19,6 +19,11 @@ FW_LEAN = Path(__file__).resolve().parents[2] / "lean"
 DARWIN_DIR = FW_LEAN / "LeanNativeObjC" / "DarwinRt"
 
 MT_OVERRIDES = [
+    "lean_dec_ref_cold",
+    "lean_initialize_runtime_module",
+    "lean_internal_panic_out_of_memory",
+    "lean_internal_panic_overflow",
+    "lean_internal_panic_unreachable",
     "lean_mark_persistent",
     "lean_st_ref_get",
     "lean_st_ref_put",
@@ -30,13 +35,28 @@ MT_OVERRIDES = [
 DARWIN_RT_MODS = ["Core", "Sync", "PosixIO", "StringsAndBig", "Extras", "UvNet"]
 
 
+def _silicon_repo_toolchain(silicon: Path):
+    for parent in silicon.parents:
+        tc_file = parent / "lean-toolchain"
+        if tc_file.is_file():
+            return tc_file.read_text().strip()
+    return None
+
+
 def find_lean_silicon():
     ls = os.environ.get("LEAN_SILICON", "").strip()
     if ls and os.path.isfile(ls) and os.access(ls, os.X_OK):
         return Path(ls).resolve()
-    cand = Path.home() / ".gemini/antigravity/scratch/lean-silicon/.lake/build/bin/lean-silicon"
-    if cand.is_file() and os.access(cand, os.X_OK):
-        return cand
+    want_tc = (FW_LEAN / "lean-toolchain").read_text().strip() if (FW_LEAN / "lean-toolchain").is_file() else None
+    for rel in (
+        ".gemini/antigravity/scratch/sw8-lean-silicon/.lake/build/bin/lean-silicon",
+        ".gemini/antigravity/scratch/lean-silicon/.lake/build/bin/lean-silicon",
+    ):
+        cand = Path.home() / rel
+        if cand.is_file() and os.access(cand, os.X_OK):
+            cand_tc = _silicon_repo_toolchain(cand)
+            if want_tc is None or cand_tc == want_tc:
+                return cand
     return None
 
 
@@ -44,16 +64,15 @@ def find_matching_toolchain(silicon: Path):
     tc = os.environ.get("LEAN_SILICON_TOOLCHAIN", "").strip()
     if tc and Path(tc).is_dir():
         return Path(tc).resolve()
-    for parent in silicon.parents:
-        tc_file = parent / "lean-toolchain"
-        if tc_file.is_file():
-            raw = tc_file.read_text().strip()
-            names = [raw.replace("/", "--").replace(":", "---"), raw.split(":")[-1]]
-            for name in names:
-                cand = Path.home() / ".elan/toolchains" / name
-                if cand.is_dir():
-                    return cand
-            break
+    raw = _silicon_repo_toolchain(silicon)
+    if not raw and (FW_LEAN / "lean-toolchain").is_file():
+        raw = (FW_LEAN / "lean-toolchain").read_text().strip()
+    if raw:
+        names = [raw.replace("/", "--").replace(":", "---"), raw.split(":")[-1]]
+        for name in names:
+            cand = Path.home() / ".elan/toolchains" / name
+            if cand.is_dir():
+                return cand.resolve()
     return None
 
 
@@ -144,19 +163,7 @@ static void lean_dec(lean_obj_t o) {
 }
 
 /* Minimal Lean string/array/IO.Error runtime stubs so we link without libleanrt / Init.o */
-lean_obj_t lean_mk_string_unchecked(const char *s, size_t sz, size_t len) {
-    lean_obj_t o = lean_alloc_object(32 + sz + 1);
-    store_u32(o, 0, 1);
-    store_u16(o, 4, 0);
-    store_u8(o, 6, 0);
-    store_u8(o, 7, 249); /* tagString */
-    store_u64(o, 8, sz + 1);
-    store_u64(o, 16, sz + 1);
-    store_u64(o, 24, len);
-    if (sz > 0) memcpy((void *)(o + 32), s, sz);
-    store_u8(o, 32 + sz, 0);
-    return o;
-}
+extern lean_obj_t lean_mk_string_unchecked(const char *s, size_t sz, size_t len);
 
 lean_obj_t lean_mk_string(const char *s) {
     size_t sz = strlen(s);

@@ -69,7 +69,8 @@ public def runtime : List Case := [
          s!"{b / "ios-arm64" / "libExtra.a"} is not part of it"]
       let half ← make (fun | .arm64 => some arm | .x86_64 => none) (dir / "half") quiet
       checkEq "one architecture" (← Runtime.check (dir / "half") (.pinned half))
-        ["its manifest does not list the files of a bundle"],
+        ["its manifest does not list the files of a bundle"]
+      checkEq "one architecture (arm64-only pin)" (← Runtime.check (dir / "half") (.pinned half) (includeX86 := false)) [],
 
   -- a failure removes what it made and nothing else
   test "runtime.make-fails-cleanly" do

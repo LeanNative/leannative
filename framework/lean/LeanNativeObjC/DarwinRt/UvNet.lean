@@ -126,19 +126,16 @@ private def mkIpv4FromBytes (p4 : UInt64) : BaseIO UInt64 := do
   let b3 ← loadU8 p4 3
   rt_array_push a3 (boxNat b3.toUInt64)
 
-private partial def pushIpv6Loop (arr p16 idx : UInt64) : BaseIO UInt64 := do
-  if idx < 8 then
+private def mkIpv6FromBytes (p16 : UInt64) : BaseIO UInt64 := do
+  let mut arr ← rt_mk_array leanBox0 leanBox0
+  let mut idx : UInt64 := 0
+  while idx < 8 do
     let hi ← loadU8 p16 (idx * 2)
     let lo ← loadU8 p16 (idx * 2 + 1)
     let seg := (hi.toUInt64 <<< 8) ||| lo.toUInt64
-    let arr' ← rt_array_push arr (boxNat seg)
-    pushIpv6Loop arr' p16 (idx + 1)
-  else
-    pure arr
-
-private def mkIpv6FromBytes (p16 : UInt64) : BaseIO UInt64 := do
-  let a0 ← rt_mk_array leanBox0 leanBox0
-  pushIpv6Loop a0 p16 0
+    arr ← rt_array_push arr (boxNat seg)
+    idx := idx + 1
+  pure arr
 
 private def ipv4ObjToBytes (ipv4Obj dst4 : UInt64) : BaseIO Unit := do
   let b0 := unboxNat (← loadU64 ipv4Obj 24)
@@ -150,12 +147,13 @@ private def ipv4ObjToBytes (ipv4Obj dst4 : UInt64) : BaseIO Unit := do
   storeU8 dst4 2 b2.toUInt8
   storeU8 dst4 3 b3.toUInt8
 
-private partial def ipv6ObjToBytesLoop (ipv6Obj dst16 idx : UInt64) : BaseIO Unit := do
-  if idx < 8 then
+private def ipv6ObjToBytes (ipv6Obj dst16 : UInt64) : BaseIO Unit := do
+  let mut idx : UInt64 := 0
+  while idx < 8 do
     let seg := unboxNat (← loadU64 ipv6Obj (24 + idx * 8))
     storeU8 dst16 (idx * 2) ((seg >>> 8) &&& 0xFF).toUInt8
     storeU8 dst16 (idx * 2 + 1) (seg &&& 0xFF).toUInt8
-    ipv6ObjToBytesLoop ipv6Obj dst16 (idx + 1)
+    idx := idx + 1
 
 private def mkSocketAddressInner (ipObj : UInt64) (port : UInt16) : BaseIO UInt64 := do
   -- `lean_alloc_ctor(0, 1, 2)`: header (8B) + 1 obj field (8B) + uint16 port (2B)
@@ -188,7 +186,7 @@ private def sockAddrLeanToStorage (saObj ssPtr : UInt64) : BaseIO UInt32 := do
     storeU8 ssPtr 1 30 -- AF_INET6
     storeU8 ssPtr 2 pHi
     storeU8 ssPtr 3 pLo
-    ipv6ObjToBytesLoop ipObj (ssPtr + 8) 0
+    ipv6ObjToBytes ipObj (ssPtr + 8)
     pure 28
 
 private def sockaddrToLean (saPtr : UInt64) : BaseIO UInt64 := do
@@ -213,24 +211,25 @@ private def copyCstr (strObj : UInt64) : BaseIO UInt64 := do
   let _ ← c_memcpy p (strObj + 32) sz
   pure p
 
-private partial def isSafeAsciiLoop (ptr idx len : UInt64) : BaseIO Bool := do
-  if idx >= len then return true
-  let c ← loadU8 ptr idx
-  let ok :=
-    (c >= 97 && c <= 122) || -- a-z
-    (c >= 65 && c <= 90)  || -- A-Z
-    (c >= 48 && c <= 57)  || -- 0-9
-    c == 45 || c == 95 || c == 46 || -- - _ .
-    c == 58 || c == 47 || c == 43 || -- : / +
-    c == 126 || c == 64 || c == 61 || -- ~ @ =
-    c == 44 || c == 37                -- , %
-  if !ok then return false
-  isSafeAsciiLoop ptr (idx + 1) len
-
 private def isSafeAsciiStr (strObj : UInt64) : BaseIO Bool := do
   let sz ← loadU64 strObj 8
   if sz == 0 then return false
-  isSafeAsciiLoop (strObj + 32) 0 (sz - 1)
+  let ptr := strObj + 32
+  let len := sz - 1
+  let mut idx : UInt64 := 0
+  while idx < len do
+    let c ← loadU8 ptr idx
+    let ok :=
+      (c >= 97 && c <= 122) || -- a-z
+      (c >= 65 && c <= 90)  || -- A-Z
+      (c >= 48 && c <= 57)  || -- 0-9
+      c == 45 || c == 95 || c == 46 || -- - _ .
+      c == 58 || c == 47 || c == 43 || -- : / +
+      c == 126 || c == 64 || c == 61 || -- ~ @ =
+      c == 44 || c == 37                -- , %
+    if !ok then return false
+    idx := idx + 1
+  return true
 
 /-! ## 3. One-Time Subsystem Init & External Class Registration -/
 
@@ -288,7 +287,7 @@ def uvPtonV6 (strObj : UInt64) : BaseIO UInt64 := do
 @[export lean_uv_ntop_v6]
 def uvNtopV6 (ipv6Obj : UInt64) : BaseIO UInt64 := do
   let src ← alloca 16
-  ipv6ObjToBytesLoop ipv6Obj src 0
+  ipv6ObjToBytes ipv6Obj src
   let dst ← alloca 64
   memZero dst 64
   let r ← c_inet_ntop 30 src dst 64
@@ -296,26 +295,24 @@ def uvNtopV6 (ipv6Obj : UInt64) : BaseIO UInt64 := do
 
 /-! ## 5. Async DNS (`lean_uv_dns_get_info`) -/
 
-private partial def collectAddrInfoLoop (ai arr : UInt64) : BaseIO UInt64 := do
-  if ai == 0 then return arr
-  let sa ← loadU64 ai 32 -- ai_addr
-  let next ← loadU64 ai 40 -- ai_next
-  let arr' ←
-    if sa != 0 then do
+private def collectAddrInfo (res : UInt64) : BaseIO UInt64 := do
+  let mut arr ← rt_mk_array leanBox0 leanBox0
+  let mut ai := res
+  while ai != 0 do
+    let sa ← loadU64 ai 32 -- ai_addr
+    let next ← loadU64 ai 40 -- ai_next
+    if sa != 0 then
       let fam ← loadU8 sa 1
       if fam == 2 then
         let ip4 ← mkIpv4FromBytes (sa + 4)
         let ipAddr ← allocCtor1 0 ip4
-        rt_array_push arr ipAddr
+        arr ← rt_array_push arr ipAddr
       else if fam == 30 then
         let ip6 ← mkIpv6FromBytes (sa + 8)
         let ipAddr ← allocCtor1 1 ip6
-        rt_array_push arr ipAddr
-      else
-        pure arr
-    else
-      pure arr
-  collectAddrInfoLoop next arr'
+        arr ← rt_array_push arr ipAddr
+    ai := next
+  pure arr
 
 -- DnsWork (32 B): +0 hostC, +8 svcC, +16 promise, +24 family (UInt32)
 @[export darwin_rt_uv_dns_worker]
@@ -337,8 +334,7 @@ def uvDnsWorker (w : UInt64) : BaseIO Unit := do
   if svcC != 0 then c_free svcC
   if rc == 0 then
     let res ← loadU64 resPtr 0
-    let a0 ← rt_mk_array leanBox0 leanBox0
-    let arr ← collectAddrInfoLoop res a0
+    let arr ← collectAddrInfo res
     if res != 0 then c_freeaddrinfo res
     rt_promise_resolve (← exceptOk arr) prom
   else
@@ -658,16 +654,20 @@ def uvTcpNew : BaseIO UInt64 := do
   rt_mark_mt obj
   ioOk obj
 
-private partial def waitConnectReadyLoop (fd : UInt32) : BaseIO UInt32 := do
+private def waitConnectReady (fd : UInt32) : BaseIO UInt32 := do
   let pfd ← alloca 8
-  storeU32 pfd 0 fd
-  storeU16 pfd 4 4 -- POLLOUT
-  storeU16 pfd 6 0
-  let rc ← c_poll pfd 1 0xFFFFFFFF -- timeout = -1 (infinite)
-  if rc == 0xFFFFFFFF then
-    let err ← getErrno
-    if err == 4 then return ← waitConnectReadyLoop fd -- EINTR
-    else return err
+  let mut polling := true
+  while polling do
+    storeU32 pfd 0 fd
+    storeU16 pfd 4 4 -- POLLOUT
+    storeU16 pfd 6 0
+    let rc ← c_poll pfd 1 0xFFFFFFFF -- timeout = -1 (infinite)
+    if rc == 0xFFFFFFFF then
+      let err ← getErrno
+      if err != 4 then -- not EINTR
+        return err
+    else
+      polling := false
   let soErr ← alloca 4
   let soLen ← alloca 4
   storeU32 soErr 0 0
@@ -716,7 +716,7 @@ def uvTcpConnectCb (w : UInt64) : BaseIO Unit := do
           pure 0
         else do
           let err ← getErrno
-          if err == 4 then waitConnectReadyLoop fd -- EINTR: poll POLLOUT + SO_ERROR
+          if err == 4 then waitConnectReady fd -- EINTR: poll POLLOUT + SO_ERROR
           else pure err
       if connErr != 0 then
         let _ ← c_close fd
@@ -757,25 +757,31 @@ def uvTcpConnect (sockObj addrObj : UInt64) : BaseIO UInt64 := do
   c_dispatch_async_f q w (← symAddr "darwin_rt_uv_tcp_connect_cb")
   ioOk prom
 
-private partial def sendAllLoop (fd ptr rem : UInt64) : BaseIO UInt32 := do
-  if rem == 0 then return 0
-  let n ← c_send fd.toUInt32 ptr rem 0
-  if ← slt n 0 then
-    let err ← getErrno
-    if err == 4 then sendAllLoop fd ptr rem -- EINTR
-    else return err
-  else if n == 0 then
-    return 32 -- EPIPE
-  else
-    sendAllLoop fd (ptr + n) (rem - n)
+private def sendAll (fd : UInt32) (ptr0 rem0 : UInt64) : BaseIO UInt32 := do
+  let mut ptr := ptr0
+  let mut rem := rem0
+  while rem > 0 do
+    let n ← c_send fd ptr rem 0
+    if ← slt n 0 then
+      let err ← getErrno
+      if err != 4 then -- not EINTR
+        return err
+    else if n == 0 then
+      return 32 -- EPIPE
+    else
+      ptr := ptr + n
+      rem := rem - n
+  return 0
 
-private partial def sendArrayLoop (fd arr idx count : UInt64) : BaseIO UInt32 := do
-  if idx >= count then return 0
-  let ba ← loadU64 arr (24 + idx * 8)
-  let sz ← loadU64 ba 8
-  let err ← sendAllLoop fd (ba + 24) sz
-  if err != 0 then return err
-  sendArrayLoop fd arr (idx + 1) count
+private def sendArray (fd : UInt32) (arr count : UInt64) : BaseIO UInt32 := do
+  let mut idx : UInt64 := 0
+  while idx < count do
+    let ba ← loadU64 arr (24 + idx * 8)
+    let sz ← loadU64 ba 8
+    let err ← sendAll fd (ba + 24) sz
+    if err != 0 then return err
+    idx := idx + 1
+  return 0
 
 -- TcpSendWork (24 B): +0 sockObj, +8 dataArr (owned), +16 prom
 @[export darwin_rt_uv_tcp_send_cb]
@@ -792,7 +798,7 @@ def uvTcpSendCb (w : UInt64) : BaseIO Unit := do
     rt_promise_resolve (← exceptErrno 57) prom -- ENOTCONN
   else
     let count ← loadU64 dataArr 8
-    let err ← sendArrayLoop fd.toUInt64 dataArr 0 count
+    let err ← sendArray fd dataArr count
     if err == 0 then
       rt_promise_resolve (← exceptOk leanBox0) prom
     else
@@ -1141,33 +1147,21 @@ def uvUdpGetPeerName (sockObj : UInt64) : BaseIO UInt64 := do
   if rc != 0 then return ← ioErrno (← getErrno)
   ioOk (← sockaddrToLean ss)
 
-private partial def totalBytesLoop (arr idx count acc : UInt64) : BaseIO UInt64 := do
-  if idx >= count then return acc
-  let ba ← loadU64 arr (24 + idx * 8)
-  let sz ← loadU64 ba 8
-  totalBytesLoop arr (idx + 1) count (acc + sz)
-
-private partial def copyBytesLoop (arr idx count dst off : UInt64) : BaseIO Unit := do
-  if idx >= count then return
-  let ba ← loadU64 arr (24 + idx * 8)
-  let sz ← loadU64 ba 8
-  if sz > 0 then
-    let _ ← c_memcpy (dst + off) (ba + 24) sz
-    pure ()
-  copyBytesLoop arr (idx + 1) count dst (off + sz)
-
-private partial def udpSendLoop (fd flat tot : UInt64) (hasAddr salen : UInt32) (ss : UInt64) : BaseIO UInt32 := do
-  let n ←
-    if hasAddr != 0 then
-      c_sendto fd.toUInt32 flat tot 0 ss salen
+private def udpSendPacket (fd : UInt32) (flat tot : UInt64) (hasAddr salen : UInt32) (ss : UInt64) : BaseIO UInt32 := do
+  let mut retrying := true
+  while retrying do
+    let n ←
+      if hasAddr != 0 then
+        c_sendto fd flat tot 0 ss salen
+      else
+        c_send fd flat tot 0
+    if ← slt n 0 then
+      let err ← getErrno
+      if err != 4 then -- not EINTR
+        return err
     else
-      c_send fd.toUInt32 flat tot 0
-  if ← slt n 0 then
-    let err ← getErrno
-    if err == 4 then udpSendLoop fd flat tot hasAddr salen ss -- EINTR
-    else return err
-  else
-    return 0
+      retrying := false
+  return 0
 
 -- UdpSendWork (168 B): +0 sockObj, +8 dataArr, +16 prom, +24 hasAddr (UInt32), +28 salen (UInt32), +32 ss[128]
 @[export darwin_rt_uv_udp_send_cb]
@@ -1188,11 +1182,24 @@ def uvUdpSendCb (w : UInt64) : BaseIO Unit := do
     rt_promise_resolve (← exceptErrno err) prom
   else
     let count ← loadU64 dataArr 8
-    let tot ← totalBytesLoop dataArr 0 count 0
+    let mut tot : UInt64 := 0
+    let mut idx : UInt64 := 0
+    while idx < count do
+      let ba ← loadU64 dataArr (24 + idx * 8)
+      tot := tot + (← loadU64 ba 8)
+      idx := idx + 1
     let flat ← if tot > 0 then c_malloc tot else c_malloc 1
     if flat == 0 then rt_oom
-    copyBytesLoop dataArr 0 count flat 0
-    let err ← udpSendLoop fd.toUInt64 flat tot hasAddr salen ss
+    let mut off : UInt64 := 0
+    idx := 0
+    while idx < count do
+      let ba ← loadU64 dataArr (24 + idx * 8)
+      let sz ← loadU64 ba 8
+      if sz > 0 then
+        let _ ← c_memcpy (flat + off) (ba + 24) sz
+        off := off + sz
+      idx := idx + 1
+    let err ← udpSendPacket fd flat tot hasAddr salen ss
     c_free flat
     if err != 0 then
       rt_promise_resolve (← exceptErrno err) prom

@@ -338,38 +338,36 @@ def ioSymlinkMetadata (p : UInt64) : BaseIO UInt64 := do
     return ← ioErrno (← getErrno) p
   packMetadata stBuf
 
-private partial def readDirLoop (dirp rootPath arr : UInt64) : BaseIO UInt64 := do
-  setErrno 0
-  let ent ← c_readdir dirp
-  if ent == 0 then
-    let err ← getErrno
-    let _ ← c_closedir dirp
-    if err != 0 then
-      leanDec arr
-      return ← ioErrno err rootPath
-    return ← ioOk arr
-  -- Darwin ARM64 `struct dirent`: `d_namlen @ 18 (u16)`, `d_name @ 21`
-  let namePtr := ent + 21
-  let nlen := (← loadU16 ent 18).toUInt64
-  let b0 ← loadU8 namePtr 0
-  let isDot := nlen == 1 && b0 == 46 -- "."
-  let isDotDot := nlen == 2 && b0 == 46 && (← loadU8 namePtr 1) == 46 -- ".."
-  if isDot || isDotDot then
-    readDirLoop dirp rootPath arr
-  else
-    let nameStr ← rt_mk_string_from_bytes namePtr nlen
-    leanInc rootPath
-    let dirEnt ← allocCtor2 0 rootPath nameStr
-    let arr' ← rt_array_push arr dirEnt
-    readDirLoop dirp rootPath arr'
-
 @[export lean_io_read_dir]
 def ioReadDir (p : UInt64) : BaseIO UInt64 := do
   let dirp ← c_opendir (p + 32)
   if dirp == 0 then
     return ← ioErrno (← getErrno) p
-  let arr ← rt_mk_array leanBox0 leanBox0
-  readDirLoop dirp p arr
+  let mut arr ← rt_mk_array leanBox0 leanBox0
+  let mut reading := true
+  while reading do
+    setErrno 0
+    let ent ← c_readdir dirp
+    if ent == 0 then
+      reading := false
+    else
+      -- Darwin ARM64 `struct dirent`: `d_namlen @ 18 (u16)`, `d_name @ 21`
+      let namePtr := ent + 21
+      let nlen := (← loadU16 ent 18).toUInt64
+      let b0 ← loadU8 namePtr 0
+      let isDot := nlen == 1 && b0 == 46 -- "."
+      let isDotDot := nlen == 2 && b0 == 46 && (← loadU8 namePtr 1) == 46 -- ".."
+      if !isDot && !isDotDot then
+        let nameStr ← rt_mk_string_from_bytes namePtr nlen
+        leanInc p
+        let dirEnt ← allocCtor2 0 p nameStr
+        arr ← rt_array_push arr dirEnt
+  let err ← getErrno
+  let _ ← c_closedir dirp
+  if err != 0 then
+    leanDec arr
+    return ← ioErrno err p
+  ioOk arr
 
 @[export lean_io_getenv]
 def ioGetenv (var : UInt64) : BaseIO UInt64 := do

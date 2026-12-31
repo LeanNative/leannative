@@ -52,7 +52,7 @@ def runtimeMake (a : Runtime.MakeArgs) : IO UInt32 := do
     let from_ : Archive.Arch → Option System.FilePath
       | .arm64 => a.arm64.map .mk | .x86_64 => a.x86_64.map .mk
     let sha ← Runtime.make from_ (a.out.getD "") IO.println
-    if a.arm64.isSome && a.x86_64.isSome then IO.println s!"runtime.sha256 = {sha}"
+    if a.arm64.isSome then IO.println s!"runtime.sha256 = {sha}"
     else IO.println "one architecture only: not a bundle ln.lock can pin"
     return 0
   catch e => IO.eprintln s!"lntool: {e}"; return 4
@@ -61,7 +61,7 @@ def runtimeCheck (dir : String) : IO UInt32 := do
   try
     let some root ← findRoot | throw (IO.userError "there is no ln.lock here or in a directory above")
     let lock ← IO.ofExcept ((Lock.parse (← IO.FS.readFile (root / "ln.lock"))).mapError (s!"ln.lock: {·}"))
-    match ← Runtime.check dir lock.runtimeSha256 with
+    match ← Runtime.check dir lock.runtimeSha256 (includeX86 := lock.darwin.sha256 != .unavailable) with
     | [] => IO.println s!"ok: runtime {lock.runtimeVersion}, {lock.runtimeSha256.render}"; return 0
     | wrong => for w in wrong do IO.eprintln s!"lntool: {dir}: {w}"
                return 1

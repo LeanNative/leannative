@@ -14,11 +14,14 @@ def isHex (digits : Nat) (s : String) : Bool :=
 inductive Sha256 where
   /-- Not published yet. -/
   | pending
+  /-- Not shipped for this platform in this release. -/
+  | unavailable
   | pinned (hex : String)
   deriving BEq, Repr
 
 def Sha256.render : Sha256 → String
   | .pending => "pending"
+  | .unavailable => "none"
   | .pinned hex => hex
 
 /-- A release archive of the compiler. -/
@@ -89,6 +92,7 @@ def parse (text : String) : Except String Lock := do
     if isHex digits s then .ok s else .error s!"{repr s} is not {digits} lower-case hex digits"
   let sha (s : String) : Except String Sha256 :=
     if s == "pending" then .ok .pending
+    else if s == "none" then .ok .unavailable
     else if isHex 64 s then .ok (.pinned s)
     else .error s!"{repr s} is neither 64 lower-case hex digits nor `pending`"
   let asset (p : Platform) : Except String Asset := do

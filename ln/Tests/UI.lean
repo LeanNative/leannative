@@ -231,6 +231,37 @@ public def ui : List Case := [
     check ((Event.decode ⟨#[1, 0x80, 0, 0, 0, 0, 0]⟩).isNone) "an event with a padded frame was taken"
     check ((Event.decode ⟨#[1, 0, 0, 0, 0, 0]⟩).isSome) "an event was refused",
 
+  test "ui.bytespan-readers-and-fnv" do
+    let maxOk := (2 : Nat) ^ 63 - 1
+    let buf := (Codec.byte.put 0x5a .empty) |> Codec.putNat 0 |> Codec.putNat 127 |> Codec.putNat 128
+      |> Codec.putNat maxOk |> Codec.str.put "" |> Codec.str.put "héllo α"
+    let sp0 := ByteSpan.whole buf
+    let some (b0, sp1) := Codec.readByteSpan? buf sp0 | throw (IO.userError "readByteSpan? failed")
+    checkEq "first byte" b0 0x5a
+    let some (v0, sp2) := Codec.readVarintSpan? buf sp1 | throw (IO.userError "varint 0 failed")
+    checkEq "varint 0" v0 0
+    let some (v127, sp3) := Codec.readVarintSpan? buf sp2 | throw (IO.userError "varint 127 failed")
+    checkEq "varint 127" v127 127
+    let some (v128, sp4) := Codec.readVarintSpan? buf sp3 | throw (IO.userError "varint 128 failed")
+    checkEq "varint 128" v128 128
+    let some (vmax, sp5) := Codec.readVarintSpan? buf sp4 | throw (IO.userError "varint 2^63-1 failed")
+    checkEq "varint 2^63-1" vmax.toNat maxOk
+    let some (sEmpty, sp6) := Codec.readStringSpan? buf sp5 | throw (IO.userError "empty string span failed")
+    checkEq "empty string" sEmpty ""
+    let some (sUtf8, sp7) := Codec.readStringSpan? buf sp6 | throw (IO.userError "utf8 string span failed")
+    checkEq "utf8 string" sUtf8 "héllo α"
+    check (sp7.isEmpty) "expected exhausted ByteSpan"
+    let padded : ByteArray := ⟨#[0x80, 0x00]⟩
+    check ((Codec.readVarintSpan? padded (ByteSpan.whole padded)).isNone) "padded varint accepted by readVarintSpan?"
+    let over63 := Codec.putNat (2 ^ 63) .empty
+    check ((Codec.readVarintSpan? over63 (ByteSpan.whole over63)).isNone) "2^63 varint accepted by readVarintSpan?"
+    let badUtf8 : ByteArray := ⟨#[1, 0xff]⟩
+    check ((Codec.readStringSpan? badUtf8 (ByteSpan.whole badUtf8)).isNone) "invalid UTF-8 accepted by readStringSpan?"
+    let sub := ByteSpan.ofOffLen buf 2 10
+    checkEq "fnvSpan matches fnvFrom on interior span"
+      (Tree.fnvSpan buf sub 0xcbf29ce484222325)
+      (Tree.fnvFrom buf 10 2 0xcbf29ce484222325),
+
   test "ui.rules" do
     let row (id : String) : Page := .identified id .divider
     checkEq "a good tree" (faultOf (.list [row "a", row "b"])) "none"
