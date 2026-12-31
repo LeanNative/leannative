@@ -3,8 +3,9 @@ import LeanNative.Native
 
 /-! # LeanNative.Native.Client: typed requests and answers for the shell's capabilities
 
-An optional native support module (import it, or one of `Client.Auth`, `Client.Keychain`, `Client.Http`,
-`Client.CloudKit`, `Client.Bluetooth`). Each client builds a capability's arguments from a typed request
+An optional native support module (import it, or one of `Client.Auth`, `Client.Keychain`, `Client.Key`,
+`Client.Enclave`, `Client.Random`, `Client.Http`, `Client.CloudKit`, `Client.Bluetooth`). Each client
+builds a capability's arguments from a typed request
 and reads its answer into a typed result or an `Error`, so an app need not write or inspect the JSON.
 They speak the protocol of `LeanNativeShell/Capabilities.lean` and `LeanNativeShell/CloudKit.lean`; the raw
 `Effects.ask` / `Effects.cap` stay, for anything a client does not cover.
